@@ -80,11 +80,11 @@ Setup and details: [deploy](runbooks/deploy.md#monitoring-heartbeat).
 
 - Router: `router/uninstall.sh` restores originals by rename after drift checks and proves exact restoration. It refuses on drift and keeps the journal. Uninstall exactness is part of every rehearsal; do not enroll before it has been proven.
 - Service: database migrations (`PRAGMA user_version`, forward only) are not reversible. Before upgrading or any migration, stop the service and copy `integration.sqlite` together with `integration.sqlite-wal` and `integration.sqlite-shm` from `dataDir` into a private backup. Restore all three files together.
-- A manifest edit changes its digest and existing database bindings refuse it; use reviewed private backup and recovery or a fresh enrollment, never edit identity markers to bypass the refusal.
+- A manifest edit changes its digest and existing database bindings refuse it. With the service and dispatch stopped, and after a backup, move the database with `integration:rebind` ([rebinding](integration-004.md#rebinding-to-a-later-manifest)); never edit identity markers to bypass the refusal.
 
 ## Feature flags
 
-Time requests, the audit log and Reward Time ship off. Operating notes and the turn-on and turn-off checklist (including why a manifest edit needs `integration:rebind`) are in the [service contract](service-contract.md#operating-notes-for-the-flagged-features).
+Optional features ship off: time requests, Reward Time, focus windows, editable schedules, the audit log, push and the weekly digest, the digest preview, the DoH list, the content filter and its counts, install readiness and the inventory UI. Operating notes and the turn-on and turn-off checklist (including why a manifest edit needs `integration:rebind`) are in the [service contract](service-contract.md#operating-notes-for-the-flagged-features).
 
 ## Known limits
 
@@ -92,7 +92,7 @@ Couvre-feu enforces at the router. These cases are outside what a router can do:
 
 - Mobile data and hotspots: a device that leaves the home network is not enforced.
 - VPN and IP-direct traffic: traffic that avoids DNS or tunnels past the router is not reliably blocked. There is no VPN/Tor list and none is planned (owner decision 2026-10-28; reasons in [ROADMAP.md](ROADMAP.md#do-not-build)). A router cannot reliably stop Tor or a VPN; on-device controls (Screen Time, Family Link) are the real answer. The DoT/DoH/853 and port-53 enforcement is unchanged.
-- Encrypted DNS: kids' port 853 and UDP 784/8853 are blocked, but DoH is blocked only for addresses in the policy `doh` arrays (at most 256 per family, supplied by hand today), so any DoH resolver not listed still works. Unverified on a live router.
+- Encrypted DNS: kids' port 853 and UDP 784/8853 are blocked, but DoH is blocked only for addresses in the policy `doh` arrays (at most 256 per family; supplied by hand, or from the built-in list when the manifest sets [`dnsHardening.dohList`](dns-hardening.md), off by default), so any DoH resolver not listed still works. Unverified on a live router.
 - A skilled kid: a determined child with technical knowledge may find a way around router-level controls.
 
 These are unproven; do not rely on them until live evidence exists:
