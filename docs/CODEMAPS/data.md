@@ -1,4 +1,4 @@
-<!-- Generated: 2026-11-24 | Files scanned: ~496 (origin/main 727daf6) | Token estimate: ~800 -->
+<!-- Generated: 2026-11-29 | Files scanned: 503 (origin/main 85e6773, excl. .trail) | Token estimate: ~1370 -->
 # Data (SQLite, STRICT tables; db.ts `Store`, migrations in service/migrations)
 Main DB migrations 001..019 (`PRAGMA user_version`; integration mode runs 001, 002, 005..019, list at db.ts:9). The integration DB adds integration-001..010 (integration-db.ts); `integration-019-version.sql` is a `SELECT 1` placeholder that reserves the version before schedule migration 019.
 
@@ -31,7 +31,7 @@ Main DB migrations 001..019 (`PRAGMA user_version`; integration mode runs 001, 0
 | integration-009 | schedule_windows, schedule_seed (weekday sets and clocks only; `schedule_windows_cap` trigger; behind `schedules.editable`) |
 | integration-010 | operations.action admits `schedule_create`, `schedule_update`, `schedule_delete` |
 
-Also referenced: automatic_read_summary (created in integration-db.ts). `notify_state` (key/value: last pushed alert id, last sent digest slot) is created by push-runtime.ts only when `push.enabled`.
+Also referenced: automatic_read_summary (created in integration-db.ts). `notify_state` (key/value: `alert_push_id` urgent-alert watermark, `alert_held_push_id` quiet-hours watermark (seeded from the urgent one on upgrade), `digest_slot` last sent slot) is created by push-runtime.ts only when `push.enabled`.
 `admin-batches.sql` is additive and does not advance user_version: `admin_batches` stores actor/client_key uniqueness, canonical digest, stored success/refusal response, operation id and creation time (90-day retry retention); `admin_batch_setup` preserves setup completion independently of retry retention; `inventory_coverage` is the latest complete poll's generation/MAC/address-coverage timestamp, separate from historical inventory last_seen. No parent_audit rebuild, action or batch_id column is added. Legacy audit carries one child id/device-count row per touched child; parent audit reuses device_assign per child, inside the batch transaction.
 Highest numbered migration: 019 (service/migrations). Features that write to `parent_audit` are flagged off by default (`auditLog.enabled`).
 Router-side state: see [router.md](router.md).
