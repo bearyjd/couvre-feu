@@ -12,12 +12,28 @@ Operational reference for people running Couvre-feu. It links to the detailed ru
 | SSH agent for the operator | [operator-ssh-agent](runbooks/operator-ssh-agent.md) |
 | Vendor platform admission | [vendor-platform-admission](runbooks/vendor-platform-admission.md) |
 
+<!-- AUTO-GENERATED -->
+| Task | Where |
+|---|---|
+| Permanent install (the install stays; no uninstall step) | [tools/live/README.md](../tools/live/README.md#permanent-install-permanent-installpy), tool `tools/live/permanent-install.py` |
+| Live pilot, schema v2 | [live-penn-pilot-v2](runbooks/live-penn-pilot-v2.md) |
+| Router admission facts | [router-admission-facts](runbooks/router-admission-facts.md) |
+<!-- /AUTO-GENERATED -->
+
 Both tools run only as `python3 -I`, first `plan` (local, disclosed), then `execute ... --expect-plan-sha256 <HEX>` once. Keep the configuration, evidence and authorization record in a private directory outside the repository.
 
 ## Deployment
 
 - LAN HTTPS: [lan-https](runbooks/lan-https.md)
 - Plain HTTP behind a TLS-terminating proxy: [http-behind-proxy](runbooks/http-behind-proxy.md)
+
+<!-- AUTO-GENERATED -->
+| Task | Where |
+|---|---|
+| Deploy the parent app (systemd or Docker), first-admin enrollment, monitoring, backups; start here | [deploy](runbooks/deploy.md) |
+| Push settings and test push (off by default) | [push-settings](runbooks/push-settings.md) |
+| NextDNS blocked-lookup counts | [content-filter-counts](runbooks/content-filter-counts.md) |
+<!-- /AUTO-GENERATED -->
 
 ## Health and status checks
 
@@ -30,6 +46,20 @@ Both tools run only as `python3 -I`, first `plan` (local, disclosed), then `exec
 A healthy fresh install reports ok, no drift, no errors, revision 0, no kids and no pauses. `cfctl expire` runs from minute cron; confirm crond is running. Install checks (`cron_preflight`, `cron_running`) that `/etc/init.d/cron` is a `USE_PROCD=1` script, enabled at boot, and that procd reports a running cron instance. A separate firmware crond on `/tmp/gl_crontabs` (GL firmware) is normal.
 
 Service side: `npm run integration:start -- "<PRIVATE_MANIFEST>"` refuses an edited manifest (its digest is bound in the database); `dispatch -- stop` revokes dispatch locally only; it does not prove remote drain or authorize router rollback.
+<!-- /AUTO-GENERATED -->
+
+<!-- AUTO-GENERATED -->
+### Service health, monitoring and alerts
+
+| Signal | Meaning |
+|---|---|
+| `GET /health` (or HEAD) | No sign-in, but the proxy-mode source allow-list and the `Host` check still apply (untrusted sources are disconnected; a wrong `Host` gets 403 `host_rejected`), so probe it through the public name. 200 with `ok`, `version`, `uptimeSeconds`, `schemaVersion`, `inventoryFresh`; 503 `{"ok":false}` if the database read fails; 429 when rate limited. Never contacts the router |
+| `couvrefeu-heartbeat.timer` | Every minute pushes `status=up msg=ok`, or `status=down` with `service-disabled`, `service-down`, `agent-empty` or `health-failed`. Alert on `down` and on missing beats |
+| `couvrefeu-backup.timer` | Daily at 03:30 plus up to 30 minutes; `deploy/backup.mjs` writes to `/var/backups/couvrefeu` and keeps 14 by default |
+| Service exit code 78 | Startup refused (log line `startup_refused <code>`). systemd does not restart it; read `journalctl -u couvrefeu` and fix the cause |
+| Container healthcheck | TCP connect only. It does not prove the proxy allow-list is enforced |
+
+Setup and details: [deploy](runbooks/deploy.md#monitoring-heartbeat).
 <!-- /AUTO-GENERATED -->
 
 ## Common failures
