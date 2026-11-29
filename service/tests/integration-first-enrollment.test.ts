@@ -118,24 +118,36 @@ test('each step needs a fresh observation, and a permit prepared earlier still r
     } finally { f.cleanup(); }
 });
 
-// An absent device is refused before the router records anything (tests/test-rpc.py covers the router side), so it stays confirmed.
-test('a refused enrollment removes the pending row, and the same device can be added again after the next observation', async () => {
-    const f = emptyRouterFixture();
-    try {
-        const operator = await f.signIn(); await f.observe(); await removeSeed(f, operator);
-        f.router.reject = 'incomplete_address_coverage';
-        const refused = (await addSeed(f, operator)).body.operation.id as string;
-        const plan = f.worker.prepare('apply', refused); await f.worker.execute(plan, plan.scriptSha256);
-        assert.equal(f.policy.operation(actor, refused).state, 'failed');
-        assert.equal(f.store.get('SELECT id FROM devices WHERE identifier=?', SEED), undefined);
-        assert.deepEqual(f.router.policy.people, []);
+// How the router refuses an absent device depends on whether the child has a schedule; tests/test-rpc.py shows both on the router side.
+const ABSENT: readonly (readonly [string, FixtureOptions, string, boolean])[] = [
+    ['no schedules', {}, 'incomplete_transition_address_coverage', true],
+    ['a manifest weekly schedule', {crossMidnight: true}, 'incomplete_address_coverage', false],
+];
+for (const [label, options, refusal, recorded] of ABSENT) {
+    test(`a refused enrollment removes the pending row, and the same device can be added again (${label})`, async () => {
+        const f = emptyRouterFixture(options);
+        try {
+            const operator = await f.signIn(); await f.observe(); await removeSeed(f, operator);
+            f.router.reject = refusal;
+            const refused = (await addSeed(f, operator)).body.operation.id as string;
+            const plan = f.worker.prepare('apply', refused); await f.worker.execute(plan, plan.scriptSha256);
+            assert.equal(f.policy.operation(actor, refused).state, 'failed');
+            assert.equal(f.store.get('SELECT id FROM devices WHERE identifier=?', SEED), undefined);
+            assert.deepEqual(f.router.policy.people, []);
 
-        f.router.reject = null; f.advance(1); await f.observe();
-        const id = (await addSeed(f, operator)).body.operation.id as string;
-        const retry = f.worker.prepare('apply', id); await f.worker.execute(retry, retry.scriptSha256);
-        assert.equal(f.policy.operation(actor, id).state, 'confirmed');
-    } finally { f.cleanup(); }
-});
+            f.router.reject = null; f.advance(1); await f.observe();
+            if (recorded) {
+                // The router stays unconfirmed, so the app gives no token until the router's minute job re-applies; clearing stands in for it.
+                assert.equal(f.people().revisionToken, null);
+                await assert.rejects(addSeed(f, operator), code('revision_precondition_required'));
+                f.router.runtimeError = null; f.advance(1); await f.observe();
+            }
+            const id = (await addSeed(f, operator)).body.operation.id as string;
+            const retry = f.worker.prepare('apply', id); await f.worker.execute(retry, retry.scriptSha256);
+            assert.equal(f.policy.operation(actor, id).state, 'confirmed');
+        } finally { f.cleanup(); }
+    });
+}
 
 // The approval batch for operator dispatch: observe permits are prepared and reviewed ahead of time, then run next to each app step.
 test('observe and apply permits prepared ahead of time are distinct and run next to each app step', async () => {
