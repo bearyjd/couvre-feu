@@ -28,8 +28,8 @@ Host `sh -n` alone is not ash proof: `tests/run.sh` reports `PENDING` when BusyB
 | `npm run test:web` | Playwright browser scenarios (`web/playwright.config.ts`) |
 | `npm run demo:router` | Start the fictional router (own terminal) |
 | `npm run demo:start` | Start the loopback demo parent service |
-| `npm run demo:bootstrap -- <name>` | Generate a fictional parent's enrollment token |
-| `npm run demo:scenario` | Demo router scenario CLI |
+| `npm run demo:bootstrap -- jd\|bryn` | Generate a fictional parent's enrollment token |
+| `npm run demo:scenario -- <scenario>` | Set the demo router scenario: `healthy`, `pending`, `drift`, `errors`, `coverage`, `stale`, `unreachable`, `failed`, `timeout`, `local-advance` or `status` |
 | `npm run integration:start -- "<PRIVATE_MANIFEST>"` | Integration-mode service |
 | `npm run integration:bootstrap -- "<PRIVATE_MANIFEST>" "<ACCOUNT_ID>"` | Enroll an account in integration mode |
 | `npm run integration:rebind -- OLD_MANIFEST NEW_MANIFEST OLD_DIGEST NEW_DIGEST` | Operator-only, service stopped: rebind the database to a new manifest, confirmed by each file's sha256; dispatch stays stopped |
@@ -37,6 +37,9 @@ Host `sh -n` alone is not ash proof: `tests/run.sh` reports `PENDING` when BusyB
 | `npm run integration:dispatch -- prepare\|execute\|stop ...` | Permit-bound router dispatch (see [integration-004](integration-004.md)); never run against a real router without approval of the exact invocation |
 | `sh tests/run.sh` | Router static gate plus all router fixture suites (slow) |
 | `sh tests/run.sh --preflight-only` | Recovery, adapter, probe, ShellCheck and `ash -n` only |
+| `sh tests/run.sh --static-only` | ShellCheck and `ash -n` gate only, no suites |
+| `sh tests/run.sh --list-preflight-suites` | List the preflight suites |
+| `sh tests/run.sh --preflight-suite NAME...` | Run the named preflight suites (CI `preflight_suites` job) |
 | `sh tests/acceptance.sh --preflight` | Read-only local prerequisite report |
 | `python3 tools/freeze-router-release.py` | Refreeze router release pins |
 | `python3 tools/freeze-router-release.py --check` | Read-only check that pins are current |
@@ -60,7 +63,7 @@ python3 tests/run-fixtures.py --shard test-core.py --partition 0 --plan "$PRIVAT
 python3 tests/run-fixtures.py --verify-receipts "$PRIVATE_DIR/receipts" --plan "$PRIVATE_DIR/plan.json"
 ```
 
-`--shard` takes one of the ten suites (the `SUITES` tuple in `tests/run-fixtures.py`, which must match the `ci.yml` matrix) and `--partition` 0 to 3 (0 to 4 for `test-core.py` and `test-penn-pilot.py`). A lane that skips a case is a failure. Smaller suites (`test-install.py`, `test-no-dev-stdin.py`, `test-platform-integration.py`, `test-os-trust.py`, `test-client-probe.py`, `test-live-rehearsal.py`) run directly with `python3 tests/<name>.py`.
+`--shard` takes one of the ten suites (the `SUITES` tuple in `tests/run-fixtures.py`, which must match the `ci.yml` matrix) and `--partition` 0 to 3 (0 to 4 for `test-core.py`, `test-penn-pilot.py` and `test-rpc.py`). A lane that skips a case is a failure. Smaller suites (`test-install.py`, `test-no-dev-stdin.py`, `test-platform-integration.py`, `test-os-trust.py`, `test-client-probe.py`, `test-live-rehearsal.py`) run directly with `python3 tests/<name>.py`.
 
 **TMPDIR.** Fixtures and the integration service require private roots. A path whose ancestors are symlinks or writable by other users (without the sticky bit, owned by root) is refused with `unsafe_private_ancestor`. Point `TMPDIR` at a directory under your home that only you can write, mode 0700, and keep evidence and manifests there, never in the repository.
 
@@ -88,16 +91,22 @@ CI runs it in the `fixture_preflight` job.
 ## Environment variables
 
 <!-- AUTO-GENERATED -->
-Read by code today; there is no `.env.example` and nothing is read from a dotenv file.
+Read by code today; there is no `.env.example` and nothing is read from a dotenv file. None is required to start the service. Push needs a valid `COUVRE_NTFY_URL` and `COUVRE_NTFY_TOPIC`; without them it logs the reason and stays off.
 
 | Variable | Read by | Default | Scope |
 |---|---|---|---|
 | `CF_DEMO_PORT` | demo service config | `4173` | Demo only |
 | `CF_DEMO_DATA_DIR` | demo service config | `.demo-data` | Demo only |
-| `CF_ACTIVITY_RETENTION_DAYS` | activity store | built-in default; integer 1 to 365, otherwise `invalid_activity_retention_days` | Service |
-| `CF_INVENTORY_RETENTION_DAYS` | inventory store | built-in default; positive integer up to the store's maximum, otherwise `invalid_inventory_retention_days` | Service |
+| `CF_ACTIVITY_RETENTION_DAYS` | activity store | `30`; integer 1 to 365, otherwise `invalid_activity_retention_days` | Service |
+| `CF_INVENTORY_RETENTION_DAYS` | inventory store | `30`; integer 1 to 90, otherwise `invalid_inventory_retention_days` | Service |
 | `COUVRE_NTFY_URL`, `COUVRE_NTFY_TOPIC`, `COUVRE_NTFY_TOKEN` | push sender (only when `push.enabled`) | none; URL must be a bare http(s) origin, topic 20 to 64 of `A-Za-z0-9_-`, token optional 8 to 256 chars and, over plain http, only to a private host | Service; the token is a credential |
-| `HTTPS_PROXY`, `ALL_PROXY`, `NODE_USE_ENV_PROXY` | NextDNS client (content filter) | unset; setting any of them makes the client refuse to run | Service (must stay unset) |
+| `ALL_PROXY` / `all_proxy`, `NODE_USE_ENV_PROXY`, `NODE_OPTIONS`, `NODE_TLS_REJECT_UNAUTHORIZED` | NextDNS startup guard (content filter on) | The service refuses to start if `ALL_PROXY` is set, env-proxy support is on (`NODE_USE_ENV_PROXY` or `--use-env-proxy` in `NODE_OPTIONS`) or `NODE_TLS_REJECT_UNAUTHORIZED=0`. `HTTPS_PROXY` / `https_proxy` only changes the error code when env-proxy support is on | Service |
+| `HEARTBEAT_URL_FILE` | `deploy/heartbeat.sh` | `/root/couvrefeu-key/heartbeat-push-url`; root-owned, mode 0600, not a symlink | Deploy host; the file holds a credential |
+| `HEARTBEAT_AGENT_SOCK` | `deploy/heartbeat.sh` | `/run/couvrefeu/agent.sock` | Deploy host |
+| `HEARTBEAT_HEALTH_URL` | `deploy/heartbeat.sh` | unset; when set, the beat is `up` only if this `/health` URL answers 200 with `ok: true` | Deploy host |
+| `HEARTBEAT_ALLOW_HTTP` | `deploy/heartbeat.sh` | unset (https only); `1` permits plain http | Deploy host |
+| `NODE_ENV` | `deploy/backup.mjs` test hook; the Docker image sets `production` | unset | Deploy |
+| `COUVREFEU_BACKUP_TEST_FAULT` | `deploy/backup.mjs`, only when `NODE_ENV=test` | unset | Test only |
 | `CF_WEB_TEST_PORT` | `web/playwright.config.ts` | `4273` | CI/test only |
 | `CF_BROWSER_EXECUTABLE`, `CF_BROWSER_FONTCONFIG` | Playwright config | unset | Local test override |
 | `CF_TEST_SHELL`, `CF_TEST_AWK`, `CF_TEST_TIMEOUT`, `CF_TEST_WORKERS` | router fixtures | host `sh`; CI sets `busybox ash`, `busybox awk`, `busybox timeout`, `1` | CI/test only |
