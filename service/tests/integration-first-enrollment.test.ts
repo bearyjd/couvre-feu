@@ -118,25 +118,43 @@ test('each step needs a fresh observation, and a permit prepared earlier still r
     } finally { f.cleanup(); }
 });
 
-test('a refused enrollment removes the pending row, and the same device can be added again once the router confirms', async () => {
+// An absent device is refused before the router records anything (tests/test-rpc.py covers the router side), so it stays confirmed.
+test('a refused enrollment removes the pending row, and the same device can be added again after the next observation', async () => {
     const f = emptyRouterFixture();
     try {
         const operator = await f.signIn(); await f.observe(); await removeSeed(f, operator);
-        f.router.reject = 'incomplete_transition_address_coverage';
+        f.router.reject = 'incomplete_address_coverage';
         const refused = (await addSeed(f, operator)).body.operation.id as string;
         const plan = f.worker.prepare('apply', refused); await f.worker.execute(plan, plan.scriptSha256);
         assert.equal(f.policy.operation(actor, refused).state, 'failed');
         assert.equal(f.store.get('SELECT id FROM devices WHERE identifier=?', SEED), undefined);
         assert.deepEqual(f.router.policy.people, []);
 
-        // The fake keeps the router unconfirmed after a refused transition; clearing it stands in for the router confirming again.
         f.router.reject = null; f.advance(1); await f.observe();
-        assert.equal(f.people().revisionToken, null);
-        await assert.rejects(addSeed(f, operator), code('revision_precondition_required'));
-        f.router.runtimeError = null; f.advance(1); await f.observe();
         const id = (await addSeed(f, operator)).body.operation.id as string;
         const retry = f.worker.prepare('apply', id); await f.worker.execute(retry, retry.scriptSha256);
         assert.equal(f.policy.operation(actor, id).state, 'confirmed');
+    } finally { f.cleanup(); }
+});
+
+// The approval batch for operator dispatch: observe permits are prepared and reviewed ahead of time, then run next to each app step.
+test('observe and apply permits prepared ahead of time are distinct and run next to each app step', async () => {
+    const f = emptyRouterFixture();
+    try {
+        const operator = await f.signIn();
+        // Two observe permits prepared in the same second are one permit: they render the same script, which runs once.
+        assert.equal(f.worker.prepare('observe').scriptSha256, f.worker.prepare('observe').scriptSha256);
+        const observes = [0, 1, 2].map(() => { f.advance(1); return f.worker.prepare('observe'); });
+        assert.equal(new Set(observes.map(plan => plan.scriptSha256)).size, 3, 'permits prepared a second apart are distinct');
+        const run = async (plan: (typeof observes)[number]) => { await f.worker.execute(plan, plan.scriptSha256); };
+        f.advance(300); await run(observes[0]); await removeSeed(f, operator);
+        f.advance(120); await run(observes[1]);
+        const id = (await addSeed(f, operator)).body.operation.id as string;
+        const apply = f.worker.prepare('apply', id);
+        await assert.rejects(run(observes[1]), /dispatch_permit_already_consumed/);
+        f.advance(120); await run(observes[2]); await f.worker.execute(apply, apply.scriptSha256);
+        assert.equal(f.policy.operation(actor, id).state, 'confirmed');
+        assert.deepEqual(f.router.policy.people, [{id: 'pilot', macs: [SEED]}]);
     } finally { f.cleanup(); }
 });
 

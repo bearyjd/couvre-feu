@@ -288,6 +288,23 @@ class RpcTests(RpcCommon, unittest.TestCase):
                 self.f.env['SSH_CONNECTION'] = f'{ip} 40000 192.168.1.1 22'
                 self.reject(self.request())
 
+    def test_first_enrollment_of_an_absent_device_is_refused_before_writes_and_retries(self):
+        state = self.f.backend()
+        leases = self.f.root / 'tmp/dhcp.leases'
+        saved = leases.read_text()
+        self.f.update_backend(neighbors=[row for row in state['neighbors'] if row['mac'].lower() != KID.lower()])
+        leases.write_text(''.join(line for line in saved.splitlines(True) if KID.lower() not in line.lower()))
+        self.reject(self.request(), error='incomplete_address_coverage')
+        refused = self.observe()
+        self.assertTrue(refused['status']['ok'], refused)
+        self.assertFalse(refused['status']['drift'], refused)
+        self.assertEqual(refused['acceptedPolicy']['revision'], 0)
+        self.f.update_backend(neighbors=state['neighbors'])
+        leases.write_text(saved)
+        accepted = self.accept(self.request('second', refused))
+        self.assertTrue(accepted['status']['ok'], accepted)
+        self.assertEqual(accepted['acceptedPolicy']['revision'], 1)
+
     def test_sync_failure_before_rename_retains_old_authority(self):
         mutations = len(self.f.mutation_calls())
         self.f.update_backend(failures=[{'command': 'sync', 'remaining': 1}])
