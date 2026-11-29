@@ -12,6 +12,8 @@ Operational reference for people running Couvre-feu. It links to the detailed ru
 | SSH agent for the operator | [operator-ssh-agent](runbooks/operator-ssh-agent.md) |
 | Vendor platform admission | [vendor-platform-admission](runbooks/vendor-platform-admission.md) |
 
+Both tools run only as `python3 -I`, first `plan` (local, disclosed), then `execute ... --expect-plan-sha256 <HEX>` once. Keep the configuration, evidence and authorization record in a private directory outside the repository.
+
 <!-- AUTO-GENERATED -->
 | Task | Where |
 |---|---|
@@ -19,8 +21,6 @@ Operational reference for people running Couvre-feu. It links to the detailed ru
 | Live pilot, schema v2 | [live-penn-pilot-v2](runbooks/live-penn-pilot-v2.md) |
 | Router admission facts | [router-admission-facts](runbooks/router-admission-facts.md) |
 <!-- /AUTO-GENERATED -->
-
-Both tools run only as `python3 -I`, first `plan` (local, disclosed), then `execute ... --expect-plan-sha256 <HEX>` once. Keep the configuration, evidence and authorization record in a private directory outside the repository.
 
 ## Deployment
 
