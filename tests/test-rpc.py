@@ -288,6 +288,73 @@ class RpcTests(RpcCommon, unittest.TestCase):
                 self.f.env['SSH_CONNECTION'] = f'{ip} 40000 192.168.1.1 22'
                 self.reject(self.request())
 
+    def go_absent(self):
+        """Remove the kid's neighbour and lease rows; return a function that brings the device back."""
+        state = self.f.backend()
+        leases = self.f.root / 'tmp/dhcp.leases'
+        saved = leases.read_text()
+        self.f.update_backend(neighbors=[row for row in state['neighbors'] if row['mac'].lower() != KID.lower()])
+        leases.write_text(''.join(line for line in saved.splitlines(True) if KID.lower() not in line.lower()))
+
+        def back():
+            self.f.update_backend(neighbors=state['neighbors'])
+            leases.write_text(saved)
+        return back
+
+    def confirmed_empty(self):
+        """A real install is verified healthy before use; this fixture activation skips the first apply, so run it."""
+        applied = self.f.run('expire')
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        observed = self.observe()
+        self.assertTrue(observed['status']['ok'], observed)
+        self.assertEqual(observed['acceptedPolicy']['people'], [])
+        return observed
+
+    def first_enrollment(self, identifier, base, schedules=()):
+        request = self.request(identifier, base)
+        request['policy']['schedules'] = list(schedules)
+        return request
+
+    def test_first_enrollment_of_an_absent_device_leaves_router_unconfirmed_until_expire(self):
+        base = self.confirmed_empty()
+        back = self.go_absent()
+        result = self.f.run('rpc-sync', document=self.first_enrollment('first', base))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('incomplete_transition_address_coverage', json.loads(result.stdout)['errors'])
+        back()
+        # The refusal is recorded: the device returning is not enough on its own.
+        refused = self.observe('first')
+        self.assertEqual(refused['acceptedPolicy']['revision'], 0)
+        self.assertIsNone(refused['receipt'])
+        self.assertFalse(refused['status']['ok'], refused)
+        self.assertIn('previous_apply_failed', refused['status']['errors'])
+        # The minute cron job re-applies the unchanged empty policy, even with the device still away.
+        self.go_absent()
+        healed = self.confirmed_empty()
+        self.assertFalse(healed['status']['drift'], healed)
+
+    def test_first_enrollment_succeeds_after_the_router_confirms_again(self):
+        base = self.confirmed_empty()
+        back = self.go_absent()
+        self.assertNotEqual(self.f.run('rpc-sync', document=self.first_enrollment('first', base)).returncode, 0)
+        back()
+        accepted = self.accept(self.first_enrollment('second', self.confirmed_empty()))
+        self.assertTrue(accepted['status']['ok'], accepted)
+        self.assertEqual(accepted['acceptedPolicy']['revision'], 1)
+
+    def test_first_enrollment_of_an_absent_scheduled_device_is_refused_before_writes(self):
+        base = self.confirmed_empty()
+        night = {'person': 'alice', 'id': 'night', 'weekdays': ['Mon'], 'start': '21:00', 'stop': '07:00'}
+        request = self.first_enrollment('first', base, [night])
+        back = self.go_absent()
+        self.reject(request, error='incomplete_address_coverage')
+        back()
+        # Nothing was recorded: the router is confirmed again without cron, and the same request is accepted.
+        refused = self.observe()
+        self.assertTrue(refused['status']['ok'], refused)
+        self.assertEqual(refused['acceptedPolicy']['revision'], 0)
+        self.assertEqual(self.accept(request)['acceptedPolicy']['revision'], 1)
+
     def test_sync_failure_before_rename_retains_old_authority(self):
         mutations = len(self.f.mutation_calls())
         self.f.update_backend(failures=[{'command': 'sync', 'remaining': 1}])
