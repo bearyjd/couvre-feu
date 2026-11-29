@@ -1,9 +1,9 @@
-<!-- Generated: 2026-11-24 | Files scanned: ~496 (origin/main 727daf6) | Token estimate: ~620 -->
+<!-- Generated: 2026-11-29 | Files scanned: 503 (origin/main 85e6773, excl. .trail) | Token estimate: ~960 -->
 # Frontend (web/public, static PWA, no bundler)
 | File | Role |
 |---|---|
 | index.html, styles.css | parent shell: `#auth-view`, `#status-view`, `nav#tabbar` (home, kids, devices, alerts, more) |
-| app.js (~650 lines) | main UI; calls /auth/session, /people, ops; imports `createX` factories and hands each a mount `<section>` (hidden until a flag or `/people` capability shows it) |
+| app.js (~660 lines) | main UI; calls /auth/session, /people, ops; imports `createX` factories and hands each a mount `<section>` (hidden until a flag or `/people` capability shows it) |
 | auth-client.js | WebAuthn createPasskey/getPasskey |
 | status-cache.js | actor-scoped cache of status/alert evidence |
 | tabs.js | bottom tab bar (top bar from 900 px); hash routes #home #kids #devices #alerts #more; More sub-routes #more/{schedules,activity,audit,accounts,install,digest,push,about}; wraps the panels, never re-creates them |
@@ -29,6 +29,6 @@
 | sw.js | network-first shell; offline cache fallback only for GETs of listed `ASSETS` (no query string); no API cache, no queued writes |
 | manifest.webmanifest, icon.svg | PWA metadata |
 
-Service worker cache: `SHELL='cf-shell-dev'` placeholder; at startup service/src/sw-shell.ts reads every `ASSETS` file (28 paths), hashes sw.js + served bytes and rewrites it to `cf-shell-<hash>[-<variant>]`. Every shipped file must be in `ASSETS` (startup throws otherwise); never hand-bump the name; restart the server after editing assets.
+Service worker cache: `SHELL='cf-shell-dev'` placeholder; at startup service/src/sw-shell.ts reads every `ASSETS` file (30 paths), hashes sw.js + served bytes and rewrites it to `cf-shell-<hash>[-<variant>]`. Every shipped file must be in `ASSETS` (startup throws otherwise); never hand-bump the name; restart the server after editing assets.
 Rules: dynamic text via textContent; nothing sensitive in browser storage.
-Tests: web/tests/*.spec.ts (28 Playwright specs, chromium; browser-fixture.ts, bulk-fixture.ts); `npm run test:web` (`CF_WEB_TEST_PORT`, `--workers=1`).
+Tests: web/tests/*.spec.ts (29 Playwright specs, chromium; browser-fixture.ts, bulk-fixture.ts); `npm run test:web` (`CF_WEB_TEST_PORT`, `--workers=1`).
