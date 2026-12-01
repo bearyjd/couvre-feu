@@ -1,6 +1,6 @@
 <!-- Generated: 2026-11-29 | Files scanned: 503 (origin/main 85e6773, excl. .trail) | Token estimate: ~650 -->
 # Dependencies
-Runtime: `@simplewebauthn/server` 14.1.0 only (service). Node 26.13.1, npm 11.21.3 (engines, AGENTS.md, CI, Dockerfile: exact pins).
+Runtime: `@simplewebauthn/server` 14.1.0 only (service). Node 26.14.0, npm 11.21.3 (engines, AGENTS.md, CI, Dockerfile: exact pins).
 Dev: typescript 7.0.2, @playwright/test 1.65.1, @types/node 26.6.11, @levischuck/tiny-cbor 0.4.2. `tsc --noEmit`, no build step (node runs .ts).
 Node built-ins used: node:sqlite, https/http, child_process (ssh), crypto.
 
@@ -13,7 +13,7 @@ External services (all optional or off by default):
 Router tools (OpenWrt, GL.iNet class): BusyBox 1.33 ash + awk (no bash/python), iptables/ip6tables + ipset (fw3), conntrack, uci, dropbear (forced command), crond, sha256sum, timeout. Tools resolved via fixed backend path lists in core.sh.
 Dev/CI-only: python3 (fixture runners, tools/), busybox, shellcheck.
 
-Deploy (CT107, deploy/): docker/{Dockerfile (node:26.13.1-slim pinned by digest, `npm ci --omit=dev`), compose.yaml, healthcheck.mjs}; systemd/{couvrefeu, -agent, -backup(.timer), -heartbeat(.timer), couvrefeu.nft}; backup.mjs; heartbeat.sh. Tests: tests/test-deploy-units.py, test-heartbeat.py.
+Deploy (CT107, deploy/): docker/{Dockerfile (node:26.14.0-slim pinned by digest, `npm ci --omit=dev`), compose.yaml, healthcheck.mjs}; systemd/{couvrefeu, -agent, -backup(.timer), -heartbeat(.timer), couvrefeu.nft}; backup.mjs; heartbeat.sh. Tests: tests/test-deploy-units.py, test-heartbeat.py.
 
 CI (.github/workflows/ci.yml, "isolated-project-checks"; actions checkout@v7, setup-node@v7, upload-artifact@v7, download-artifact@v8, local `pinned-busybox` 1.33.1):
 1. `fixture_preflight`: freeze check, `tests/run.sh --static-only`, timeout audit, acceptance preflight, publish fixture plan.
