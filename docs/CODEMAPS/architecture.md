@@ -1,6 +1,6 @@
 <!-- Generated: 2026-11-29 | Files scanned: 503 (origin/main 85e6773, excl. .trail) | Token estimate: ~1020 -->
 # Architecture
-Monorepo: router (OpenWrt ash/awk) + service (Node 26.13.1 TS, no build) + static PWA.
+Monorepo: router (OpenWrt ash/awk) + service (Node 26.14.0 TS, no build) + static PWA.
 
 ```
 parent browser (PWA, passkey)
