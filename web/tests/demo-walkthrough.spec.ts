@@ -1,4 +1,6 @@
-import { test, expect, KID_PHONE_MAC, NEW_DEVICE_MAC, NEW_DEVICE_HOSTNAME } from './walkthrough-fixture.ts';
+import { test, expect, KID_PHONE_MAC, NEW_DEVICE_MAC, NEW_DEVICE_HOSTNAME, NTFY_TOKEN } from './walkthrough-fixture.ts';
+import type { Seen } from './walkthrough-fixture.ts';
+import { latestDigestSlot } from '../../service/src/digest.ts';
 import { dispatchPending, signIn } from './bulk-fixture.ts';
 import { browserAPI, openTab } from './browser-fixture.ts';
 
@@ -12,12 +14,34 @@ import { browserAPI, openTab } from './browser-fixture.ts';
  *  - `npm run demo:start` + `demo:router` (the FakeRouter demo) cannot add a child or device, grant Extra time, edit schedules or preview the
  *    digest: those routes exist only on the real-router integration path, so this spec uses the integration stack, not demo-router.
  *  - One admin account ("Test operator") plays the parent: the digest preview and Notifications panel are admin-only.
- *  - The digest preview reports the last FULL week, so today's actions show as 0; the spec asserts the panel and real zero counts, not the story.
+ *  - The digest preview reports the last FULL week, so the spec moves step 3's pause into that week in the database and asserts pauses = 1.
  *  - The scheduled weekly digest push is not run (it needs a Sunday 18:00 New York slot); only the new-device alert push and the test push are.
  *  - The new-device alert comes from a scripted inventory poll, not from a router observing a phone.
  *  - Nothing here proves a push reached a phone, or any behaviour on a real router.
  */
 const CHILD = 'Robin Testfield';
+test.setTimeout(120000);
+
+// Header names a plain fetch (Node 22 locally, Node 26 in CI) and ntfy's own Title/Click/Authorization send. sec-fetch-* is matched by prefix and
+// accept-language is listed because newer undici versions may add them; anything else (a Tags or X-* header, a cookie) must fail the check.
+const ALLOWED_HEADERS = new Set(['accept', 'accept-encoding', 'accept-language', 'authorization', 'click', 'connection', 'content-length', 'content-type', 'host', 'title', 'user-agent']);
+const MAC_ANY_FORM = /[0-9a-f]{2}([:-]?)[0-9a-f]{2}(\1[0-9a-f]{2}){4}/i;
+
+/** Everything the push server saw must be content-free: fixed link, only known headers, no identifier in any form, the token only in Authorization. */
+function expectContentFree(push: Seen, origin: string) {
+  expect(push.click).toBe(`${origin}/`);
+  const stray = Object.keys(push.headers).filter((name) => !ALLOWED_HEADERS.has(name) && !/^sec-fetch-[a-z]+$/.test(name));
+  expect(stray).toEqual([]);
+  expect(push.headers.authorization).toBe(`Bearer ${NTFY_TOKEN}`);
+  const { authorization, ...rest } = push.headers;
+  void authorization;
+  const wire = JSON.stringify({ ...push, headers: rest });
+  expect(wire).not.toContain(NTFY_TOKEN);
+  expect(wire).not.toMatch(MAC_ANY_FORM);
+  expect(wire).not.toMatch(/robin/i);
+  expect(wire).not.toContain('192.0.2.');
+  for (const forbidden of [NEW_DEVICE_HOSTNAME, 'guest-gadget', 'testfield', 'new_device', 'Explicit test']) expect(wire.toLowerCase()).not.toContain(forbidden.toLowerCase());
+}
 
 test('a parent sets up a child, controls time, and is alerted to a new device', async ({ page, walk }, testInfo) => {
   const f = walk.world;
@@ -99,10 +123,16 @@ test('a parent sets up a child, controls time, and is alerted to a new device', 
   });
 
   await test.step('6 weekly digest preview (admin)', async () => {
+    // The preview counts the last FULL week, so move step 3's pause into the middle of that window (DST-aware slots from the service).
+    const end = latestDigestSlot(f.now()), start = latestDigestSlot(end - 1);
+    f.store.run("UPDATE operations SET created_at=? WHERE action='pause'", Math.floor((start + end) / 2));
+    await page.reload();
+    await openTab(page, 'more');
     const digest = page.locator('#digest-preview-panel');
     await expect(digest.getByRole('heading', { name: 'Weekly digest preview' })).toBeVisible();
     await expect(digest.locator('[data-period]')).toContainText('Last full week:');
-    for (const name of ['requests', 'grants', 'pauses']) await expect(digest.locator(`[data-count="${name}"]`)).toHaveText('0');
+    await expect(digest.locator('[data-count="pauses"]')).toHaveText('1');
+    for (const name of ['requests', 'grants']) await expect(digest.locator(`[data-count="${name}"]`)).toHaveText('0');
     await digest.scrollIntoViewIfNeeded();
     await shot('08-digest-preview');
   });
@@ -122,8 +152,7 @@ test('a parent sets up a child, controls time, and is alerted to a new device', 
     expect(push.url).toBe('/couvre_demo_topic_000000001');
     expect(push.title).toBe('Couvre-feu');
     expect(push.body).toBe('New alert. Open the app to see it.');
-    const wire = JSON.stringify(push);
-    for (const forbidden of [NEW_DEVICE_MAC, NEW_DEVICE_HOSTNAME, KID_PHONE_MAC, 'Robin', 'Testfield', 'new_device', 'robin-phone', 'Explicit test']) expect(wire).not.toContain(forbidden);
+    expectContentFree(push, walk.origin);
     await walk.notifications.tick();
     expect(walk.ntfy.seen).toHaveLength(1);
     await openTab(page, 'alerts');
@@ -150,18 +179,25 @@ test('a parent sets up a child, controls time, and is alerted to a new device', 
     expect(sent.body.result).toBe('sent_to_push_service');
     expect(walk.ntfy.seen).toHaveLength(2);
     expect(walk.ntfy.seen[1].body).toBe('Test notification. Nothing needs your attention.');
-    expect(JSON.stringify(walk.ntfy.seen[1])).not.toMatch(/Robin|Testfield|robin-phone/);
+    expectContentFree(walk.ntfy.seen[1], walk.origin);
   });
+  expect(walk.logs).toEqual([]);
 });
 
 // KNOWN PRODUCT BUG (not fixed here): the PWA's "Send test push" button POSTs without Content-Type: application/json (web/public/push-settings.js
 // call()), and the service answers 415 json_required (service/src/http.ts body()), so the panel says "The test could not be sent" on the real
-// service. push-settings.spec.ts mocks the route and cannot see it. This test.fail turns red when the button is fixed: then delete the marker.
-test.fail('the Notifications panel Send test push button reaches the fake ntfy server', async ({ page, walk }) => {
+// service. push-settings.spec.ts mocks the route and cannot see it. This test pins today's behaviour and turns red when the button is fixed;
+// the fix PR then switches it to the success assertions (200 sent_to_push_service, "Sent to push service", one content-free ntfy request).
+test('BUG PIN: the Send test push button gets 415 json_required and nothing reaches ntfy', async ({ page, walk }) => {
   await signIn(page, walk.world, 'operator');
   await openTab(page, 'more');
   const notify = page.locator('#push-settings-panel');
-  await notify.getByRole('button', { name: 'Send test push' }).click();
-  await expect(notify.locator('[data-test-status]')).toHaveText('Sent to push service', { timeout: 3000 });
-  expect(walk.ntfy.seen).toHaveLength(1);
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/push/test') && r.request().method() === 'POST'),
+    notify.getByRole('button', { name: 'Send test push' }).click(),
+  ]);
+  expect(response.status()).toBe(415);
+  expect((await response.json()).error).toMatchObject({ code: 'json_required' });
+  await expect(notify.locator('[data-test-status]')).toHaveText('The test could not be sent');
+  expect(walk.ntfy.seen).toHaveLength(0);
 });
