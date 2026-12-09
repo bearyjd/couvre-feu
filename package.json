@@ -19,6 +19,6 @@
     "test:web": "playwright test --config web/playwright.config.ts",
     "typecheck": "tsc --noEmit"
   },
-  "dependencies": { "@simplewebauthn/server": "14.1.0" },
+  "dependencies": { "@simplewebauthn/server": "14.2.0" },
   "devDependencies": { "@levischuck/tiny-cbor": "0.4.2", "@playwright/test": "1.65.2", "@types/node": "26.6.11", "typescript": "7.0.2" }
 }
