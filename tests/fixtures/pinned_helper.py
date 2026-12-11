@@ -79,6 +79,20 @@ def prepare_helper_release(root):
     return digest
 
 
+def drop_group_other_write(root):
+    """Make a disposable source copy independent of the checkout's umask.
+
+    The platform bootstrap refuses any group- or other-writable parent of the helper and the
+    fixtures copy router/ with the checkout's modes. A default Ubuntu umask (002) yields 775
+    directories and a misleading `helper_missing`; CI's 755 checkout never hits it. Only the
+    disposable copy changes: the shipped scripts keep the strict check.
+    """
+    root = Path(root)
+    for path in [root, *root.rglob('*')]:
+        if not path.is_symlink():
+            path.chmod(path.stat().st_mode & ~0o022)
+
+
 def fixture_source(repo):
     """A cached, unstripped runtime source copy with the pinned host helper."""
     repo = Path(repo).resolve()
@@ -90,6 +104,7 @@ def fixture_source(repo):
         shutil.copytree(repo / 'router', source / 'router')
         for name in ('freeze-router-release.py', 'strip-test-mode.py'):
             shutil.copyfile(repo / 'tools' / name, source / 'tools' / name)
+        drop_group_other_write(source)
         prepare_helper_release(source)
         _SOURCES[repo] = source
     return _SOURCES[repo]
@@ -103,6 +118,7 @@ def fixture_router(repo, destination):
     shutil.copytree(Path(repo) / 'router', source / 'router')
     for name in ('freeze-router-release.py', 'strip-test-mode.py'):
         shutil.copyfile(Path(repo) / 'tools' / name, source / 'tools' / name)
+    drop_group_other_write(source)
     prepare_helper_release(source)
     subprocess.run([sys.executable, '-I', str(source / 'tools/freeze-router-release.py'), '--emit', str(destination)],
                    check=True, capture_output=True)
