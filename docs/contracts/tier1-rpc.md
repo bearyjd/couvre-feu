@@ -339,6 +339,11 @@ action; the router still refuses protected adults, management and the appliance,
 non-protected devices (the same devices it can already pause). The app records each request before sending it, and `ScopeTracker`
 still raises a critical alert when the scope changes with no matching request.
 
+**Service side.** With the manifest flag `scopeApply.enabled` the service sends these verbs itself (`docs/integration-004.md`, Web-managed
+router scope): one `rpc-scope-add|remove` per dispatch cycle, `--base` set to the `scopeSha` of the latest clean observation, a reply parsed
+strictly (`shared/src/router-scope.ts`: one JSON line, `action` and `mac` must echo the request). A reply that does not parse leaves the
+outcome unknown; the service settles it by re-reading `scope`, never by repeating the command on the transport's word.
+
 | command | effect |
 |---|---|
 | `cfctl scope-preview <MAC>` | read-only. Prints the address type (locally administered bit), current br-lan evidence (neighbour state; unexpired lease inside the br-lan IPv4 subnet, with the hostname through the shared sanitiser: `[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, else `(unnamed)`), the current `scopeSha`, whether add/remove would be refused (and why), and a WARNING listing protected MACs with no evidence now (a rotated adult address hint). Final line is JSON (`addRefusal`, `removeRefusal`, `protectedAbsent`, ...). |
