@@ -2,7 +2,7 @@
 
 This runnable prototype uses fictional people, genuine passkey authentication and an independent file-backed fake router. It never connects to a production router. Fake confirmation does not establish packet cutoff or target compatibility.
 
-Use the runtime, dependency, data-directory and reset instructions in [service-demo-003](service-demo-003.md). With dependencies installed, run the fake router and HTTP service in separate terminals:
+Use the runtime, dependency, data-directory and reset instructions in [service-demo-003](service-demo-003.md). With dependencies installed, `npm run demo:all` starts the fake router and service and prints a one-use enrollment token for Bryn (`-- --fresh` resets the fictional data first, `-- jd` enrolls the administrator). Or run the fake router and HTTP service in separate terminals:
 
 ```sh
 npm run demo:router
