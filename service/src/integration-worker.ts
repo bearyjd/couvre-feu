@@ -16,6 +16,8 @@ import type { RouterInventory } from '../../shared/src/router-inventory.ts';
 import type { IntegrationConfig } from './integration-config.ts';
 import { PRE_WRITE_REJECTIONS, validateManagedPolicy } from './integration-children.ts';
 import { RouterTransportError } from './router-transport.ts';
+import { ScopeApplyStore } from './integration-scope-apply.ts';
+import type { ScopeChange } from '../../shared/src/router-scope.ts';
 import type { AsyncRouter, DispatchKind, FrozenInvocation } from './router-transport.ts';
 import type { IntegrationOperation } from './integration-policy.ts';
 // Roadmap item 2, S2a (flag schedules.editable, off; unverified on this router): every use below is gated on the flag and adds lines only.
@@ -41,6 +43,7 @@ export class IntegrationWorker {
     readonly policy: IntegrationPolicy;
     readonly activity: ActivityStore;
     readonly scope: ScopeTracker;
+    readonly scopeApplies: ScopeApplyStore;
     readonly inventory: InventoryStore;
     readonly now: () => number;
     constructor(store: IntegrationStore, router: AsyncRouter, now = () => Math.floor(Date.now() / 1000), inventoryRetentionDays = DEFAULT_INVENTORY_RETENTION_DAYS) {
@@ -48,15 +51,17 @@ export class IntegrationWorker {
         this.activity = new ActivityStore(store, {now, provenance: store.config.provenance});
         const alerts = new ParentAlerts(store, null, now);
         this.scope = new ScopeTracker(store, alerts, now);
+        this.scopeApplies = new ScopeApplyStore(store, now);
         this.inventory = new InventoryStore(store, alerts, now, inventoryRetentionDays);
     }
     /** Preparing a review artifact performs no network call and grants no authorization. */
-    prepare(kind: DispatchKind, operationId?: string): PreparedDispatch {
+    prepare(kind: DispatchKind, operationId?: string, scope?: ScopeChange): PreparedDispatch {
         if ((kind === 'apply' || kind === 'receipt') && !operationId) throw new AppError(400, 'operation_id_required');
+        if ((kind === 'scope') !== (scope !== undefined)) throw new AppError(400, 'scope_change_required');
         if (kind === 'receipt' && !this.store.get('SELECT id FROM operations WHERE id=?', operationId!)) throw new AppError(404, 'operation_not_found');
         // S2a, flag on: an active schedule operation whose rows do not bind is settled (failed) before its envelope is read.
         if (kind === 'apply') refuseInadmissibleSchedule(this.store, operationId, this.now());
-        const invocation = this.router.invocation(kind, kind === 'apply' ? this.policy.envelope(operationId!) : undefined, kind === 'receipt' ? operationId : undefined);
+        const invocation = this.router.invocation(kind, kind === 'apply' ? this.policy.envelope(operationId!) : undefined, kind === 'receipt' ? operationId : undefined, scope);
         const c = this.store.config, now = this.now();
         const base: Omit<PreparedDispatch, 'script' | 'scriptSha256'> = {version: 1, targetDigest: c.targetDigest, manifestDigest: c.manifestDigest,
             generation: c.router.generation, dispatchEpoch: this.store.integrationState().dispatch_epoch, preparedAt: now, expiresAt: now + 900, invocation};
@@ -69,8 +74,8 @@ export class IntegrationWorker {
         if (sha256(plan.script) !== plan.scriptSha256) throw new AppError(409, 'dispatch_script_changed');
         if (plan.version !== 1 || plan.targetDigest !== c.targetDigest || plan.manifestDigest !== c.manifestDigest || plan.generation !== c.router.generation || plan.dispatchEpoch !== s.dispatch_epoch || !Number.isSafeInteger(plan.preparedAt) || !Number.isSafeInteger(plan.expiresAt) || plan.preparedAt > this.now() || plan.expiresAt <= this.now() || plan.expiresAt - plan.preparedAt !== 900) throw new AppError(409, 'dispatch_plan_stale_or_changed');
         const i = plan.invocation;
-        object(i, ['executable', 'argv', 'stdin', 'deadlineMs', 'kind', 'operationId', 'requestDigest']);
-        const expected = this.router.invocation(i.kind, i.kind === 'apply' ? this.policy.envelope(i.operationId!) : undefined, i.kind === 'receipt' ? i.operationId! : undefined);
+        object(i, ['executable', 'argv', 'stdin', 'deadlineMs', 'kind', 'operationId', 'requestDigest'], ['scope']);
+        const expected = this.router.invocation(i.kind, i.kind === 'apply' ? this.policy.envelope(i.operationId!) : undefined, i.kind === 'receipt' ? i.operationId! : undefined, i.scope);
         if (JSON.stringify(expected) !== JSON.stringify(i)) throw new AppError(409, 'dispatch_invocation_changed');
         const {script: _script, scriptSha256: _digest, ...base} = plan;
         if (renderScript(base, c) !== plan.script) throw new AppError(409, 'dispatch_script_changed');
@@ -83,9 +88,25 @@ export class IntegrationWorker {
     }
     /** Only a live manifest-bound owner session can authorize generated invocations. */
     async executeAutomatic(kind: DispatchKind, owner: {token: string; epoch: number}, operationId?: string): Promise<void> {
-        // Activity polling is a separate permit type that is only wired to the operator-approved path.
+        // Activity polling is a separate permit type that is only wired to the operator-approved path; a scope change has its own entry point.
         if (kind === 'activity') throw new AppError(403, 'activity_requires_operator_permit');
+        if (kind === 'scope') throw new AppError(403, 'scope_requires_queued_change');
         await this.run(this.prepare(kind, operationId), owner);
+    }
+    /**
+     * Sends the oldest queued scope change, at most one per call, only from a fresh clean observation that already carries the router's scope
+     * and with nothing in flight. The change's base is that observed scope hash: the router refuses (compare-and-swap) anything newer, so a
+     * stale or replayed send cannot widen what a parent did not ask for. Never throws into the cycle: a refused claim leaves the row queued.
+     */
+    async applyNextScope(owner: {token: string; epoch: number}): Promise<void> {
+        const applies = this.scopeApplies;
+        if (!applies.enabled()) return;
+        try {
+            applies.recoverStale();
+            const row = applies.nextQueued(), o = this.store.observation().value;
+            if (!row || !o || !this.policy.fresh() || this.store.integrationState().active_operation_id || o.errors.length > 0 || !o.scope || !o.scopeSha) return;
+            await this.run(this.prepare('scope', undefined, {id: row.id, action: row.action, mac: row.mac, base: o.scopeSha}), owner);
+        } catch { /* the row stays queued (or unknown) and the next cycle decides again; nothing here may fail the observation loop */ }
     }
     /**
      * One inventory poll inside the dispatch loop. Whatever happens (refused claim, transport failure, bad reply, fence) is recorded in
@@ -108,6 +129,8 @@ export class IntegrationWorker {
         const invocation = this.validate(plan);
         // Inventory has no operator-approved form: it is a generated, finite, read-only poll under a live owner session.
         if (invocation.kind === 'inventory' && !owner) throw new AppError(403, 'inventory_requires_automatic_permit');
+        // A scope change likewise exists only as a generated send for one queued row.
+        if (invocation.kind === 'scope' && !owner) throw new AppError(403, 'scope_requires_automatic_permit');
         const batchId = randomUUID(), token = randomUUID(), epoch = plan.dispatchEpoch, now = this.now(), lease = now + (invocation.kind === 'inventory' ? 10 : 17);
         const invocationDigest = owner ? sha256(plan.script + '\n' + batchId) : plan.scriptSha256;
         let scheduleRefusal: string | null = null;
@@ -150,11 +173,13 @@ export class IntegrationWorker {
                 this.store.run("UPDATE operation_rpc SET phase='claimed',claim_token=?,claim_epoch=?,lease_until=?,attempt_count=1,delivery='possible' WHERE operation_id=?", token, epoch, now + 17, id);
                 this.store.run("UPDATE operations SET error='awaiting_exact_router_receipt',updated_at=? WHERE id=?", now, id);
             }
+            if (invocation.kind === 'scope') this.claimScope(invocation);
             this.store.run("INSERT INTO dispatch_batches(id,script_sha256,target_digest,generation,dispatch_epoch,approved_at,expires_at,state) VALUES(?,?,?,?,?,?,?,'running')", batchId, invocationDigest, plan.targetDigest, plan.generation, epoch, now, plan.expiresAt);
             this.store.run("INSERT INTO dispatch_steps(batch_id,ordinal,operation_id,kind,request_digest,argv_json,stdin_text,deadline_ms,state,claim_token,lease_until) VALUES(?,1,?,?,?,?,?,?,'consumed',?,?)", batchId, invocation.operationId, invocation.kind, invocation.requestDigest, JSON.stringify(invocation.argv), invocation.stdin, invocation.deadlineMs, token, lease);
-            // Inventory is a side read: it leaves the dispatch fence exactly as it found it.
-            if (invocation.kind !== 'inventory') this.store.run('UPDATE integration_state SET dispatch_stopped=0 WHERE singleton=1');
-            if (owner && invocation.kind !== 'apply') {
+            // Inventory is a side read and a scope change a side write that settles on its own row: neither moves the dispatch fence.
+            if (invocation.kind !== 'inventory' && invocation.kind !== 'scope') this.store.run('UPDATE integration_state SET dispatch_stopped=0 WHERE singleton=1');
+            if (invocation.kind === 'scope') this.store.run("INSERT INTO audit(actor_id,action,timestamp,outcome) VALUES('operator','automatic_scope_apply',?,?)", now, `${invocation.scope!.id}:claimed_once`);
+            else if (owner && invocation.kind !== 'apply') {
                 this.store.run('INSERT INTO automatic_read_polls(batch_id) VALUES(?)', batchId);
                 if (invocation.kind !== 'inventory') this.store.run(`INSERT INTO automatic_read_summary(kind,dispatch_count,dispatched_at,outcome) VALUES(?,1,?,'claimed_once')
                     ON CONFLICT(kind) DO UPDATE SET dispatch_count=dispatch_count+1,dispatched_at=excluded.dispatched_at,outcome=excluded.outcome`, invocation.kind, now);
@@ -164,6 +189,7 @@ export class IntegrationWorker {
         if (!this.store.get('SELECT id FROM dispatch_batches WHERE id=?', batchId)) return;
         if (invocation.kind === 'activity') { await this.runActivity(batchId, token, epoch, invocation); return; }
         if (invocation.kind === 'inventory') { await this.runInventory(batchId, token, epoch, invocation); return; }
+        if (invocation.kind === 'scope') { await this.runScope(batchId, token, epoch, invocation); return; }
         // S2a, flag on and a schedule operation active: the transport keeps the observation and the schedule settlement decides.
         if (scheduleOperationActive(this.store)) { await runScheduleDispatch(this, batchId, token, epoch, invocation); return; }
         // A crash here is deliberately possible delivery. Restart must not replay the operation.
@@ -199,6 +225,50 @@ export class IntegrationWorker {
             this.store.run("UPDATE dispatch_batches SET state='spent' WHERE id=?", batchId);
             this.store.run('INSERT INTO audit(actor_id,action,timestamp,outcome) VALUES(?,?,?,?)', 'operator', 'activity_poll', this.now(), code ?? 'ingested');
             this.store.run('UPDATE integration_state SET dispatch_stopped=1 WHERE singleton=1');
+        });
+    }
+    /**
+     * Inside the claim's transaction: the change must be the oldest queued row, still true to the fresh observation the service holds (same
+     * base hash), with no operation in flight. Anything else refuses the claim and nothing is sent.
+     */
+    private claimScope(invocation: FrozenInvocation): void {
+        const change = invocation.scope!, applies = this.scopeApplies;
+        if (!applies.enabled()) throw new AppError(409, 'scope_apply_disabled');
+        if (this.store.integrationState().active_operation_id) throw new AppError(409, 'scope_apply_operation_active');
+        if (!this.policy.fresh()) throw new AppError(503, 'approved_router_observation_required');
+        const o = this.store.observation().value;
+        if (!o || o.errors.length > 0 || o.generation !== this.store.config.router.generation || o.scopeSha !== change.base) throw new AppError(409, 'scope_base_changed');
+        const row = applies.get(change.id);
+        if (!row || row.action !== change.action || row.mac !== change.mac) throw new AppError(409, 'scope_apply_not_queued');
+        applies.claim(change.id);
+    }
+    /**
+     * One scope change. Like inventory the step is always settled `resolved` (a scope change is idempotent under the router's compare-and-swap
+     * and its present/absent refusals, so there is no remote state a lingering step would protect); the uncertainty lives on the
+     * scope_applies row, which only a later clean observation of the router's scope can settle. A late reply is still the router's own answer
+     * and is applied. The dispatch fence is not touched.
+     */
+    private async runScope(batchId: string, token: string, epoch: number, invocation: FrozenInvocation): Promise<void> {
+        const change = invocation.scope!;
+        let reply: Awaited<ReturnType<AsyncRouter['invokeScope']>> | null = null, failure: RouterTransportError | null = null;
+        try {
+            if (this.store.db.isTransaction) throw new Error('network_inside_transaction');
+            reply = await this.router.invokeScope(invocation);
+        } catch (error) { failure = error instanceof RouterTransportError ? error : new RouterTransportError('invalid_router_response'); }
+        this.store.transaction(() => {
+            const s = this.store.integrationState(), step = this.store.get<{claim_token: string; state: string}>('SELECT claim_token,state FROM dispatch_steps WHERE batch_id=? AND ordinal=1', batchId);
+            if (!step || step.claim_token !== token || s.dispatch_epoch !== epoch || !['consumed', 'uncertain'].includes(step.state)) return;
+            this.store.run("UPDATE dispatch_steps SET state='resolved' WHERE batch_id=? AND ordinal=1 AND claim_token=?", batchId, token);
+            this.store.run("UPDATE dispatch_batches SET state='spent' WHERE id=?", batchId);
+            // A restart or rebind since the claim makes the reply say nothing about this installation: the row is left for the stale sweep.
+            if (s.generation !== this.store.config.router.generation) return;
+            let outcome: string;
+            // A base conflict means the router's scope moved between our observation and the send: nothing changed, so the next fresh observation
+            // earns one more guarded try (bounded by the attempt cap) instead of a permanent refusal.
+            if (reply && !reply.ok && reply.code === 'scope_base_conflict') { this.scopeApplies.settleTransport(change.id, 'not_delivered', reply.code); outcome = 'requeued:scope_base_conflict'; }
+            else if (reply) { this.scopeApplies.settleReply(change.id, reply.ok ? {ok: true} : {ok: false, code: reply.code}); outcome = reply.ok ? 'done' : `refused:${reply.code}`; }
+            else { this.scopeApplies.settleTransport(change.id, failure!.delivery, failure!.code); outcome = `${failure!.delivery === 'possible' ? 'unknown' : 'not_delivered'}:${failure!.code}`; }
+            this.store.run("INSERT INTO audit(actor_id,action,timestamp,outcome) VALUES('operator','automatic_scope_apply',?,?)", this.now(), `${change.id}:${outcome}`.slice(0, 200));
         });
     }
     /**
@@ -271,6 +341,7 @@ export class IntegrationWorker {
                 this.store.run('UPDATE integration_state SET observation_sequence=observation_sequence+1 WHERE singleton=1');
                 this.activity.purgeUnenrolled();
                 this.scope.observe(o!);
+                if (o!.scope && o!.errors.length === 0 && this.scopeApplies.enabled()) this.scopeApplies.observe(o!.scope);
                 if (o!.errors.length === 0 && healthyConfirmation(o!.status, o!.acceptedPolicy, o!.routerTime)) this.store.run('UPDATE service_state SET last_confirmation_at=MAX(COALESCE(last_confirmation_at,0),?) WHERE singleton=1', o!.routerTime);
                 if (!active) return;
                 const e = this.policy.envelope(active), accepted = exactReceipt(o!, e), healthy = accepted && exactHealthy(o!, e);
