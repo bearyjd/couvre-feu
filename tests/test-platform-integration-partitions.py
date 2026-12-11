@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.dont_write_bytecode = True
@@ -77,6 +78,32 @@ class RealScriptPartitionTests(unittest.TestCase):
         ran = [line for line in result.stderr.splitlines() if ' ... ' in line]
         self.assertTrue(ran)
         self.assertTrue(all('VendorCommParserTests' in line for line in ran), ran)
+
+    def test_unpartitioned_untargeted_run_executes_every_test(self):
+        # Regression: with no partition and no test names unittest ran 0 tests and exited 5 (NO TESTS RAN), which
+        # stopped tests/run.sh at its first sharded suite. A two-test stand-in keeps this fast and host-independent.
+        with tempfile.TemporaryDirectory(prefix='couvre-feu-partition-') as directory:
+            script = Path(directory) / 'test-tiny.py'
+            script.write_text(
+                'import sys, unittest\n'
+                f'sys.path.insert(0, {str(REPO / "tests/fixtures")!r})\n'
+                'import partition\n'
+                'class Tiny(unittest.TestCase):\n'
+                '    def test_a(self): pass\n'
+                '    def test_b(self): pass\n'
+                "if __name__ == '__main__':\n"
+                '    partition.main(sys.argv)\n')
+            env = {key: value for key, value in os.environ.items() if key != 'CF_TEST_PARTITION'}
+            def run(*args, **extra):
+                return subprocess.run([sys.executable, '-B', str(script), *args], env=dict(env, **extra),
+                                      capture_output=True, text=True, timeout=60, cwd=directory)
+            whole = run()
+            self.assertEqual(whole.returncode, 0, whole.stderr)
+            self.assertIn('Ran 2 tests', whole.stderr)
+            self.assertNotIn('NO TESTS RAN', whole.stderr)
+            half = run(CF_TEST_PARTITION='1/2')
+            self.assertEqual(half.returncode, 0, half.stderr)
+            self.assertIn('Ran 1 test', half.stderr)
 
 
 if __name__ == '__main__':
