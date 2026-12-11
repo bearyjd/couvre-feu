@@ -7,6 +7,7 @@ import { lookupVendor } from '../../shared/src/oui.ts';
 import { digest } from './auth.ts';
 import type { Auth, AuthSession } from './auth.ts';
 import { ScopeTracker } from './integration-scope.ts';
+import { ScopeApplyStore } from './integration-scope-apply.ts';
 import { ParentAlerts } from './parent-alerts.ts';
 import type { IntegrationPolicy, IntegrationOperation } from './integration-policy.ts';
 import { ADDRESS_COVERAGE_REJECTIONS, CHILD_LIMIT, DEVICES_PER_CHILD, DEVICE_LIMIT, TOKEN, activeChildren, devicesOf, enrolInFlight, movePolicy, withDevice, withoutDevice } from './integration-children.ts';
@@ -29,7 +30,7 @@ export interface ChildAdminDTO {
     devices: {id: string; label: string; mac: string; vendor?: string; state: DeviceRow['state']; onRouter: boolean | null}[];
 }
 /** A device request still waiting for the router's own administrator. Ids, the child, the device-reported name and the age only: never the address, never who asked or the digests. */
-export interface PendingScopeDTO { id: string; childId: string; name: string | null; status: 'pending'; ageSeconds: number }
+export interface PendingScopeDTO { id: string; childId: string; name: string | null; status: 'pending'; ageSeconds: number; apply?: {state: 'adding' | 'refused'; reason?: string} }
 /** More than the per-child cap allows across every child; a bound on the read, not a limit on requests. */
 export const PENDING_SCOPE_LIST_LIMIT = 64;
 export interface RejectionDTO { operationId: string; code: string; at: number; devices: {child: string; device: string}[]; otherDevices: number }
@@ -72,6 +73,8 @@ function normalize(kind: ChildAction, target: unknown, params: unknown): {target
 const bindingOf = (kind: ChildAction, target: string, params: Record<string, unknown>) => digest(JSON.stringify(['child_admin', kind, target, params]));
 /** A placeholder for a person to fill in at the router, never a command with a MAC or digest: the app must not hand out something paste-ready (design H2). */
 const PENDING_SCOPE_TEXT = 'The router has not approved this device yet. A router administrator runs: cfctl scope-add <ADDRESS FROM DEVICE SETTINGS> --base <router-read>. Read the address from the device\'s own Wi-Fi settings, never from this page.';
+/** With scopeApply on, the service itself asks the router to allow the device; this is what the parent reads while that happens. Still never an address or a command. */
+const ASKING_SCOPE_TEXT = 'Couvre-feu is asking the router to allow this device. This usually takes a few seconds. Add the device again once it shows as approved.';
 const vendorOf = (mac: string): {vendor?: string} => { const vendor = lookupVendor(mac); return vendor ? {vendor} : {}; };
 const id = (prefix: string) => `${prefix}_${randomBytes(5).toString('hex')}`;
 
@@ -79,10 +82,12 @@ export class ChildAdmin {
     readonly auth: Auth;
     readonly policy: IntegrationPolicy;
     readonly scope: ScopeTracker;
+    readonly applies: ScopeApplyStore;
     readonly batch: ChildBatchAdmin;
     constructor(auth: Auth, policy: IntegrationPolicy) {
         this.auth = auth; this.policy = policy;
         this.scope = new ScopeTracker(policy.store, new ParentAlerts(policy.store, null, policy.now), policy.now);
+        this.applies = new ScopeApplyStore(policy.store, policy.now);
         this.batch = new ChildBatchAdmin(auth, policy);
     }
     private get store() { return this.policy.store; }
@@ -101,11 +106,18 @@ export class ChildAdmin {
     private pendingScope(visible: string[]): PendingScopeDTO[] {
         if (!visible.length) return [];
         const now = this.policy.now();
-        return this.store.all<{id: string; person_id: string; created_at: number; hostname: string | null}>(
-            `SELECT r.id,r.person_id,r.created_at,i.hostname FROM scope_requests r LEFT JOIN inventory_devices i ON i.generation=r.generation AND i.mac=r.mac
+        const applies = this.applies.enabled();
+        return this.store.all<{id: string; person_id: string; created_at: number; hostname: string | null; mac: string}>(
+            `SELECT r.id,r.person_id,r.created_at,r.mac,i.hostname FROM scope_requests r LEFT JOIN inventory_devices i ON i.generation=r.generation AND i.mac=r.mac
              WHERE r.state='pending' AND r.generation=? AND r.expires_at>? AND r.person_id IN (${visible.map(() => '?').join(',')}) ORDER BY r.created_at,r.id LIMIT ?`,
             this.store.config.router.generation, now, ...visible, PENDING_SCOPE_LIST_LIMIT)
-            .map(r => ({id: r.id, childId: r.person_id, name: r.hostname, status: 'pending' as const, ageSeconds: Math.max(0, now - r.created_at)}));
+            .map(r => ({id: r.id, childId: r.person_id, name: r.hostname, status: 'pending' as const, ageSeconds: Math.max(0, now - r.created_at), ...(applies ? this.applyState(r.mac) : {})}));
+    }
+    /** What the service is doing about a waiting request: asking the router, or the router's own refusal code (a fixed [a-z0-9_] token, never an address). */
+    private applyState(mac: string): {apply?: {state: 'adding' | 'refused'; reason?: string}} {
+        const row = this.applies.latestFor(mac);
+        if (!row || row.action !== 'add' || row.state === 'cancelled') return {};
+        return {apply: row.state === 'refused' ? {state: 'refused', ...(row.error ? {reason: row.error} : {})} : {state: 'adding'}};
     }
     async stepUpOptions(session: AuthSession, input: unknown) {
         if ((input as {action?: unknown} | null)?.action === 'child_batch') return this.batch.stepUpOptions(session, input);
@@ -198,7 +210,11 @@ export class ChildAdmin {
             if (!this.scope.inRouterScope(mac, this.policy)) {
                 // Not thrown: the request row and the audit entry must commit. The canonical MAC is a field for the admin UI only.
                 const request = this.scope.request(actor, target, mac);
-                return {status: 409, body: {error: {code: 'device_pending_router_scope', message: PENDING_SCOPE_TEXT, mac, requestId: request.id}}, audit: `scope_request:${request.id}:${mac}:${actor.id}`};
+                // scopeApply on: ask the router now (idempotent per device; a refused earlier try is requeued by asking again). A queue that cannot take it
+                // (daily cap, an opposite change in flight) leaves the request for a router administrator, exactly as without the flag.
+                let asked = false;
+                if (this.applies.enabled()) { try { this.applies.queue(actor, {action: 'add', mac, personId: target, requestId: request.id}); asked = true; } catch (error) { if (!(error instanceof AppError)) throw error; } }
+                return {status: 409, body: {error: {code: 'device_pending_router_scope', message: asked ? ASKING_SCOPE_TEXT : PENDING_SCOPE_TEXT, mac, requestId: request.id}}, audit: `scope_request:${request.id}:${mac}:${actor.id}`};
             }
             const device = id('d');
             const op = this.policy.queue(actor, target, 'enroll', request({label: params.label, mac}), id('enroll'), params.precondition as string,

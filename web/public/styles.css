@@ -995,8 +995,8 @@ footer {
 .device-meta { display: flex; flex-wrap: wrap; gap: .4rem .6rem; align-items: center; min-width: 0; }
 .status-chip { font-size: 12px; font-weight: 650; line-height: 1.4; padding: 4px 10px; border-radius: 99px; border: 1px solid var(--line); background: var(--surface); }
 .status-chip.chip-on_router { background: var(--green-soft); color: var(--green); border-color: transparent; }
-.status-chip.chip-sent, .status-chip.chip-waiting, .status-chip.chip-replaced { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
-.status-chip.chip-missing { background: var(--red-soft); color: var(--red); border-color: transparent; }
+.status-chip.chip-sent, .status-chip.chip-waiting, .status-chip.chip-asking, .status-chip.chip-replaced { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
+.status-chip.chip-missing, .status-chip.chip-declined { background: var(--red-soft); color: var(--red); border-color: transparent; }
 .row-menu { display: grid; justify-items: end; gap: .4rem; flex: none; }
 #children-panel .menu-trigger { min-width: 44px; padding-inline: .6rem; font-size: 1.25rem; line-height: 1; }
 .row-menu-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; }
