@@ -25,7 +25,13 @@ AGPL-3.0; see [LICENSE](LICENSE). The original [PRP-001](docs/prp/PRP-001-enforc
 
 ## Run the local parent demo
 
-Use Node 26.14.0 and npm 11.21.3. Install locked dependencies with `npm ci`, then run these in separate terminals from the repository:
+Use Node 26.14.0 and npm 11.21.3. Install locked dependencies with `npm ci`. One command starts the fictional router and service, then prints the URL and a one-use enrollment token for Bryn; Ctrl-C stops both. Add `--fresh` to reset the fictional demo data first, or `jd` to enroll the fictional administrator:
+
+```sh
+npm run demo:all
+```
+
+To run the pieces separately, use these in separate terminals from the repository:
 
 ```sh
 npm run demo:router

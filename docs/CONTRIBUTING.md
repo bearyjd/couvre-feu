@@ -26,6 +26,7 @@ Host `sh -n` alone is not ash proof: `tests/run.sh` reports `PENDING` when BusyB
 | `npm run typecheck` | `tsc --noEmit`, strict |
 | `npm run test:service` | Node test runner over `shared/tests/*.test.ts` and `service/tests/*.test.ts` |
 | `npm run test:web` | Playwright browser scenarios (`web/playwright.config.ts`) |
+| `npm run demo:all -- [--fresh] [jd\|bryn]` | One command: fictional router, loopback service and a one-use enrollment token; Ctrl-C stops both; `--fresh` resets the fictional demo data |
 | `npm run demo:router` | Start the fictional router (own terminal) |
 | `npm run demo:start` | Start the loopback demo parent service |
 | `npm run demo:bootstrap -- jd\|bryn` | Generate a fictional parent's enrollment token |
