@@ -18,8 +18,8 @@ interface RequestRow { id: string; person_id: string; mac: string; state: string
 interface ObservedRow { generation: string; scope_sha: string; scope_json: string }
 
 /**
- * Service-side record of the router's scope. The scope itself is changed only by a router administrator (`cfctl scope-add`);
- * this class records who asked for what, notices when the observed scope grows or shrinks, and tells the admins of every change (critical when no
+ * Service-side record of the router's scope. The scope itself is changed by a router administrator (`cfctl scope-add`) or, with the
+ * scopeApply flag, by this service through the router's service-only verbs; this class records who asked for what, notices when the observed scope grows or shrinks, and tells the admins of every change (critical when no
  * request explains it). A compromised app host that never asks still cannot hide a change, and a reply without scope
  * (old router, busy, failed) is "unknown": it neither shrinks nor replaces the remembered scope.
  */
@@ -93,10 +93,14 @@ export class ScopeTracker {
     private record(before: string[], beforeSha: string, after: string[], afterSha: string, now: number): void {
         const added = after.filter(m => !before.includes(m)), removed = before.filter(m => !after.includes(m));
         const requests = this.pendingFor(added);
-        // Matched only when the whole change is explained: pure growth, every new MAC asked for.
-        const matched = removed.length === 0 && added.length > 0 && added.every(m => requests.some(r => r.mac === m));
+        // Matched only when the whole change is explained: every new MAC asked for, and every removed MAC removed by a change this service sent
+        // (scope_applies, flag scopeApply). With the flag off that table is empty, so a removal is never explained and nothing changes.
+        const config = this.store.config;
+        const explainedRemoval = (m: string) => Boolean(this.store.get("SELECT 1 FROM scope_applies WHERE action='remove' AND mac=? AND generation=? AND state IN ('sent','unknown','done') AND updated_at>=? LIMIT 1", m, config.router.generation, now - 3600));
+        const matched = (added.length > 0 || removed.length > 0) && removed.every(explainedRemoval) && added.every(m => requests.some(r => r.mac === m));
+        const first = added.length > 0 ? requests.find(r => r.mac === added[0]) : undefined;
         const id = Number(this.store.run('INSERT INTO scope_changes(observed_at,sha_before,sha_after,added_json,removed_json,matched_request_id) VALUES(?,?,?,?,?,?)',
-            now, beforeSha, afterSha, JSON.stringify(added), JSON.stringify(removed), matched ? requests.find(r => r.mac === added[0])!.id : null).lastInsertRowid);
+            now, beforeSha, afterSha, JSON.stringify(added), JSON.stringify(removed), matched && first ? first.id : null).lastInsertRowid);
         // The audit table is never pruned: it keeps the full account of what changed, who asked and which requests it resolved (scope_changes links only the first).
         // schedules.editable on (S2a, unverified on this router): counts and opaque request ids only; the addresses stay in scope_changes.
         const outcome = schedulesInDatabase(this.store.config) ? {result: matched ? 'matched' : 'unmatched', before: beforeSha, after: afterSha, added: added.length, removed: removed.length, requests: requests.map(r => r.id), changeId: id}

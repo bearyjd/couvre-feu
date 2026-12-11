@@ -59,6 +59,8 @@ export class AutomaticDispatch {
         active = store.integrationState().active_operation_id;
         const pending = active ? store.get<{phase: string; attempt_count: number}>('SELECT phase,attempt_count FROM operation_rpc WHERE operation_id=?', active) : null;
         if (pending?.phase === 'queued' && pending.attempt_count === 0 && !scheduleAttempted(store, active!)) await this.worker.executeAutomatic('apply', this.owner, active!);
+        // Web-managed router scope (flag scopeApply, off): one queued change per cycle, only with nothing else in flight.
+        if (this.authorized() && !store.integrationState().active_operation_id) await this.worker.applyNextScope(this.owner);
     }
     /**
      * Seconds until the next cycle. After a failure the backoff doubles. Otherwise the cycle is kept to the poll cadence by subtracting the time an
