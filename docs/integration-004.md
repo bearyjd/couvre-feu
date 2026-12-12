@@ -177,6 +177,9 @@ database — `integration.sqlite` together with `integration.sqlite-wal` and
   (`docs/contracts/tier1-rpc.md` section 9); an older router never answers them and the change ends
   as `scope_apply_unconfirmed`. Migration `integration-020` adds the `scope` dispatch step kind and
   the `scope_applies` table.
+  The flow can be tried without a router: `npm run demo:integration` (`service/src/demo-integration.ts`, fictional router in
+  `demo-router/src/integration-router.ts`). It is a separate entry point; `integration-main.ts` never imports a fake router, and the
+  demo page is worded as fictional (`fictionalRouter`, never read from a manifest).
 - **Same router path.** A device add/remove is an `enroll`/`unenroll` operation through the
   existing CAS rpc-sync pipeline (revision token, one change at a time, receipts, audit,
   automatic or operator dispatch; automatic dispatch re-checks that the actor is still an
