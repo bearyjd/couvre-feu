@@ -243,3 +243,24 @@ test('only a removal this service actually sent explains a removal, and only onc
         assert.equal(g.changes().at(-1)!.result, 'unmatched', 'older than the window');
     } finally { g.cleanup(); }
 });
+test('a reply that arrives after the installation generation changed is not applied to the row; the stale sweep and a fresh observation settle it', async () => {
+    const f = fixture();
+    try {
+        await f.tick(); const {id} = f.ask('add');
+        let release!: () => void;
+        f.router.scopeDefer = new Promise<void>(resolve => { release = resolve; });
+        f.advance(1);
+        const cycle = f.automatic.tick();
+        for (let i = 0; i < 50 && f.router.scopeCalls.length === 0; i++) await new Promise(resolve => setImmediate(resolve));
+        assert.equal(f.scopeCalls().length, 1, 'the send is in flight');
+        assert.equal(f.applies.get(id)!.state, 'sent');
+        // The generation moves while the reply is outstanding (a rebind), then the router answers ok.
+        f.store.run("UPDATE integration_state SET generation=? WHERE singleton=1", 'f'.repeat(64));
+        release(); await cycle;
+        assert.equal(f.applies.get(id)!.state, 'sent', 'the reply says nothing about this installation, so the row is not settled by it');
+        assert.equal(f.store.get<{state: string}>("SELECT state FROM dispatch_steps WHERE kind='scope'")!.state, 'resolved', 'the step still settles, so nothing is left blocking');
+        assert.equal(f.store.get<{n: number}>("SELECT count(*) n FROM audit WHERE action='automatic_scope_apply' AND outcome LIKE '%:done'")!.n, 0, 'and no done line is written for it');
+        f.advance(120); f.applies.recoverStale();
+        assert.deepEqual([f.applies.get(id)!.state, f.applies.get(id)!.error], ['unknown', 'scope_apply_interrupted']);
+    } finally { f.cleanup(); }
+});
