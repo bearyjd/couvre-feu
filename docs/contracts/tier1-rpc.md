@@ -336,7 +336,13 @@ evidence, already present, 256 entries, floor, in use) and the SSH-client guard,
 no typed confirmation, `admin=service` in the audit lines, one JSON line on stdout (action reported as `scope-add` / `scope-remove`),
 and it runs only under `CF_SERVICE_FORCED_COMMAND=1`, the exact value `cfctl-ssh` exports (any other value, set-but-empty included, is `scope_service_only`). The authority is the parent's passkey-approved web
 action; the router still refuses protected adults, management and the appliance, so a compromised service can widen scope only over
-non-protected devices (the same devices it can already pause). The app records each request before sending it, and `ScopeTracker`
+devices that are not protected, not the router itself and not the SSH client. That is a real widening of its power, not a restatement of
+it: `rpc-allowed` is the ceiling `rpc-sync` enforces, so before the service verbs it could pause only devices already in scope, and now it can
+first add and then pause any such device the router has seen on the LAN. The `scope_no_evidence` gate does not stop a LAN host that forges
+neighbour evidence (the service host is one), and the human warning `scope-preview` gives about protected devices that are not currently
+visible (for example an adult phone whose private address rotated, so its new address is not in `protected`) is never shown on this path.
+Mitigations: a parent's passkey-approved action for every change, the 256-entry cap, the install-time floor, the `ScopeTracker` critical alert
+for growth no request explains, and the router's audit lines. Adult devices should keep fixed addresses so that they stay in `protected`. The app records each request before sending it, and `ScopeTracker`
 still raises a critical alert when the scope changes with no matching request.
 
 | command | effect |
