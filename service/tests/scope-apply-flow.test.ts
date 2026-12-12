@@ -124,3 +124,30 @@ test('removing a device that was never in the service-managed scope queues nothi
         assert.ok(f.router.scope.includes(SEED));
     } finally { f.cleanup(); }
 });
+test('deleting a device the router never held also takes back the scope the service gave it', async () => {
+    const f = fixture();
+    try {
+        const op = await f.signIn(); await f.tick();
+        await f.act(op, 'device_add', 'pilot', {label: 'Phone', mac: NEW, precondition: f.token()});
+        await f.tick(); await f.tick();
+        assert.ok(f.router.scope.includes(NEW));
+        // The enrollment never reached the router's policy (a refused or superseded one), but the device row is there.
+        f.store.run("INSERT INTO devices(id,person_id,label,identifier_kind,identifier,state,created_at) VALUES('d_local','pilot','Phone','mac',?,'active',?)", NEW, f.now());
+        const removed = await f.act(op, 'device_remove', 'd_local', {precondition: f.token()});
+        assert.equal(removed.body.routerChange, false);
+        await f.tick(); await f.tick(); await f.tick();
+        assert.ok(!f.router.scope.includes(NEW), 'the address left the router scope too');
+        assert.deepEqual(f.applyRows().map(r => `${r.action}:${r.state}`), ['add:done', 'remove:done']);
+    } finally { f.cleanup(); }
+});
+test('a change cancelled before it was sent shows as declined with its code, not as a manual-approval wait', async () => {
+    const f = fixture();
+    try {
+        const op = await f.signIn(); await f.tick();
+        await f.act(op, 'device_add', 'pilot', {label: 'Phone', mac: NEW, precondition: f.token()});
+        f.store.run("UPDATE scope_applies SET state='cancelled',error='scope_apply_not_authorized'");
+        assert.deepEqual(f.pending()[0]!.apply, {state: 'refused', reason: 'scope_apply_not_authorized'});
+        f.store.run("UPDATE scope_applies SET state='cancelled',error=NULL");
+        assert.ok(!('apply' in f.pending()[0]!));
+    } finally { f.cleanup(); }
+});

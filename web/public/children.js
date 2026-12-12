@@ -6,7 +6,7 @@ import { createWizard } from './inventory-wizard.js';
 import { childCard } from './kids-card.js';
 import { triageOn, triageView, triageStatus, groupCounts, roleWord, UNDO_SECONDS } from './inventory-triage.js';
 
-const ASK_POLL_MS = 4000;
+const ASK_POLL_MS = 4000, ASK_POLL_MAX_MS = 30000;
 const PENDING_COMMAND = 'cfctl scope-add <ADDRESS FROM DEVICE SETTINGS> --base <router-read>'; // a placeholder only; the address is never shown next to it
 
 // What a bulk operation means for the household right now. The server's `effect` decides the wording, never the bare state.
@@ -40,7 +40,7 @@ export function createChildren({ session, revisionToken, refresh, version, repla
   const root = document.querySelector('#children-panel');
   // prefill = the open add form's draft: { id, label, mac, warn }. confirm = the open confirm sentence: { kind: 'remove' | 'move' | 'child_remove', id }.
   let key = '', data = null, notice = '', loadError = false, approved = [], busy = false, lastVersion = null, prefill = null, focusPrefill = false, confirm = null, focus = '', drawn = '', skipped = false;
-  let askTimer = null;
+  let askTimer = null, askTries = 0;
   const moveChoice = new Map(); // device id -> chosen target child, kept across redraws
   const labels = new Map(); // scope request id -> the name typed in this session (the service holds only what the router reported)
   const enabled = () => document.documentElement.dataset.source === 'real-router-integration' && session()?.actor.role === 'admin';
@@ -64,7 +64,11 @@ export function createChildren({ session, revisionToken, refresh, version, repla
     draw();
     // While the service is asking the router, look again shortly: it settles within a few cycles and the person should not have to refresh.
     clearTimeout(askTimer);
-    if (data?.pendingScope?.some((request) => request.apply?.state === 'adding')) askTimer = setTimeout(() => void load(), ASK_POLL_MS);
+    if (data?.pendingScope?.some((request) => request.apply?.state === 'adding')) {
+      // Backs off while it keeps asking (an unreachable router can leave a change waiting) and slows in a hidden tab.
+      askTries += 1;
+      askTimer = setTimeout(() => void load(), document.hidden ? ASK_POLL_MAX_MS : Math.min(ASK_POLL_MAX_MS, ASK_POLL_MS * 1.5 ** Math.min(askTries, 8)));
+    } else askTries = 0;
   }
   // A waiting request that is gone from the list was taken in by the router (or timed out): tell the person it can be added now, until they dismiss it or the child shows a new device.
   function settleApproved(next) {
