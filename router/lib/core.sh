@@ -509,7 +509,8 @@ cf_ssh_guard() {
     awk -v mac="$cf_macs" -v scope="${CF_SCOPE-}" 'BEGIN{n=split(scope,s," ");for(i=1;i<=n;i++)if(s[i]==mac)exit 1}' || { cf_fail ssh_client_in_scope; return 1; }
     awk -v mac="$cf_macs" '$0==mac{yes=1}END{exit !yes}' "$CF_PROTECTED" || { cf_fail ssh_client_unprotected; return 1; }
 }
-# ---- Scope administration (M1d): root, interactive, never reachable through cfctl-ssh. ----
+# ---- Scope administration (M1d): interactive scope-add/-remove are root-only and never reachable through cfctl-ssh; the service
+# path rpc-scope-add/-remove is reachable only through cfctl-ssh --rpc-only (owner decision: parents manage devices in the web UI). ----
 # Locally administered (private/randomised-capable) address bit. A display hint only, never a gate.
 cf_mac_local() { case $1 in ?[2367abef]:*) return 0;; esac; return 1; }
 # Shared display sanitiser (docs/contracts/tier1-rpc.md 2.1): reject, never strip.
@@ -653,23 +654,37 @@ cf_scope_write() {
 }
 cf_scope_run() {
     CF_SCOPE_ACTION=$1
+    # rpc-scope-add/-remove are the service path (cfctl-ssh --rpc-only, a parent's passkey-approved web action): the same checks and
+    # the same locked compare-and-swap as scope-add/-remove, but no TTY or typed confirmation. The rest of this function sees the
+    # plain action name; cf_scope_service says which path this is.
+    cf_scope_service=0
+    case $1 in rpc-scope-add|rpc-scope-remove) cf_scope_service=1;cf_sr_plain=${1#rpc-};shift;set -- "$cf_sr_plain" "$@";; esac
     # Argv shape is also checked in cfctl's early block and cfctl-scope: defence in depth, do not simplify.
     if [ "$1" = scope-preview ];then [ "$#" = 2 ] || { cf_fail invalid_command;cf_scope_refuse;return 2; }
     else [ "$#" = 4 ] && [ "$3" = --base ] || { cf_fail invalid_command;cf_scope_refuse;return 2; };fi
     case $2 in [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
         *)cf_fail scope_mac_not_canonical;cf_scope_refuse;return 1;;esac
     CF_SCOPE_MAC=$2
-    # Never through the service key's forced command (cfctl-ssh marks its child).
-    [ -z "${CF_SERVICE_FORCED_COMMAND+x}" ] || { cf_fail scope_forced_command_refused;cf_scope_refuse;return 1; }
+    # The interactive actions never run through the service key's forced command (cfctl-ssh marks its child); the service
+    # actions run only through it, so their argv was already validated by cfctl-ssh's grammar.
+    if [ "$cf_scope_service" = 1 ];then
+        # Exactly the value cfctl-ssh exports: a set-but-empty or other value is not the marker.
+        [ "${CF_SERVICE_FORCED_COMMAND-}" = 1 ] || { cf_fail scope_service_only;cf_scope_refuse;return 1; }
+    else
+        [ -z "${CF_SERVICE_FORCED_COMMAND+x}" ] || { cf_fail scope_forced_command_refused;cf_scope_refuse;return 1; }
+    fi
     if [ "$1" != scope-preview ];then
         case $4 in *[!0-9a-f]*)cf_fail scope_base_invalid;cf_scope_refuse;return 1;;esac
         [ "${#4}" = 64 ] || { cf_fail scope_base_invalid;cf_scope_refuse;return 1; }
-        [ -t 0 ] || { cf_fail scope_tty_required;cf_scope_refuse;return 1; }
-        # cfctl reads the typed confirmation before admission; nothing is confirmed while a lock is held.
-        [ "${cf_scope_confirmed:-0}" = 1 ] || { cf_fail scope_confirmation_required;cf_scope_refuse;return 1; }
+        if [ "$cf_scope_service" = 0 ];then
+            [ -t 0 ] || { cf_fail scope_tty_required;cf_scope_refuse;return 1; }
+            # cfctl reads the typed confirmation before admission; nothing is confirmed while a lock is held.
+            [ "${cf_scope_confirmed:-0}" = 1 ] || { cf_fail scope_confirmation_required;cf_scope_refuse;return 1; }
+        fi
     fi
     CF_SCOPE_ADMIN_NAME=-
-    if [ -n "${CF_SCOPE_ADMIN+x}" ];then
+    if [ "$cf_scope_service" = 1 ];then CF_SCOPE_ADMIN_NAME=service
+    elif [ -n "${CF_SCOPE_ADMIN+x}" ];then
         case $CF_SCOPE_ADMIN in ''|*[!a-z]*)cf_fail scope_admin_invalid;cf_scope_refuse;return 1;;esac
         [ "${#CF_SCOPE_ADMIN}" -le 16 ] || { cf_fail scope_admin_invalid;cf_scope_refuse;return 1; }
         CF_SCOPE_ADMIN_NAME=$CF_SCOPE_ADMIN
@@ -694,7 +709,7 @@ cf_scope_run() {
     cf_scope_write || { cf_scope_refuse;return 1; }
     cf_scope_log commit || CF_SCOPE_WARN='couvre-feu: warning: scope change committed but the commit audit line was not logged'
     cf_sm_count=$(printf '%s\n' "$CF_SCOPE" | awk '{print NF}')
-    cf_scope_say '%s committed: %s\n  old scopeSha: %s\n  new scopeSha: %s (%s entries)\n' "$1" "$2" "$CF_SCOPE_OLD_SHA" "$CF_SCOPE_SHA" "$cf_sm_count"
+    [ "$cf_scope_service" = 1 ] || cf_scope_say '%s committed: %s\n  old scopeSha: %s\n  new scopeSha: %s (%s entries)\n' "$1" "$2" "$CF_SCOPE_OLD_SHA" "$CF_SCOPE_SHA" "$cf_sm_count"
     cf_scope_say '{"ok":true,"action":"%s","mac":"%s","oldScopeSha":"%s","scopeSha":"%s","scopeCount":%s,"errors":[]}\n' "$1" "$2" "$CF_SCOPE_OLD_SHA" "$CF_SCOPE_SHA" "$cf_sm_count"
 }
 # A stopped or flow-controlled terminal blocks a write; a write under a lock would hold that lock (and
@@ -982,7 +997,7 @@ cf_main() {
     cf_action=${1-}
     case $cf_action in
         rpc-sync|rpc-status) cf_rpc_main "$@";return $?;;
-        scope-preview|scope-add|scope-remove) cf_scope_main "$@";return $?;;
+        scope-preview|scope-add|scope-remove|rpc-scope-add|rpc-scope-remove) cf_scope_main "$@";return $?;;
         activity|rpc-activity|rpc-inventory) [ "$#" = 2 ] && [ "$2" = --json ] || { printf '%s\n' '{"ok":false,"errors":["invalid_command"]}'; return 2; }
             case $cf_action in activity) cf_activity;; rpc-activity) cf_rpc_activity;; *) cf_rpc_inventory;; esac;return $?;;
         check) [ "$#" = 1 ] || { printf '%s\n' '{"ok":false,"errors":["invalid_command"]}'; return 2; };cf_check;return $?;;
