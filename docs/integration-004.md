@@ -159,6 +159,24 @@ database — `integration.sqlite` together with `integration.sqlite-wal` and
   device alone (a single-MAC installation). Adding `routerScope` changes the manifest and
   target digest: use `integration:rebind`. The dispatch script header then reads
   `# Allowed MACs: …` instead of `# Allowed MAC: …`. Upgrade the service before the router.
+- **Web-managed router scope (`scopeApply`, off, unverified on this router).** Manifest key
+  `"scopeApply":{"enabled":true}` (absent or false: exactly the manual path above). With it on, a
+  `device_add` for an address outside the scope still records the request, and also queues one
+  router change (`scope_applies`, one active change per device, at most 20 per 24 hours). The
+  automatic dispatch cycle sends at most one queued change per cycle, right after a fresh clean
+  observation that carries the router's `scope`, with no operation in flight, through
+  `cfctl rpc-scope-add|rpc-scope-remove <MAC> --base <observed scopeSha>`. The base hash is the
+  router's compare-and-swap: a stale send is refused (`scope_base_conflict`, retried on the next
+  observation, at most 3 tries). A router refusal (`scope_no_evidence`, protected, full, ...) ends the
+  change as declined and the parent sees the reason in plain words; a reply that is lost is
+  unknown until the next clean observation shows whether the scope changed, and is never re-sent
+  on the transport's word. The parent then adds the device again (a second passkey confirmation).
+  A device whose unenroll the router confirmed is also removed from the scope again, except the
+  install-time floor. `ScopeTracker` explains these changes as `matched` (info) and still raises a
+  critical alert for growth nobody asked for. Needs a router release with the service verbs
+  (`docs/contracts/tier1-rpc.md` section 9); an older router never answers them and the change ends
+  as `scope_apply_unconfirmed`. Migration `integration-020` adds the `scope` dispatch step kind and
+  the `scope_applies` table.
 - **Same router path.** A device add/remove is an `enroll`/`unenroll` operation through the
   existing CAS rpc-sync pipeline (revision token, one change at a time, receipts, audit,
   automatic or operator dispatch; automatic dispatch re-checks that the actor is still an

@@ -5,7 +5,18 @@ import { el } from './children.js';
 import { deviceStatus, stateWord, ageText } from './kids-model.js';
 
 const KIND_LABEL = { child: 'Child', device_group: 'Device group' };
-export const CHIP = { on_router: 'On the router', sent: 'Sent, not confirmed yet', waiting: 'Waiting for router approval', replaced: 'Replaced?', unknown: 'Router status unknown', missing: 'Not on the router' };
+export const CHIP = { on_router: 'On the router', sent: 'Sent, not confirmed yet', waiting: 'Waiting for router approval', asking: 'Asking the router…', declined: 'The router said no', replaced: 'Replaced?', unknown: 'Router status unknown', missing: 'Not on the router' };
+/** Why the router declined, in words a parent can act on. Codes come from the service as fixed tokens; anything unknown gets the general line. */
+export const DECLINED_TEXT = {
+  scope_no_evidence: "The router has not seen this device on the network yet. Turn it on, connect it to Wi-Fi, then add it again.",
+  scope_mac_protected: 'This device is protected and cannot be managed here.',
+  scope_mac_is_router_interface: 'That address belongs to the router itself.',
+  scope_mac_is_ssh_client: 'That address belongs to the device Couvre-feu runs on.',
+  scope_full: "The router's list of allowed devices is full.",
+  scope_apply_not_authorized: 'This change was no longer allowed when it was sent, so nothing changed. Add the device again if you still want it.',
+  scope_apply_unconfirmed: 'The router did not confirm. Check that it is on and up to date, then add the device again.',
+};
+export const declinedText = (reason) => (Object.hasOwn(DECLINED_TEXT, reason) ? DECLINED_TEXT[reason] : 'The router would not allow this device. Check the address, then add it again.');
 const chip = (status) => el('span', { class: `status-chip chip-${status}`, 'data-status': status }, CHIP[status]);
 const MENU = [['move', 'Move', 'Move…'], ['remove', 'Remove', 'Remove']];
 
@@ -88,12 +99,13 @@ function deviceRow(ctx, device) {
       ...(word ? [el('span', { class: 'fine-print' }, word)] : [])),
     ...(open === 'remove' ? [removeSentence(ctx, device)] : open === 'move' ? [moveSentence(ctx, device)] : []));
 }
-/** A request the router's administrator has not approved yet. It comes from the service, so it is still here after a reload. */
+/** A request the router has not approved yet (a router administrator, or the service itself asking the router when `apply` is present). It comes from the service, so it is still here after a reload. */
 function waitingRow(ctx, request) {
   const typed = ctx.labels.get(request.id);
   return el('li', { class: 'device-row', 'data-pending-scope': request.id },
     el('div', { class: 'device-line' }, el('span', { class: 'device-name', 'data-name': '', dir: 'auto' }, typed ?? request.name ?? 'Unnamed device')),
-    el('div', { class: 'device-meta' }, chip('waiting'), el('span', { class: 'fine-print' }, `Asked ${ageText(request.ageSeconds)}`),
+    el('div', { class: 'device-meta' }, chip(request.apply ? (request.apply.state === 'refused' ? 'declined' : 'asking') : 'waiting'), el('span', { class: 'fine-print' }, `Asked ${ageText(request.ageSeconds)}`),
+      ...(request.apply?.state === 'refused' ? [el('span', { class: 'fine-print', role: 'status', 'data-declined': request.apply.reason ?? '' }, declinedText(request.apply.reason))] : []),
       ...(typed === undefined && request.name ? [el('span', { class: 'fine-print', 'data-reported': '' }, 'Name reported by the device')] : [])));
 }
 /** The router took the device's address in: it can be added now. Kept until dismissed or the child shows a new device. */
