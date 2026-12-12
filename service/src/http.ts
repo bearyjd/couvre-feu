@@ -34,7 +34,7 @@ import { FILTER_PATH } from './content-filter-http.ts';
 import type { ContentFilterRoutes } from './content-filter-http.ts';
 import { Health } from './health.ts';
 import { buildServiceWorker } from './sw-shell.ts';
-import { applyRewrites, integrationHTMLRewrites, integrationManifestRewrites } from './integration-copy.ts';
+import { applyRewrites, fictionalHTMLRewrites, fictionalManifestRewrites, integrationHTMLRewrites, integrationManifestRewrites, replaceEvery } from './integration-copy.ts';
 import type { SessionDTO, SessionInfoDTO } from '../../shared/src/contracts.ts';
 const STATIC: Record<string, [
     string,
@@ -144,10 +144,12 @@ export function appServer(auth: Auth, policy: PolicyAPI, config: DemoConfig, ale
     const automatic = (config as DemoConfig & {dispatch?: {enabled: boolean}}).dispatch?.enabled === true;
     // The bytes of index.html and the manifest as served (rewritten for the integration variant).
     const integration = provenance.source === 'real-router-integration';
+    // Only the demo launcher sets this; the served copy then says the router is fictional.
+    const fictional = (config as DemoConfig & {fictionalRouter?: true}).fictionalRouter === true;
     const servedBytes = (name: string, data: Buffer<ArrayBufferLike>): Buffer<ArrayBufferLike> => {
         if (!integration) return data;
-        if (name === 'index.html') return Buffer.from(integrationHTML(data.toString('utf8'), provenance.integrationScope!, automatic));
-        if (name === 'manifest.webmanifest') return Buffer.from(applyRewrites(data.toString('utf8'), integrationManifestRewrites(automatic), name));
+        if (name === 'index.html') return Buffer.from(integrationHTML(data.toString('utf8'), provenance.integrationScope!, automatic, fictional));
+        if (name === 'manifest.webmanifest') return Buffer.from(applyRewrites(applyRewrites(data.toString('utf8'), integrationManifestRewrites(automatic), name), fictional ? fictionalManifestRewrites(automatic) : [], name));
         return data;
     };
     // Computed once at startup (a missing shipped asset fails here, not per request): the cache name follows the bytes actually served, so flipping automatic dispatch renames it too. The integration variant keeps a scope-specific name.
@@ -506,7 +508,10 @@ export function appServer(auth: Auth, policy: PolicyAPI, config: DemoConfig, ale
     server.maxHeadersCount = 40;
     return server;
 }
-function integrationHTML(html: string, scope: string, automatic: boolean): string {
+function integrationHTML(html: string, scope: string, automatic: boolean, fictional = false): string {
     if (!/^[a-f0-9]{64}$/.test(scope)) throw new Error('invalid_integration_scope');
-    return applyRewrites(html, integrationHTMLRewrites(scope, automatic), 'index.html');
+    const text = applyRewrites(html, integrationHTMLRewrites(scope, automatic), 'index.html');
+    if (!fictional) return text;
+    // The pilot label sits in two places and is replaced in both.
+    return replaceEvery(applyRewrites(text, fictionalHTMLRewrites(automatic), 'index.html'), 'Private one-device pilot', 'Fictional router demo', 'index.html');
 }

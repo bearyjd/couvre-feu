@@ -71,6 +71,8 @@ export interface IntegrationManifest {
     enrollment: RouterPolicy;
 }
 export interface IntegrationConfig extends IntegrationManifest {
+    /** Set only by the demo launcher (never read from a manifest): the router behind this service is fictional, and the page says so. */
+    fictionalRouter?: true;
     origin: string; host: string; manifestDigest: string; targetDigest: string; provenance: Provenance;
 }
 /** Matches the router's valid_protection cap (router/lib/install-common.sh); a drift test reads that file. */

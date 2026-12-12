@@ -95,6 +95,9 @@ test('private manifest validates explicit real bindings, pinned public keys and 
         assert.equal(c.scopeApply, undefined, 'web-managed router scope is off unless explicitly enabled');
         for (const enabled of [true, false]) { save({...manifest, scopeApply: {enabled}}); assert.deepEqual(integrationConfig(path).scopeApply, {enabled}); }
         for (const scopeApply of [{enabled: 'true'}, {enabled: 1}, {}, {enabled: true, extra: 1}, {mode: 'on'}, true, null, []]) { save({...manifest, scopeApply}); assert.throws(() => integrationConfig(path)); }
+        // fictionalRouter is set only by the demo launcher: a manifest can never claim (or hide) that its router is fictional.
+        for (const fictionalRouter of [true, false, 'yes', null]) { save({...manifest, fictionalRouter}); assert.throws(() => integrationConfig(path)); }
+        assert.equal(c.fictionalRouter, undefined);
         save({...manifest, origin: 'https://parent.example.test:8443', dispatch: {enabled: true, pollSeconds: 2, maxBackoffSeconds: 60}});
         const enabled = integrationConfig(path); assert.equal(enabled.origin, 'https://parent.example.test:8443'); assert.equal(enabled.host, 'parent.example.test:8443'); assert.equal(enabled.dispatch?.enabled, true);
         const scheduled = {...manifest, enrollment: {...manifest.enrollment, schedules: [{person: 'pilot', id: 'bedtime', weekdays: ['Mon'], start: '21:00', stop: '07:00'}]}, scheduleClock: {timezone: 'America/New_York'}};
