@@ -13,7 +13,7 @@ function fixture(scopeApply = true) {
     f.router.reportScope = true; f.router.scopeSeen.add(NEW); f.router.scopeSeen.add(OTHER);
     const automatic = new AutomaticDispatch(f.worker), applies = f.worker.scopeApplies;
     return {...f, automatic, applies, cleanup: () => { void automatic.stop(); f.cleanup(); },
-        ask: (action: 'add' | 'remove', mac = NEW) => { if (action === 'add') f.worker.scope.request(actor, 'pilot', mac); return applies.queue(actor, {action, mac, personId: 'pilot'}); },
+        ask: (action: 'add' | 'remove', mac = NEW) => { const request = action === 'add' ? f.worker.scope.request(actor, 'pilot', mac) : null; return applies.queue(actor, {action, mac, personId: 'pilot', requestId: request?.id ?? null}); },
         tick: async (seconds = 1) => { f.advance(seconds); await automatic.tick(); },
         scopeCalls: () => f.router.calls.filter(c => c.kind === 'scope'),
         changes: () => f.store.all<{outcome: string}>("SELECT outcome FROM audit WHERE action='router_scope_change' ORDER BY id").map(r => JSON.parse(r.outcome) as {result: string})};
@@ -159,5 +159,36 @@ test('a scope change has no operator-approved or ad-hoc path', async () => {
         f.applies.claim(id);
         await assert.rejects((f.worker as unknown as {run: (p: unknown, o: unknown) => Promise<void>}).run(plan, f.automatic.owner), /scope_apply_not_queued/);
         assert.equal(f.scopeCalls().length, 0);
+    } finally { f.cleanup(); }
+});
+test('a queued add is authorized again when it is sent: a deactivated or demoted admin, a retired child or a closed request cancels it unsent', async () => {
+    const cases: [string, (f: ReturnType<typeof fixture>) => void][] = [
+        ['admin deactivated', f => f.store.run("UPDATE accounts SET active=0 WHERE id='operator'")],
+        ['admin demoted', f => f.store.run("UPDATE accounts SET role='parent' WHERE id='operator'")],
+        ['child dropped from the admin scope', f => f.store.run("UPDATE accounts SET person_ids='[]' WHERE id='operator'")],
+        ['child retired', f => f.store.run("UPDATE people SET active=0 WHERE id='pilot'")],
+        ['request no longer pending', f => f.store.run("UPDATE scope_requests SET state='cancelled'")],
+    ];
+    for (const [name, change] of cases) {
+        const f = fixture();
+        try {
+            await f.tick(); const {id} = f.ask('add');
+            change(f);
+            await f.tick(); await f.tick();
+            const row = f.applies.get(id)!;
+            assert.equal(f.scopeCalls().length, 0, `${name}: nothing sent`);
+            assert.deepEqual([row.state, row.error], ['cancelled', 'scope_apply_not_authorized'], name);
+            assert.deepEqual(f.router.scope, ['02:10:20:30:40:50'], name);
+            assert.equal(f.store.get<{n: number}>("SELECT count(*) n FROM dispatch_steps WHERE kind='scope'")!.n, 0, `${name}: no step claimed`);
+        } finally { f.cleanup(); }
+    }
+});
+test('a queued removal needs no continued approval: it only narrows the scope', async () => {
+    const f = fixture();
+    try {
+        await f.tick(); f.ask('add'); await f.tick(); await f.tick();
+        f.ask('remove'); f.store.run("UPDATE accounts SET active=0 WHERE id='operator'");
+        await f.tick(); await f.tick();
+        assert.ok(!f.router.scope.includes(NEW));
     } finally { f.cleanup(); }
 });

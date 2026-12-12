@@ -67,6 +67,10 @@ export class ScopeApplyStore {
         this.store.run("UPDATE scope_applies SET state='sent',attempts=attempts+1,updated_at=? WHERE id=? AND state='queued'", now, id);
         return {...row, state: 'sent', attempts: row.attempts + 1, updated_at: now};
     }
+    /** The change is no longer authorized (or wanted): it is never sent. Only a waiting row can be cancelled. */
+    cancel(id: string, code: string): void {
+        this.store.run("UPDATE scope_applies SET state='cancelled',error=?,updated_at=? WHERE id=? AND state='queued'", code, this.now(), id);
+    }
     /** The router replied: committed (`done`) or refused under its lock with a code (`refused`, nothing changed). */
     settleReply(id: string, reply: {ok: true} | {ok: false; code: string}): void {
         const now = this.now();
