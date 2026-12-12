@@ -635,6 +635,16 @@ class ServiceScopeTests(ScopeCommon, unittest.TestCase):
         for base in ('', 'abc', 'A' * 64, 'g' * 64, '0' * 65):
             self.refused(self.scope('rpc-scope-add', NEW, '--base', base, tty=False, env=self.svc_env), 'scope_base_invalid', before)
 
+    def test_the_service_path_also_refuses_a_router_interface_and_a_full_scope(self):
+        self.attach(ROUTER_MAC, '192.168.1.43', 'extender')
+        before = self.f.durable_snapshot()
+        self.refused(self.svc('rpc-scope-add', ROUTER_MAC), 'scope_mac_is_router_interface', before)
+        many = sorted({KID} | {'02:00:00:01:{:02x}:{:02x}'.format(i // 256, i % 256) for i in range(255)})
+        self.assertEqual(len(many), 256)
+        self.live.write_text(''.join(mac + '\n' for mac in many));self.live.chmod(0o600)
+        before = self.f.durable_snapshot()
+        self.refused(self.svc('rpc-scope-add', NEW), 'scope_full', before)
+
     def test_a_person_using_the_device_blocks_removal(self):
         self.ok(self.svc('rpc-scope-add', NEW))
         self.enroll(KID, NEW)
