@@ -173,7 +173,8 @@ export class IntegrationWorker {
                 this.store.run("UPDATE operation_rpc SET phase='claimed',claim_token=?,claim_epoch=?,lease_until=?,attempt_count=1,delivery='possible' WHERE operation_id=?", token, epoch, now + 17, id);
                 this.store.run("UPDATE operations SET error='awaiting_exact_router_receipt',updated_at=? WHERE id=?", now, id);
             }
-            if (invocation.kind === 'scope') this.claimScope(invocation);
+            // A cancelled change commits its cancellation and sends nothing (no batch is created).
+            if (invocation.kind === 'scope' && !this.claimScope(invocation)) return;
             this.store.run("INSERT INTO dispatch_batches(id,script_sha256,target_digest,generation,dispatch_epoch,approved_at,expires_at,state) VALUES(?,?,?,?,?,?,?,'running')", batchId, invocationDigest, plan.targetDigest, plan.generation, epoch, now, plan.expiresAt);
             this.store.run("INSERT INTO dispatch_steps(batch_id,ordinal,operation_id,kind,request_digest,argv_json,stdin_text,deadline_ms,state,claim_token,lease_until) VALUES(?,1,?,?,?,?,?,?,'consumed',?,?)", batchId, invocation.operationId, invocation.kind, invocation.requestDigest, JSON.stringify(invocation.argv), invocation.stdin, invocation.deadlineMs, token, lease);
             // Inventory is a side read and a scope change a side write that settles on its own row: neither moves the dispatch fence.
@@ -231,7 +232,7 @@ export class IntegrationWorker {
      * Inside the claim's transaction: the change must be the oldest queued row, still true to the fresh observation the service holds (same
      * base hash), with no operation in flight. Anything else refuses the claim and nothing is sent.
      */
-    private claimScope(invocation: FrozenInvocation): void {
+    private claimScope(invocation: FrozenInvocation): boolean {
         const change = invocation.scope!, applies = this.scopeApplies;
         if (!applies.enabled()) throw new AppError(409, 'scope_apply_disabled');
         if (this.store.integrationState().active_operation_id) throw new AppError(409, 'scope_apply_operation_active');
@@ -240,7 +241,18 @@ export class IntegrationWorker {
         if (!o || o.errors.length > 0 || o.generation !== this.store.config.router.generation || o.scopeSha !== change.base) throw new AppError(409, 'scope_base_changed');
         const row = applies.get(change.id);
         if (!row || row.action !== change.action || row.mac !== change.mac) throw new AppError(409, 'scope_apply_not_queued');
+        // A widening is authorized again at the moment it is sent, as an apply is: the admin who asked must still be an active admin who manages
+        // this child, the child must still exist and the request must still be waiting. Otherwise the change is cancelled and nothing is sent.
+        // (A removal only narrows the scope and needs no one's continued approval.)
+        if (change.action === 'add') {
+            const actor = this.store.get<{active: number; role: string; person_ids: string}>('SELECT active,role,person_ids FROM accounts WHERE id=?', row.requested_by);
+            const managed = actor && row.person_id ? (JSON.parse(actor.person_ids) as string[]).includes(row.person_id) : false;
+            const childActive = row.person_id ? Boolean(this.store.get('SELECT id FROM people WHERE id=? AND active=1', row.person_id)) : false;
+            const requestOpen = row.request_id ? this.store.get<{state: string}>('SELECT state FROM scope_requests WHERE id=?', row.request_id)?.state === 'pending' : true;
+            if (!actor?.active || actor.role !== 'admin' || !managed || !childActive || !requestOpen) { applies.cancel(change.id, 'scope_apply_not_authorized'); return false; }
+        }
         applies.claim(change.id);
+        return true;
     }
     /**
      * One scope change. Like inventory the step is always settled `resolved` (a scope change is idempotent under the router's compare-and-swap

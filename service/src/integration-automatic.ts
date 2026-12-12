@@ -13,6 +13,8 @@ export class AutomaticDispatch {
     private delay: number;
     /** Seconds the last cycle spent in the inventory poll; the next delay shortens by that much so observations stay on cadence. */
     private inventorySeconds = 0;
+    /** Likewise for a scope send, which can hold the cycle up to its transport deadline. */
+    private scopeSeconds = 0;
     constructor(worker: IntegrationWorker) {
         this.worker = worker;
         const {store, now} = worker, settings = store.config.dispatch;
@@ -60,15 +62,19 @@ export class AutomaticDispatch {
         const pending = active ? store.get<{phase: string; attempt_count: number}>('SELECT phase,attempt_count FROM operation_rpc WHERE operation_id=?', active) : null;
         if (pending?.phase === 'queued' && pending.attempt_count === 0 && !scheduleAttempted(store, active!)) await this.worker.executeAutomatic('apply', this.owner, active!);
         // Web-managed router scope (flag scopeApply, off): one queued change per cycle, only with nothing else in flight.
-        if (this.authorized() && !store.integrationState().active_operation_id) await this.worker.applyNextScope(this.owner);
+        if (this.authorized() && !store.integrationState().active_operation_id) {
+            const began = this.worker.now();
+            await this.worker.applyNextScope(this.owner);
+            this.scopeSeconds = Math.max(0, this.worker.now() - began);
+        }
     }
     /**
      * Seconds until the next cycle. After a failure the backoff doubles. Otherwise the cycle is kept to the poll cadence by subtracting the time an
      * inventory poll took: poll + inventory + observe must not stretch the gap between observations past the 30 s freshness window.
      */
     nextDelaySeconds(): number {
-        const settings = this.worker.store.config.dispatch!, spent = this.inventorySeconds;
-        this.inventorySeconds = 0;
+        const settings = this.worker.store.config.dispatch!, spent = this.inventorySeconds + this.scopeSeconds;
+        this.inventorySeconds = 0; this.scopeSeconds = 0;
         if (this.worker.store.integrationState().observation_error) return this.delay = Math.min(settings.maxBackoffSeconds, this.delay * 2);
         this.delay = settings.pollSeconds;
         return Math.max(0, settings.pollSeconds - spent);
