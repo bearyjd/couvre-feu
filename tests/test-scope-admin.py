@@ -593,6 +593,7 @@ class ServiceScopeTests(ScopeCommon, unittest.TestCase):
         reply = self.ok(result)
         self.assertEqual(reply['oldScopeSha'], old)
         self.assertEqual(reply['scopeSha'], scope_sha([KID, NEW]))
+        self.assertEqual(reply['scopeCount'], 2)
         self.assertEqual(result.stdout.count('\n'), 1, 'the service path prints one JSON line and no prose')
         self.assertEqual(self.status()['scope'], [KID, NEW])
         lines = self.logger_lines()
@@ -608,6 +609,14 @@ class ServiceScopeTests(ScopeCommon, unittest.TestCase):
         for action in ('rpc-scope-add', 'rpc-scope-remove'):
             with self.subTest(action=action):
                 self.refused(self.svc(action, NEW, env=self.f.env), 'scope_service_only', before)
+
+    def test_only_the_exact_marker_value_counts(self):
+        before = self.f.durable_snapshot()
+        for value in ('', '0', 'x', '1 ', 'yes'):
+            for action in ('rpc-scope-add', 'rpc-scope-remove'):
+                with self.subTest(value=value, action=action):
+                    self.refused(self.svc(action, NEW, env=dict(self.svc_env, CF_SERVICE_FORCED_COMMAND=value)), 'scope_service_only', before)
+        self.assertEqual(self.status()['scope'], [KID])
 
     def test_every_interactive_refusal_still_applies(self):
         before = self.f.durable_snapshot()
@@ -709,15 +718,20 @@ class ServiceWrapperAdmitsScopeTests(FakeTargetMixin, unittest.TestCase):
     def tearDown(self):
         self.f.close()
 
-    def test_exact_grammar_reaches_cfctl_with_a_canonical_mac_in_both_modes(self):
+    def test_exact_grammar_reaches_cfctl_with_a_canonical_mac_only_in_rpc_only_mode(self):
         for verb in ('rpc-scope-add', 'rpc-scope-remove'):
-            for flags in ((), ('--rpc-only',)):
-                with self.subTest(verb=verb, flags=flags):
-                    result = self.wrapper('cfctl-ssh', 'cfctl %s 020000000003 --base %s' % (verb, 'ab' * 32), *flags)
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    seen = json.loads(self.log.read_text())
-                    self.assertEqual(seen['argv'], [verb, NEW, '--base', 'ab' * 32])
-                    self.assertEqual(seen['env'].get('CF_SERVICE_FORCED_COMMAND'), '1')
+            with self.subTest(verb=verb, flags=('--rpc-only',)):
+                result = self.wrapper('cfctl-ssh', 'cfctl %s 020000000003 --base %s' % (verb, 'ab' * 32), '--rpc-only')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                seen = json.loads(self.log.read_text())
+                self.assertEqual(seen['argv'], [verb, NEW, '--base', 'ab' * 32])
+                self.assertEqual(seen['env'].get('CF_SERVICE_FORCED_COMMAND'), '1')
+            # The wider legacy mode (no --rpc-only) never admits scope control, whatever the grammar.
+            self.log.unlink(missing_ok=True)
+            with self.subTest(verb=verb, flags=()):
+                result = self.wrapper('cfctl-ssh', 'cfctl %s 020000000003 --base %s' % (verb, 'ab' * 32))
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertFalse(self.log.exists())
 
     def test_anything_else_is_rejected_before_cfctl_runs(self):
         base = 'ab' * 32

@@ -668,7 +668,8 @@ cf_scope_run() {
     # The interactive actions never run through the service key's forced command (cfctl-ssh marks its child); the service
     # actions run only through it, so their argv was already validated by cfctl-ssh's grammar.
     if [ "$cf_scope_service" = 1 ];then
-        [ -n "${CF_SERVICE_FORCED_COMMAND+x}" ] || { cf_fail scope_service_only;cf_scope_refuse;return 1; }
+        # Exactly the value cfctl-ssh exports: a set-but-empty or other value is not the marker.
+        [ "${CF_SERVICE_FORCED_COMMAND-}" = 1 ] || { cf_fail scope_service_only;cf_scope_refuse;return 1; }
     else
         [ -z "${CF_SERVICE_FORCED_COMMAND+x}" ] || { cf_fail scope_forced_command_refused;cf_scope_refuse;return 1; }
     fi

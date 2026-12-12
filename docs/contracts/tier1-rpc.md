@@ -328,13 +328,13 @@ and remove devices in the web UI, two service verbs `rpc-scope-add` / `rpc-scope
 `cfctl-ssh` grammar and refuse the service marker; the service verbs exist only in it. Nothing in `rpc.sh` or `activity.sh` writes
 the scope.
 
-**Service verbs.** `cfctl-ssh` admits exactly `rpc-scope-add|rpc-scope-remove <12 lowercase hex> --base <64 lowercase hex>` (both
-modes; the command filter has no colon, so the MAC arrives without colons and `cfctl-ssh` hands `cfctl` the canonical colon form).
+**Service verbs.** `cfctl-ssh` admits exactly `rpc-scope-add|rpc-scope-remove <12 lowercase hex> --base <64 lowercase hex>` (only in
+`--rpc-only` mode, the service key's; the wider legacy mode never admits them; the command filter has no colon, so the MAC arrives without colons and `cfctl-ssh` hands `cfctl` the canonical colon form).
 `cfctl` then runs the SAME function as the interactive verbs: argv shape, canonical MAC, the compare-and-swap against `scopeSha`
 under the policy and platform locks, every refusal in the table of codes below (protected, router interface, SSH client, no br-lan
 evidence, already present, 256 entries, floor, in use) and the SSH-client guard, with the same two audit lines. Differences: no TTY,
 no typed confirmation, `admin=service` in the audit lines, one JSON line on stdout (action reported as `scope-add` / `scope-remove`),
-and it runs only under `CF_SERVICE_FORCED_COMMAND` (else `scope_service_only`). The authority is the parent's passkey-approved web
+and it runs only under `CF_SERVICE_FORCED_COMMAND=1`, the exact value `cfctl-ssh` exports (any other value, set-but-empty included, is `scope_service_only`). The authority is the parent's passkey-approved web
 action; the router still refuses protected adults, management and the appliance, so a compromised service can widen scope only over
 non-protected devices (the same devices it can already pause). The app records each request before sending it, and `ScopeTracker`
 still raises a critical alert when the scope changes with no matching request.

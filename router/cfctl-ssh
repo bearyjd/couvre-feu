@@ -47,6 +47,8 @@ case $1 in
     rpc-scope-add|rpc-scope-remove)
         # Service scope change: <12 lowercase hex> --base <64 lowercase hex>. The command filter above has no colon, so the MAC
         # arrives without colons and is re-canonicalized below; cfctl repeats every check (shape, base, refusals, guard).
+        # Only the service key (--rpc-only) may change scope; the wider legacy mode never could, and still cannot.
+        [ "$cf_rpc_only" = 1 ] || exit 2
         [ "$#" = 4 ] && [ "$3" = --base ] || exit 2
         case $2 in *[!0-9a-f]*) exit 2;; esac
         [ "${#2}" = 12 ] || exit 2
