@@ -13,9 +13,10 @@ export const DECLINED_TEXT = {
   scope_mac_is_router_interface: 'That address belongs to the router itself.',
   scope_mac_is_ssh_client: 'That address belongs to the device Couvre-feu runs on.',
   scope_full: "The router's list of allowed devices is full.",
+  scope_apply_not_authorized: 'This change was no longer allowed when it was sent, so nothing changed. Add the device again if you still want it.',
   scope_apply_unconfirmed: 'The router did not confirm. Check that it is on and up to date, then add the device again.',
 };
-export const declinedText = (reason) => DECLINED_TEXT[reason] ?? 'The router would not allow this device. Check the address, then add it again.';
+export const declinedText = (reason) => (Object.hasOwn(DECLINED_TEXT, reason) ? DECLINED_TEXT[reason] : 'The router would not allow this device. Check the address, then add it again.');
 const chip = (status) => el('span', { class: `status-chip chip-${status}`, 'data-status': status }, CHIP[status]);
 const MENU = [['move', 'Move', 'Move…'], ['remove', 'Remove', 'Remove']];
 

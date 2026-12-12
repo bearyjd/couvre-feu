@@ -116,8 +116,10 @@ export class ChildAdmin {
     /** What the service is doing about a waiting request: asking the router, or the router's own refusal code (a fixed [a-z0-9_] token, never an address). */
     private applyState(mac: string): {apply?: {state: 'adding' | 'refused'; reason?: string}} {
         const row = this.applies.latestFor(mac);
-        if (!row || row.action !== 'add' || row.state === 'cancelled') return {};
-        return {apply: row.state === 'refused' ? {state: 'refused', ...(row.error ? {reason: row.error} : {})} : {state: 'adding'}};
+        if (!row || row.action !== 'add') return {};
+        // A change cancelled before it was sent (the asker lost authority) reads as declined, with its code, not as a manual-approval wait.
+        if (row.state === 'cancelled' && !row.error) return {};
+        return {apply: row.state === 'refused' || row.state === 'cancelled' ? {state: 'refused', ...(row.error ? {reason: row.error} : {})} : {state: 'adding'}};
     }
     async stepUpOptions(session: AuthSession, input: unknown) {
         if ((input as {action?: unknown} | null)?.action === 'child_batch') return this.batch.stepUpOptions(session, input);
@@ -232,6 +234,8 @@ export class ChildAdmin {
         if (!o.acceptedPolicy.people.some(p => p.id === row.person_id && p.macs.includes(row.identifier))) {
             // The router never held it (a refused or superseded enrollment): nothing to sync.
             this.store.run('DELETE FROM devices WHERE id=?', row.id);
+            // scopeApply on: the service may have allowed this address on the router for the enrollment that was refused; take it out again (best effort).
+            this.applies.queueRemoval(actor.id, row.person_id, row.identifier, o.scope);
             return {body: {removed: row.id, routerChange: false}, audit: `${row.id}:local`};
         }
         if (this.lastRouterMac(o, row) && this.obligations(row.person_id)) throw new AppError(409, 'child_has_pending_requests', 'A time request for this child is still open.');
