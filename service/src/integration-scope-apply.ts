@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { AppError } from '../../shared/src/errors.ts';
 import type { ScopeAction } from '../../shared/src/router-scope.ts';
+import { routerScopeOf } from './integration-config.ts';
 import type { IntegrationStore } from './integration-db.ts';
 
 /** At most this many tries per change; each one is guarded by the router's compare-and-swap on the base hash, so a repeat cannot double-apply. */
@@ -108,6 +109,14 @@ export class ScopeApplyStore {
                 }
             }
         });
+    }
+    /**
+     * After an unenroll the router confirmed, take the device's address out of the router scope again (least privilege). Best effort: the
+     * router refuses anything it must keep (floor, protected, still in a policy), and a refusal here never fails the settlement that called it.
+     */
+    queueRemoval(actorId: string, personId: string, mac: string, scope: readonly string[] | undefined): void {
+        if (!this.enabled() || !scope || !scope.includes(mac) || this.store.config.protectedMacs.includes(mac) || routerScopeOf(this.store.config).includes(mac)) return;
+        try { this.queue({id: actorId}, {action: 'remove', mac, personId}); } catch (error) { if (!(error instanceof AppError)) throw error; }
     }
     /** A cancelled request (rebind, retired child) drops its waiting changes; a sent one is settled by the observation. */
     cancelQueued(): void {

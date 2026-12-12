@@ -440,6 +440,11 @@ export class IntegrationWorker {
             return null;
         }
         held = (state === 'confirmed') === (op.action === 'enroll');
+        // scopeApply on: a device the router confirmed gone from its policy also leaves the router scope (best effort; see queueRemoval).
+        if (!held && state === 'confirmed' && op.action === 'unenroll') {
+            const scope = this.store.observation().value?.scope;
+            for (const row of this.store.all<{person_id: string; identifier: string}>('SELECT person_id,identifier FROM devices WHERE operation_id=? AND state=?', op.id, pending)) this.scopeApplies.queueRemoval(op.actor_id, row.person_id, row.identifier, scope);
+        }
         if (held && op.action === 'enroll') for (const row of this.store.all<{identifier: string}>('SELECT identifier FROM devices WHERE operation_id=? AND state=?', op.id, pending)) dropDecisionOnEnrol(this.store, row.identifier);
         this.store.run(held ? "UPDATE devices SET state='active',operation_id=NULL WHERE operation_id=? AND state=?" : 'DELETE FROM devices WHERE operation_id=? AND state=?', op.id, pending);
         return null;
