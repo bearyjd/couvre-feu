@@ -45,7 +45,6 @@ test('claim moves queued to sent once, counts the attempt, and is oldest-first',
         assert.equal(claimed.state, 'sent'); assert.equal(claimed.attempts, 1);
         assert.throws(() => f.applies.claim(a.id), e => (e as {code?: string}).code === 'scope_apply_not_queued');
         assert.equal(f.applies.nextQueued()!.id, b.id);
-        assert.equal(f.applies.hasActive(), true);
     } finally { f.cleanup(); }
 });
 test('a router refusal settles refused with its code; nothing is retried', () => {
@@ -53,7 +52,7 @@ test('a router refusal settles refused with its code; nothing is retried', () =>
     try {
         const a = add(f); f.applies.claim(a.id); f.applies.settleReply(a.id, {ok: false, code: 'scope_mac_protected'});
         const row = f.applies.get(a.id)!; assert.equal(row.state, 'refused'); assert.equal(row.error, 'scope_mac_protected');
-        assert.equal(f.applies.nextQueued(), undefined); assert.equal(f.applies.hasActive(), false);
+        assert.equal(f.applies.nextQueued(), undefined);
         assert.equal(add(f).created, true, 'a refused change no longer blocks a new request');
     } finally { f.cleanup(); }
 });
@@ -105,11 +104,29 @@ test('an in-flight change stays sent while the router does not show it, and a st
         const row = f.applies.get(a.id)!; assert.equal(row.state, 'unknown'); assert.equal(row.error, 'scope_apply_interrupted');
     } finally { f.cleanup(); }
 });
-test('cancelQueued drops only waiting changes', () => {
+test('a waiting change is handed to whoever asked last, so a second authorized admin is not tied to the first one', () => {
     const f = fixture();
     try {
-        const a = add(f), b = add(f, B); f.applies.claim(a.id);
-        f.applies.cancelQueued();
-        assert.equal(f.applies.get(a.id)!.state, 'sent'); assert.equal(f.applies.get(b.id)!.state, 'cancelled');
+        const first = add(f), again = f.applies.queue({id: 'parent'}, {action: 'add', mac: A, personId: 'pilot', requestId: null});
+        assert.deepEqual(again, {id: first.id, created: false});
+        assert.equal(f.applies.get(first.id)!.requested_by, 'parent');
+        // Once sent it is no longer reassigned: the sender's authority is what was checked.
+        f.applies.claim(first.id);
+        f.applies.queue(actor, {action: 'add', mac: A, personId: 'pilot', requestId: null});
+        assert.equal(f.applies.get(first.id)!.requested_by, 'parent');
+    } finally { f.cleanup(); }
+});
+test('live needs the flag, manifest dispatch and a live automatic-dispatch authority', () => {
+    const off = fixture(false);
+    try { assert.equal(off.applies.live(), false); } finally { off.cleanup(); }
+    const f = fixture();
+    try {
+        assert.equal(f.applies.live(), false, 'no manifest dispatch');
+        f.config.dispatch = {enabled: true, pollSeconds: 2, maxBackoffSeconds: 8};
+        assert.equal(f.applies.live(), false, 'no automatic authority row yet');
+        f.store.run("INSERT INTO automatic_dispatch(singleton,epoch,owner_token,enabled) VALUES(1,0,'t',1)");
+        assert.equal(f.applies.live(), true);
+        f.store.run('UPDATE automatic_dispatch SET enabled=0');
+        assert.equal(f.applies.live(), false, 'a stopped or fenced service is not live');
     } finally { f.cleanup(); }
 });

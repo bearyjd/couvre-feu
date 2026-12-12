@@ -161,7 +161,8 @@ database — `integration.sqlite` together with `integration.sqlite-wal` and
   `# Allowed MACs: …` instead of `# Allowed MAC: …`. Upgrade the service before the router.
 - **Web-managed router scope (`scopeApply`, off, unverified on this router).** Manifest key
   `"scopeApply":{"enabled":true}` (absent or false: exactly the manual path above). With it on, a
-  `device_add` for an address outside the scope still records the request, and also queues one
+  `device_add` for an address outside the scope still records the request, and (when something can send: the manifest also
+  has `dispatch` and the service's automatic authority is live, else the manual text above is shown and nothing is queued) also queues one
   router change (`scope_applies`, one active change per device, at most 20 per 24 hours). The
   automatic dispatch cycle sends at most one queued change per cycle, right after a fresh clean
   observation that carries the router's `scope`, with no operation in flight, through
@@ -171,12 +172,17 @@ database — `integration.sqlite` together with `integration.sqlite-wal` and
   change as declined and the parent sees the reason in plain words; a reply that is lost is
   unknown until the next clean observation shows whether the scope changed, and is never re-sent
   on the transport's word. The parent then adds the device again (a second passkey confirmation).
+  `scopeApply.enabled` without a `dispatch` key is refused at load (`scope_apply_requires_dispatch`): only the dispatch cycle sends.
+  A waiting change belongs to whoever asked last and is re-authorized against that admin when it is sent.
   A device whose unenroll the router confirmed is also removed from the scope again, except the
   install-time floor. `ScopeTracker` explains these changes as `matched` (info) and still raises a
   critical alert for growth nobody asked for. Needs a router release with the service verbs
   (`docs/contracts/tier1-rpc.md` section 9); an older router never answers them and the change ends
   as `scope_apply_unconfirmed`. Migration `integration-020` adds the `scope` dispatch step kind and
   the `scope_applies` table.
+  The flow can be tried without a router: `npm run demo:integration` (`service/src/demo-integration.ts`, fictional router in
+  `demo-router/src/integration-router.ts`). It is a separate entry point; `integration-main.ts` never imports a fake router, and the
+  demo page is worded as fictional (`fictionalRouter`, never read from a manifest).
 - **Same router path.** A device add/remove is an `enroll`/`unenroll` operation through the
   existing CAS rpc-sync pipeline (revision token, one change at a time, receipts, audit,
   automatic or operator dispatch; automatic dispatch re-checks that the actor is still an

@@ -192,3 +192,75 @@ test('a queued removal needs no continued approval: it only narrows the scope', 
         assert.ok(!f.router.scope.includes(NEW));
     } finally { f.cleanup(); }
 });
+
+type Runner = {run: (plan: unknown, owner: unknown) => Promise<void>};
+test('the claim itself refuses a change whose base is not the scope the service last observed', async () => {
+    const f = fixture();
+    try {
+        await f.tick(); const {id} = f.ask('add');
+        // A plan prepared against a scope that is not the observed one (the observation moved on, or the plan is stale): the invocation is
+        // internally consistent, so only the claim's own comparison with the stored observation can refuse it.
+        const plan = f.worker.prepare('scope', undefined, {id, action: 'add', mac: NEW, base: scopeDigest([...f.router.scope, OTHER].sort())});
+        await assert.rejects((f.worker as unknown as Runner).run(plan, f.automatic.owner), (e: {code?: string}) => e.code === 'scope_base_changed');
+        assert.equal(f.scopeCalls().length, 0); assert.deepEqual([f.applies.get(id)!.state, f.applies.get(id)!.attempts], ['queued', 0]);
+    } finally { f.cleanup(); }
+});
+test('an operation that became active after the plan was prepared blocks the claim', async () => {
+    const f = fixture();
+    try {
+        await f.tick(); const {id} = f.ask('add');
+        const plan = f.worker.prepare('scope', undefined, {id, action: 'add', mac: NEW, base: scopeDigest(f.router.scope)});
+        f.pause();                                       // an operation is active now
+        await assert.rejects((f.worker as unknown as Runner).run(plan, f.automatic.owner), (e: {code?: string}) => e.code === 'scope_apply_operation_active');
+        assert.equal(f.scopeCalls().length, 0); assert.deepEqual([f.applies.get(id)!.state, f.applies.get(id)!.attempts], ['queued', 0]);
+    } finally { f.cleanup(); }
+});
+test('only a removal this service actually sent explains a removal, and only once', async () => {
+    for (const state of ['queued', 'refused', 'cancelled'] as const) {
+        const f = fixture();
+        try {
+            await f.tick(); f.ask('add'); await f.tick(); await f.tick();
+            f.store.run("INSERT INTO scope_applies(id,action,mac,person_id,requested_by,state,error,attempts,generation,created_at,updated_at) VALUES('scope_apply_aaaaaaaaaaaa','remove',?,'pilot','operator',?,NULL,1,?,?,?)", NEW, state, f.config.router.generation, f.now(), f.now());
+            f.router.scope = f.router.scope.filter(m => m !== NEW); await f.tick();    // someone else removed it
+            assert.equal(f.changes().at(-1)!.result, 'unmatched', `a ${state} removal row explains nothing`);
+        } finally { f.cleanup(); }
+    }
+    const f = fixture();
+    try {
+        await f.tick(); f.ask('add'); await f.tick(); await f.tick();
+        f.ask('remove'); await f.tick(); await f.tick();
+        assert.equal(f.changes().at(-1)!.result, 'matched', 'the removal it sent');
+        f.router.scopeSeen.add(NEW); f.router.scope = [...f.router.scope, NEW].sort(); await f.tick();   // an administrator puts it back
+        assert.equal(f.changes().at(-1)!.result, 'unmatched');
+        f.router.scope = f.router.scope.filter(m => m !== NEW); await f.tick();                         // and removes it again within the hour
+        assert.equal(f.changes().at(-1)!.result, 'unmatched', 'the earlier service removal does not explain this one');
+    } finally { f.cleanup(); }
+    const g = fixture();
+    try {
+        await g.tick(); g.ask('add'); await g.tick(); await g.tick(); g.ask('remove'); await g.tick(); await g.tick();
+        g.router.scopeSeen.add(NEW); g.router.scope = [...g.router.scope, NEW].sort(); await g.tick();
+        g.advance(3700); g.router.scope = g.router.scope.filter(m => m !== NEW); await g.tick();
+        assert.equal(g.changes().at(-1)!.result, 'unmatched', 'older than the window');
+    } finally { g.cleanup(); }
+});
+test('a reply that arrives after the installation generation changed is not applied to the row; the stale sweep and a fresh observation settle it', async () => {
+    const f = fixture();
+    try {
+        await f.tick(); const {id} = f.ask('add');
+        let release!: () => void;
+        f.router.scopeDefer = new Promise<void>(resolve => { release = resolve; });
+        f.advance(1);
+        const cycle = f.automatic.tick();
+        for (let i = 0; i < 50 && f.router.scopeCalls.length === 0; i++) await new Promise(resolve => setImmediate(resolve));
+        assert.equal(f.scopeCalls().length, 1, 'the send is in flight');
+        assert.equal(f.applies.get(id)!.state, 'sent');
+        // The generation moves while the reply is outstanding (a rebind), then the router answers ok.
+        f.store.run("UPDATE integration_state SET generation=? WHERE singleton=1", 'f'.repeat(64));
+        release(); await cycle;
+        assert.equal(f.applies.get(id)!.state, 'sent', 'the reply says nothing about this installation, so the row is not settled by it');
+        assert.equal(f.store.get<{state: string}>("SELECT state FROM dispatch_steps WHERE kind='scope'")!.state, 'resolved', 'the step still settles, so nothing is left blocking');
+        assert.equal(f.store.get<{n: number}>("SELECT count(*) n FROM audit WHERE action='automatic_scope_apply' AND outcome LIKE '%:done'")!.n, 0, 'and no done line is written for it');
+        f.advance(120); f.applies.recoverStale();
+        assert.deepEqual([f.applies.get(id)!.state, f.applies.get(id)!.error], ['unknown', 'scope_apply_interrupted']);
+    } finally { f.cleanup(); }
+});

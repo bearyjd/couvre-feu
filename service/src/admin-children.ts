@@ -106,7 +106,7 @@ export class ChildAdmin {
     private pendingScope(visible: string[]): PendingScopeDTO[] {
         if (!visible.length) return [];
         const now = this.policy.now();
-        const applies = this.applies.enabled();
+        const applies = this.applies.live();
         return this.store.all<{id: string; person_id: string; created_at: number; hostname: string | null; mac: string}>(
             `SELECT r.id,r.person_id,r.created_at,r.mac,i.hostname FROM scope_requests r LEFT JOIN inventory_devices i ON i.generation=r.generation AND i.mac=r.mac
              WHERE r.state='pending' AND r.generation=? AND r.expires_at>? AND r.person_id IN (${visible.map(() => '?').join(',')}) ORDER BY r.created_at,r.id LIMIT ?`,
@@ -215,7 +215,7 @@ export class ChildAdmin {
                 // scopeApply on: ask the router now (idempotent per device; a refused earlier try is requeued by asking again). A queue that cannot take it
                 // (daily cap, an opposite change in flight) leaves the request for a router administrator, exactly as without the flag.
                 let asked = false;
-                if (this.applies.enabled()) { try { this.applies.queue(actor, {action: 'add', mac, personId: target, requestId: request.id}); asked = true; } catch (error) { if (!(error instanceof AppError)) throw error; } }
+                if (this.applies.live()) { try { this.applies.queue(actor, {action: 'add', mac, personId: target, requestId: request.id}); asked = true; } catch (error) { if (!(error instanceof AppError)) throw error; } }
                 return {status: 409, body: {error: {code: 'device_pending_router_scope', message: asked ? ASKING_SCOPE_TEXT : PENDING_SCOPE_TEXT, mac, requestId: request.id}}, audit: `scope_request:${request.id}:${mac}:${actor.id}`};
             }
             const device = id('d');

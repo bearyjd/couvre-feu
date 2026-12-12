@@ -71,6 +71,8 @@ export interface IntegrationManifest {
     enrollment: RouterPolicy;
 }
 export interface IntegrationConfig extends IntegrationManifest {
+    /** Set only by the demo launcher (never read from a manifest): the router behind this service is fictional, and the page says so. */
+    fictionalRouter?: true;
     origin: string; host: string; manifestDigest: string; targetDigest: string; provenance: Provenance;
 }
 /** Matches the router's valid_protection cap (router/lib/install-common.sh); a drift test reads that file. */
@@ -216,6 +218,8 @@ export function integrationConfig(path: string): IntegrationConfig {
         const settings = object(m.scopeApply, ['enabled']);
         if (typeof settings.enabled !== 'boolean') bad('invalid_scope_apply');
         scopeApply = {enabled: settings.enabled as boolean};
+        // Nothing but the automatic dispatch cycle sends a scope change: enabling it without dispatch would leave every request waiting forever.
+        if (scopeApply.enabled && m.dispatch === undefined) bad('scope_apply_requires_dispatch');
     }
     let rewardTime: IntegrationManifest['rewardTime'];
     if (m.rewardTime !== undefined) {
