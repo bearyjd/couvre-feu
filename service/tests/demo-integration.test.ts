@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
 import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { demoIntegrationConfig, startIntegrationDemo, DEMO_DEVICES, DEMO_LAPTOP, DEMO_PHONE, DEMO_TABLET, DEMO_TV } from '../src/demo-integration.ts';
 import { FakeIntegrationRouter } from '../../demo-router/src/integration-router.ts';
 import { RouterTransportError } from '../src/router-transport.ts';
@@ -78,7 +80,22 @@ test('the running demo serves honest copy, stays loopback and leaves nothing beh
     assert.equal(existsSync(dataDir), false, 'the temporary data directory is deleted');
     await assert.rejects(fetch(`http://localhost:${port}/health`));
 });
-test('the real integration entry point never imports the fictional router or the demo', () => {
-    const source = readFileSync(new URL('../src/integration-main.ts', import.meta.url), 'utf8');
-    for (const forbidden of ['demo-router', 'demo-integration', 'FakeIntegrationRouter', 'fictionalRouter']) assert.ok(!source.includes(forbidden), forbidden);
+/** Every local module a file reaches by static or dynamic import, following relative specifiers only. */
+function reachable(entry: string): Set<string> {
+    const seen = new Set<string>(), queue = [fileURLToPath(new URL(entry, import.meta.url))];
+    while (queue.length) {
+        const file = queue.pop()!;
+        if (seen.has(file) || !existsSync(file)) continue;
+        seen.add(file);
+        for (const match of readFileSync(file, 'utf8').matchAll(/(?:from\s+|import\s*\(\s*|import\s+)['"](\.[^'"]+\.ts)['"]/g)) queue.push(resolve(dirname(file), match[1]!));
+    }
+    return seen;
+}
+test('the real integration entry point never reaches the fictional router or the demo, even through other modules', () => {
+    const files = [...reachable('../src/integration-main.ts')].map(file => file.replaceAll('\\', '/'));
+    assert.ok(files.length > 20, 'the walk found the real module graph');
+    for (const forbidden of ['demo-integration', 'integration-router.ts', 'demo-all']) assert.deepEqual(files.filter(file => file.includes(forbidden)), [], forbidden);
+    assert.ok(!readFileSync(new URL('../src/integration-main.ts', import.meta.url), 'utf8').includes('fictionalRouter'));
+    // The demo does reach the fictional router: proof the walk would notice it.
+    assert.ok([...reachable('../src/demo-integration.ts')].some(file => file.endsWith('demo-router/src/integration-router.ts')));
 });

@@ -93,7 +93,10 @@ test('private manifest validates explicit real bindings, pinned public keys and 
         for (const focus of [{enabled: 'true'}, {enabled: 1}, {}, {enabled: true, extra: 1}, {mode: 'on'}, true, null, []]) { save({...manifest, focus}); assert.throws(() => integrationConfig(path)); }
         // scopeApply: absent is OFF; strict {enabled: boolean}.
         assert.equal(c.scopeApply, undefined, 'web-managed router scope is off unless explicitly enabled');
-        for (const enabled of [true, false]) { save({...manifest, scopeApply: {enabled}}); assert.deepEqual(integrationConfig(path).scopeApply, {enabled}); }
+        save({...manifest, scopeApply: {enabled: false}}); assert.deepEqual(integrationConfig(path).scopeApply, {enabled: false});
+        // Only the automatic dispatch cycle sends a scope change, so enabling it without dispatch is refused at load.
+        save({...manifest, scopeApply: {enabled: true}}); assert.throws(() => integrationConfig(path), /scope_apply_requires_dispatch/);
+        save({...manifest, dispatch: {enabled: false, pollSeconds: 15, maxBackoffSeconds: 120}, scopeApply: {enabled: true}}); assert.deepEqual(integrationConfig(path).scopeApply, {enabled: true});
         for (const scopeApply of [{enabled: 'true'}, {enabled: 1}, {}, {enabled: true, extra: 1}, {mode: 'on'}, true, null, []]) { save({...manifest, scopeApply}); assert.throws(() => integrationConfig(path)); }
         // fictionalRouter is set only by the demo launcher: a manifest can never claim (or hide) that its router is fictional.
         for (const fictionalRouter of [true, false, 'yes', null]) { save({...manifest, fictionalRouter}); assert.throws(() => integrationConfig(path)); }

@@ -28,6 +28,13 @@ export class ScopeApplyStore {
     readonly now: () => number;
     constructor(store: IntegrationStore, now = () => Math.floor(Date.now() / 1000)) { this.store = store; this.now = now; }
     enabled(): boolean { return this.store.config.scopeApply?.enabled === true; }
+    /**
+     * Enabled AND something can actually send: the manifest turns automatic dispatch on and its owner authorization is live right now (a
+     * stopped or fenced service has `automatic_dispatch.enabled=0`). The parent flow asks the router only then; otherwise it keeps the manual path.
+     */
+    live(): boolean {
+        return this.enabled() && this.store.config.dispatch?.enabled === true && this.store.get<{enabled: number}>('SELECT enabled FROM automatic_dispatch WHERE singleton=1')?.enabled === 1;
+    }
     private atomic<T>(work: () => T): T { return this.store.db.isTransaction ? work() : this.store.transaction(work); }
 
     /** One active change per device. The same change again returns the existing row; the opposite one is refused until it settles. */
@@ -38,6 +45,9 @@ export class ScopeApplyStore {
             const active = this.store.get<ScopeApplyRow>(`SELECT * FROM scope_applies WHERE mac=? AND generation=? AND state IN (${ACTIVE.map(() => '?').join(',')})`, input.mac, generation, ...ACTIVE);
             if (active) {
                 if (active.action !== input.action) throw new AppError(409, 'scope_apply_conflict');
+                // A change that has not been sent yet belongs to whoever asked last: it is re-authorized against that admin when it is sent, so
+                // handing it over keeps a second, authorized admin from being refused because of the first one's lost authority.
+                if (active.state === 'queued') this.store.run('UPDATE scope_applies SET requested_by=?,person_id=?,request_id=COALESCE(?,request_id),updated_at=? WHERE id=?', actor.id, input.personId, input.requestId ?? null, now, active.id);
                 return {id: active.id, created: false};
             }
             if (this.store.get<{n: number}>('SELECT count(*) n FROM scope_applies WHERE generation=? AND created_at>?', generation, now - 86400)!.n >= SCOPE_APPLIES_PER_DAY) {
@@ -57,9 +67,6 @@ export class ScopeApplyStore {
     /** The oldest change waiting to be sent, or undefined. */
     nextQueued(): ScopeApplyRow | undefined {
         return this.store.get<ScopeApplyRow>("SELECT * FROM scope_applies WHERE state='queued' AND generation=? ORDER BY created_at, rowid LIMIT 1", this.store.config.router.generation);
-    }
-    hasActive(): boolean {
-        return Boolean(this.store.get("SELECT 1 FROM scope_applies WHERE state IN ('queued','sent','unknown') AND generation=? LIMIT 1", this.store.config.router.generation));
     }
     /** Claims a queued change for one send. Must run inside the dispatch claim's transaction. */
     claim(id: string): ScopeApplyRow {
@@ -117,9 +124,5 @@ export class ScopeApplyStore {
     queueRemoval(actorId: string, personId: string, mac: string, scope: readonly string[] | undefined): void {
         if (!this.enabled() || !scope || !scope.includes(mac) || this.store.config.protectedMacs.includes(mac) || routerScopeOf(this.store.config).includes(mac)) return;
         try { this.queue({id: actorId}, {action: 'remove', mac, personId}); } catch (error) { if (!(error instanceof AppError)) throw error; }
-    }
-    /** A cancelled request (rebind, retired child) drops its waiting changes; a sent one is settled by the observation. */
-    cancelQueued(): void {
-        this.store.run("UPDATE scope_applies SET state='cancelled',updated_at=? WHERE state='queued'", this.now());
     }
 }

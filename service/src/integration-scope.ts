@@ -96,7 +96,10 @@ export class ScopeTracker {
         // Matched only when the whole change is explained: every new MAC asked for, and every removed MAC removed by a change this service sent
         // (scope_applies, flag scopeApply). With the flag off that table is empty, so a removal is never explained and nothing changes.
         const config = this.store.config;
-        const explainedRemoval = (m: string) => Boolean(this.store.get("SELECT 1 FROM scope_applies WHERE action='remove' AND mac=? AND generation=? AND state IN ('sent','unknown','done') AND updated_at>=? LIMIT 1", m, config.router.generation, now - 3600));
+        // One service-sent removal explains ONE observed removal: a later removal of the same address (after an administrator put it back) is not
+        // explained by a change that already accounted for an earlier one, so the unexplained-change alert stays honest.
+        const explainedRemoval = (m: string) => Boolean(this.store.get(`SELECT 1 FROM scope_applies a WHERE a.action='remove' AND a.mac=? AND a.generation=? AND a.state IN ('sent','unknown','done') AND a.updated_at>=?
+            AND NOT EXISTS (SELECT 1 FROM scope_changes c WHERE c.observed_at>=a.updated_at AND instr(c.removed_json, ?)>0) LIMIT 1`, m, config.router.generation, now - 3600, `"${m}"`));
         const matched = (added.length > 0 || removed.length > 0) && removed.every(explainedRemoval) && added.every(m => requests.some(r => r.mac === m));
         const first = added.length > 0 ? requests.find(r => r.mac === added[0]) : undefined;
         const id = Number(this.store.run('INSERT INTO scope_changes(observed_at,sha_before,sha_after,added_json,removed_json,matched_request_id) VALUES(?,?,?,?,?,?)',

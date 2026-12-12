@@ -151,3 +151,14 @@ test('a change cancelled before it was sent shows as declined with its code, not
         assert.ok(!('apply' in f.pending()[0]!));
     } finally { f.cleanup(); }
 });
+test('flag on but nothing can send (automatic authority fenced): the manual router-administrator path is shown and nothing is queued', async () => {
+    const f = fixture();
+    try {
+        const op = await f.signIn(); await f.tick();
+        await f.automatic.stop();                          // a stopped service has automatic_dispatch.enabled=0
+        const result = await f.act(op, 'device_add', 'pilot', {label: 'Phone', mac: NEW, precondition: f.token()});
+        assert.equal(result.status, 409); assert.match(result.body.error.message, /cfctl scope-add/); assert.doesNotMatch(result.body.error.message, /asking the router/i);
+        assert.equal(f.store.get<{n: number}>('SELECT count(*) n FROM scope_applies')!.n, 0, 'nothing waits for a sender that does not exist');
+        assert.ok(!('apply' in f.pending()[0]!), 'and the list never says the router is being asked');
+    } finally { f.cleanup(); }
+});

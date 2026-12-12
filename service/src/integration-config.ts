@@ -218,6 +218,8 @@ export function integrationConfig(path: string): IntegrationConfig {
         const settings = object(m.scopeApply, ['enabled']);
         if (typeof settings.enabled !== 'boolean') bad('invalid_scope_apply');
         scopeApply = {enabled: settings.enabled as boolean};
+        // Nothing but the automatic dispatch cycle sends a scope change: enabling it without dispatch would leave every request waiting forever.
+        if (scopeApply.enabled && m.dispatch === undefined) bad('scope_apply_requires_dispatch');
     }
     let rewardTime: IntegrationManifest['rewardTime'];
     if (m.rewardTime !== undefined) {
