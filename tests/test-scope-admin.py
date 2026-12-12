@@ -572,6 +572,96 @@ class ScopeConcurrencyTests(ScopeCommon, unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class ServiceScopeTests(ScopeCommon, unittest.TestCase):
+    """rpc-scope-add / rpc-scope-remove: the service path (cfctl-ssh --rpc-only) for a parent's passkey-approved web action.
+
+    Same checks, same locked compare-and-swap and same audit as the interactive verbs; no TTY and no typed confirmation. It
+    runs only under CF_SERVICE_FORCED_COMMAND (set by cfctl-ssh), and the interactive verbs still refuse that marker.
+    """
+    def setUp(self):
+        super().setUp()
+        self.svc_env = dict(self.f.env, CF_SERVICE_FORCED_COMMAND='1', SSH_CLIENT='192.168.1.10 40000 22',
+                            SSH_CONNECTION='192.168.1.10 40000 192.168.1.1 22')
+
+    def svc(self, action, mac, base=None, **kwargs):
+        env = kwargs.pop('env', self.svc_env)
+        return self.scope(action, mac, '--base', base or self.base(), tty=False, env=env, confirm=None, **kwargs)
+
+    def test_add_then_remove_without_tty_or_confirmation_logs_the_service(self):
+        old = self.base()
+        result = self.svc('rpc-scope-add', NEW, old)
+        reply = self.ok(result)
+        self.assertEqual(reply['oldScopeSha'], old)
+        self.assertEqual(reply['scopeSha'], scope_sha([KID, NEW]))
+        self.assertEqual(reply['scopeCount'], 2)
+        self.assertEqual(result.stdout.count('\n'), 1, 'the service path prints one JSON line and no prose')
+        self.assertEqual(self.status()['scope'], [KID, NEW])
+        lines = self.logger_lines()
+        self.assertEqual(len(lines), 2, lines)
+        for line, phase in zip(lines, ('intent', 'commit')):
+            for token in ('rpc-scope-add', 'phase=' + phase, 'admin=service', 'mac=' + NEW, 'old=' + old, 'new=' + scope_sha([KID, NEW])):
+                self.assertIn(token, line.split(), line)
+        self.ok(self.svc('rpc-scope-remove', NEW))
+        self.assertEqual(self.live.read_bytes(), (KID + '\n').encode())
+
+    def test_runs_only_under_the_forced_command_marker(self):
+        before = self.f.durable_snapshot()
+        for action in ('rpc-scope-add', 'rpc-scope-remove'):
+            with self.subTest(action=action):
+                self.refused(self.svc(action, NEW, env=self.f.env), 'scope_service_only', before)
+
+    def test_only_the_exact_marker_value_counts(self):
+        before = self.f.durable_snapshot()
+        for value in ('', '0', 'x', '1 ', 'yes'):
+            for action in ('rpc-scope-add', 'rpc-scope-remove'):
+                with self.subTest(value=value, action=action):
+                    self.refused(self.svc(action, NEW, env=dict(self.svc_env, CF_SERVICE_FORCED_COMMAND=value)), 'scope_service_only', before)
+        self.assertEqual(self.status()['scope'], [KID])
+
+    def test_every_interactive_refusal_still_applies(self):
+        before = self.f.durable_snapshot()
+        no_client = {key: value for key, value in self.svc_env.items() if key not in ('SSH_CLIENT', 'SSH_CONNECTION')}
+        self.refused(self.svc('rpc-scope-add', PROTECTED, env=no_client), 'scope_mac_protected', before)
+        self.refused(self.svc('rpc-scope-add', PROTECTED), 'scope_mac_is_ssh_client', before)  # 192.168.1.10 is that device
+        self.refused(self.svc('rpc-scope-add', GHOST), 'scope_no_evidence', before)
+        self.refused(self.svc('rpc-scope-add', KID), 'scope_mac_present', before)
+        self.refused(self.svc('rpc-scope-remove', NEW), 'scope_mac_absent', before)
+        self.refused(self.svc('rpc-scope-remove', KID), 'scope_mac_in_floor', before)
+        self.refused(self.svc('rpc-scope-add', NEW, SHA_ZERO), 'scope_base_conflict', before)
+        for mac in ('03:00:00:00:00:03', 'ff:ff:ff:ff:ff:ff', '00:00:00:00:00:00'):
+            self.refused(self.svc('rpc-scope-add', mac), 'scope_mac_invalid', before)
+        for mac in ('02:00:00:00:00:0A', '020000000003', '2:0:0:0:0:3'):
+            self.refused(self.svc('rpc-scope-add', mac), 'scope_mac_not_canonical', before)
+        for base in ('', 'abc', 'A' * 64, 'g' * 64, '0' * 65):
+            self.refused(self.scope('rpc-scope-add', NEW, '--base', base, tty=False, env=self.svc_env), 'scope_base_invalid', before)
+
+    def test_a_person_using_the_device_blocks_removal(self):
+        self.ok(self.svc('rpc-scope-add', NEW))
+        self.enroll(KID, NEW)
+        before = self.f.durable_snapshot()
+        self.refused(self.svc('rpc-scope-remove', NEW), 'scope_mac_in_use', before, commits=1)
+
+    def test_a_stale_base_loses_and_the_scope_stays_whole(self):
+        base = self.base()
+        self.ok(self.svc('rpc-scope-add', NEW, base))
+        before = self.f.durable_snapshot()
+        self.refused(self.svc('rpc-scope-add', NEW2, base), 'scope_base_conflict', before, commits=1)
+        self.assertEqual(self.status()['scope'], [KID, NEW])
+
+    def test_command_shape(self):
+        before = self.f.durable_snapshot()
+        for args in (('rpc-scope-add', NEW), ('rpc-scope-add', NEW, '--base'), ('rpc-scope-add', NEW, '--sha', SHA_ZERO),
+                     ('rpc-scope-add', NEW, '--base', SHA_ZERO, 'x'), ('rpc-scope-remove',), ('rpc-scope-preview', NEW)):
+            with self.subTest(args=args):
+                self.refused(self.scope(*args, tty=False, env=self.svc_env), 'invalid_command', before)
+
+    def test_the_interactive_verbs_still_refuse_the_marker_and_still_need_a_tty(self):
+        before = self.f.durable_snapshot()
+        self.refused(self.add(NEW, env=self.svc_env), 'scope_forced_command_refused', before)
+        self.refused(self.add(NEW, tty=False), 'scope_tty_required', before)
+        self.refused(self.scope('rpc-scope-add', NEW, '--base', self.base(), tty=False), 'scope_service_only', before)
+
+
 class FakeTargetMixin:
     """A recording stand-in for /usr/sbin/cfctl, as in test-service-key-entry.py."""
 
@@ -617,6 +707,54 @@ class ServiceWrapperRejectsScopeTests(FakeTargetMixin, unittest.TestCase):
         result = self.wrapper('cfctl-ssh', 'cfctl rpc-sync', '--rpc-only')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(self.log.read_text())['env'].get('CF_SERVICE_FORCED_COMMAND'), '1')
+
+
+class ServiceWrapperAdmitsScopeTests(FakeTargetMixin, unittest.TestCase):
+    """cfctl-ssh admits exactly `rpc-scope-add|remove <12 hex> --base <64 hex>` and hands cfctl the canonical colon MAC."""
+    def setUp(self):
+        self.f = RouterFixture()
+        self.fake_target()
+
+    def tearDown(self):
+        self.f.close()
+
+    def test_exact_grammar_reaches_cfctl_with_a_canonical_mac_only_in_rpc_only_mode(self):
+        for verb in ('rpc-scope-add', 'rpc-scope-remove'):
+            with self.subTest(verb=verb, flags=('--rpc-only',)):
+                result = self.wrapper('cfctl-ssh', 'cfctl %s 020000000003 --base %s' % (verb, 'ab' * 32), '--rpc-only')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                seen = json.loads(self.log.read_text())
+                self.assertEqual(seen['argv'], [verb, NEW, '--base', 'ab' * 32])
+                self.assertEqual(seen['env'].get('CF_SERVICE_FORCED_COMMAND'), '1')
+            # The wider legacy mode (no --rpc-only) never admits scope control, whatever the grammar.
+            self.log.unlink(missing_ok=True)
+            with self.subTest(verb=verb, flags=()):
+                result = self.wrapper('cfctl-ssh', 'cfctl %s 020000000003 --base %s' % (verb, 'ab' * 32))
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertFalse(self.log.exists())
+
+    def test_anything_else_is_rejected_before_cfctl_runs(self):
+        base = 'ab' * 32
+        commands = ['cfctl rpc-scope-add 02:00:00:00:00:03 --base ' + base, 'cfctl rpc-scope-add 02000000000A --base ' + base,
+                    'cfctl rpc-scope-add 02000000003 --base ' + base, 'cfctl rpc-scope-add 0200000000033 --base ' + base,
+                    'cfctl rpc-scope-add 020000000003 --base ' + base[:-1], 'cfctl rpc-scope-add 020000000003 --base ' + base + 'a',
+                    'cfctl rpc-scope-add 020000000003 --base ' + base.upper(), 'cfctl rpc-scope-add 020000000003 --sha ' + base,
+                    'cfctl rpc-scope-add 020000000003 ' + base, 'cfctl rpc-scope-add 020000000003 --base ' + base + ' x',
+                    'cfctl rpc-scope-add --base ' + base, 'cfctl rpc-scope-add', 'cfctl rpc-scope-preview 020000000003',
+                    'cfctl rpc-scope-add 020000000003 --base ' + base + ';id', 'cfctl rpc-scope-add $(id) --base ' + base]
+        for command in commands:
+            for flags in ((), ('--rpc-only',)):
+                with self.subTest(command=command, flags=flags):
+                    result = self.wrapper('cfctl-ssh', command, *flags)
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertFalse(self.log.exists())
+
+    def test_the_interactive_verbs_are_still_not_admitted(self):
+        for command in ('cfctl scope-add 020000000003 --base ' + 'ab' * 32, 'cfctl scope-remove 020000000003 --base ' + 'ab' * 32):
+            for flags in ((), ('--rpc-only',)):
+                with self.subTest(command=command, flags=flags):
+                    self.assertEqual(self.wrapper('cfctl-ssh', command, *flags).returncode, 2)
+                    self.assertFalse(self.log.exists())
 
 
 class AdminWrapperTests(FakeTargetMixin, unittest.TestCase):

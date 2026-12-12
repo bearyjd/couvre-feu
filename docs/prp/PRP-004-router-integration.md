@@ -89,6 +89,12 @@ Every admission path, including legacy mutations, rejects other enrolled MACs,
 protected overlap and ambiguous control-client attribution before writes.
 The service independently admits only the configured person/device/MAC binding.
 
+**Deviation (owner decision, December 2026).** Parents are admins and add and remove devices in the web UI, so the live scope may now
+also change through the two service verbs `rpc-scope-add` / `rpc-scope-remove` over `cfctl-ssh --rpc-only` (contract:
+[tier1-rpc](../contracts/tier1-rpc.md), scope administration). "RPC cannot choose it" no longer holds for the live set; it still
+holds for the install-time floor, which only a reinstall changes, and for the protected set, which the router never lets the scope
+include. This changes the release identity, so it needs independent adversarial review and its own live acceptance before use.
+
 Fresh activation creates a random generation. Interrupted activation reuses its
 staged generation; completed uninstall followed by activation creates a different
 one. Active installation journals and the immutable scope floor/generation must match before
