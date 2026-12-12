@@ -37,7 +37,7 @@ ok and nonzero for refusals; no lock is left behind (`transaction_contention` ab
 
 ## Not covered here (separate approvals)
 
-- The interactive verbs still refuse the service marker (`scope_service_only` in the other direction); the pilot driver already covers them.
+- The interactive verbs refuse the service marker, and the service verbs refuse to run without it (`scope_service_only`). Only the interactive side is covered by the pilot driver; the missing-marker refusal needs its own approved invocation if wanted.
 - A lost reply after commit cannot be induced safely on a real router. The service's handling of it (re-read the scope, never re-send) is
   covered by fixtures only and stays labelled as such.
 - Steps with the web UI, passkeys and the dispatch cycle belong to the service acceptance, after this one passes.
