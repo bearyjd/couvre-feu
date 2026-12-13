@@ -17,7 +17,8 @@ touches:
 ---
 
 ## Decided
-- Run the router fixtures from a checkout whose directories are 755, with umask 022 and the hash-pinned x86_64 BusyBox 1.33.1 (CF_TEST_BUSYBOX). CI's checkout already meets this, so only local runs hit it.
+- Run the router fixtures with the hash-pinned x86_64 BusyBox 1.33.1 (CF_TEST_BUSYBOX). Since #228 the fixtures strip group/other write from their own copies of the tree, so a 775 checkout no longer matters through `tests/run.sh` (it sets umask 022); a direct `python3 tests/test-*.py` run still needs umask 022.
+- `-k PATTERN` on a sharded suite filters over the whole module (the partition is ignored); `-k` is ignored for explicit test ids, so the runner loads the module instead of passing ids.
 - An unpartitioned, untargeted run of a sharded suite now runs every test; it used to exit 5 with NO TESTS RAN, which stopped `sh tests/run.sh` at its first sharded suite. CI never noticed because it always sets a partition.
 
 ## Tried and ruled out

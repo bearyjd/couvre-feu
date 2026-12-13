@@ -43,9 +43,12 @@ function start(name: string, file: string, ready: RegExp): Promise<void> {
         prefixed(name, child, line => { if (ready.test(line)) resolveReady(); });
         child.once('error', reject);
         child.once('exit', (code, signal) => {
-            if (stopping) return;
-            reject(new Error(`${name} exited before it was ready (${signal ?? code})`));
-            void shutdown(1);
+            // Ctrl-C reaches the children and this process together; give the SIGINT handler a moment so a normal stop is not reported as a failure.
+            setTimeout(() => {
+                if (stopping) return;
+                reject(new Error(`${name} exited before it was ready (${signal ?? code})`));
+                void shutdown(1);
+            }, 200);
         });
     });
 }
@@ -84,6 +87,7 @@ await start('service', './main.ts', /Fictional authenticated demo/);
 const deadline = Date.now() + START_TIMEOUT_MS;
 while (!await healthy()) {
     if (Date.now() > deadline) {
+        process.stderr.write(`demo:all: the service did not answer at ${config.origin} within ${START_TIMEOUT_MS / 1000} seconds\n`);
         await shutdown(1);
     }
     await sleep(200);
