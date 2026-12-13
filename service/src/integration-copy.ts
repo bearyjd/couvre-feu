@@ -30,3 +30,30 @@ export function applyRewrites(source: string, rewrites: readonly CopyRewrite[], 
         return text.replace(needle, () => replacement);
     }, source);
 }
+
+/**
+ * The demo launcher serves the integration page against a fictional router. These rewrites run after the integration ones and replace every
+ * claim that a real router is behind it, so the page never says "real" about a fake. Every needle must exist (a copy edit that drops one fails startup).
+ */
+export function fictionalHTMLRewrites(automatic: boolean): readonly CopyRewrite[] {
+    return [
+        // The page script reads this to word its own diagnostics ("Source: fictional demo router"), so no script text calls a fake router real.
+        [`data-automatic-dispatch="${automatic}">`, `data-automatic-dispatch="${automatic}" data-fictional="true">`],
+        ['Private one-device Couvre-feu router integration.', 'Fictional-router demo of the Couvre-feu router integration. No real router.'],
+        ['Couvre-feu · private router integration', 'Couvre-feu · fictional router demo'],
+        [`<strong>Private router integration</strong><span>One test device · ${automatic ? 'owner-enabled automatic dispatch' : 'operator approval required'} · packet behavior unverified</span>`, '<strong>Fictional router demo</strong><span>Fake router · fictional people · no real packets</span>'],
+        [automatic ? 'Authenticated requests dispatch automatically while the owner authorization is active. Unknown outcomes remain blocked for review.' : 'Requests wait for an operator-approved router invocation. Router observations and packet measurements are separate.', 'This demo changes a fake router. It does not control a household connection.'],
+        ['Source: real router integration. Accepted policy, current runtime health and packet acceptance are distinct. Packet cutoff and target compatibility remain unverified.', 'Source: fictional demo router. Nothing here controls a real connection.'],
+    ];
+}
+export function fictionalManifestRewrites(automatic: boolean): readonly CopyRewrite[] {
+    return [
+        ['Couvre-feu private integration', 'Couvre-feu fictional router demo'],
+        [automatic ? 'Private router integration with owner-enabled dispatch.' : 'Private one-device router pilot. Operator-approved dispatch only.', 'Fictional router demo of the integration path. Fake router only.'],
+    ];
+}
+/** Replaces every occurrence (the pilot label appears twice in the page); the needle must exist. */
+export function replaceEvery(source: string, needle: string, replacement: string, label: string): string {
+    if (!source.includes(needle)) throw new Error(`integration_copy_needle_missing:${label}:${needle.slice(0, 60)}`);
+    return source.replaceAll(needle, () => replacement);
+}

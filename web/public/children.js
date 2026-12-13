@@ -6,6 +6,7 @@ import { createWizard } from './inventory-wizard.js';
 import { childCard } from './kids-card.js';
 import { triageOn, triageView, triageStatus, groupCounts, roleWord, UNDO_SECONDS } from './inventory-triage.js';
 
+const ASK_POLL_MS = 4000, ASK_POLL_MAX_MS = 30000;
 const PENDING_COMMAND = 'cfctl scope-add <ADDRESS FROM DEVICE SETTINGS> --base <router-read>'; // a placeholder only; the address is never shown next to it
 
 // What a bulk operation means for the household right now. The server's `effect` decides the wording, never the bare state.
@@ -39,6 +40,7 @@ export function createChildren({ session, revisionToken, refresh, version, repla
   const root = document.querySelector('#children-panel');
   // prefill = the open add form's draft: { id, label, mac, warn }. confirm = the open confirm sentence: { kind: 'remove' | 'move' | 'child_remove', id }.
   let key = '', data = null, notice = '', loadError = false, approved = [], busy = false, lastVersion = null, prefill = null, focusPrefill = false, confirm = null, focus = '', drawn = '', skipped = false;
+  let askTimer = null, askTries = 0;
   const moveChoice = new Map(); // device id -> chosen target child, kept across redraws
   const labels = new Map(); // scope request id -> the name typed in this session (the service holds only what the router reported)
   const enabled = () => document.documentElement.dataset.source === 'real-router-integration' && session()?.actor.role === 'admin';
@@ -60,6 +62,13 @@ export function createChildren({ session, revisionToken, refresh, version, repla
       approved = settleApproved(next); data = next; loadError = false;
     } catch (error) { if (error.status === 401 || error.status === 403) data = null; else loadError = true; } // old rows stay; never the raw server message
     draw();
+    // While the service is asking the router, look again shortly: it settles within a few cycles and the person should not have to refresh.
+    clearTimeout(askTimer);
+    if (data?.pendingScope?.some((request) => request.apply?.state === 'adding')) {
+      // Backs off while it keeps asking (an unreachable router can leave a change waiting) and slows in a hidden tab.
+      askTries += 1;
+      askTimer = setTimeout(() => void load(), document.hidden ? ASK_POLL_MAX_MS : Math.min(ASK_POLL_MAX_MS, ASK_POLL_MS * 1.5 ** Math.min(askTries, 8)));
+    } else askTries = 0;
   }
   // A waiting request that is gone from the list was taken in by the router (or timed out): tell the person it can be added now, until they dismiss it or the child shows a new device.
   function settleApproved(next) {
@@ -96,12 +105,18 @@ export function createChildren({ session, revisionToken, refresh, version, repla
       el('p', {}, `The router does not say which device. Check that these are on and connected, or remove one that is gone: ${devices || 'none in your scope'}${last.otherDevices ? ` and ${last.otherDevices} other device${last.otherDevices === 1 ? '' : 's'}` : ''}.`))];
   }
   function pendingNotice() {
-    const count = data.pendingScope?.length ?? 0;
+    const waiting = data.pendingScope ?? [], count = waiting.length;
     if (!count) return [];
+    // The service asks the router itself when `apply` is present; only requests without it wait for a router administrator.
+    const asking = waiting.filter((request) => request.apply?.state === 'adding').length, declined = waiting.filter((request) => request.apply?.state === 'refused').length;
+    const manual = count - asking - declined;
     return [el('div', { class: 'notice', role: 'status', 'data-pending-approval': '' },
-      el('strong', {}, 'Waiting for router approval'),
-      el('p', {}, `The router does not know ${count === 1 ? 'one device' : `${count} devices`} yet, so nothing was added and nothing is blocked. A router administrator must approve the device's address first (${PENDING_COMMAND}).`),
-      el('p', {}, "Read the address from the device's own Wi-Fi settings, never from this page. Add the device here again once the router has approved it."))];
+      el('strong', {}, asking && !manual ? 'Asking the router' : declined && !manual && !asking ? 'The router said no' : 'Waiting for router approval'),
+      ...(asking ? [el('p', {}, `Couvre-feu is asking the router to allow ${asking === 1 ? 'one device' : `${asking} devices`}. This usually takes a few seconds. Nothing was added and nothing is blocked yet; add the device again once it shows as approved.`)] : []),
+      ...(declined ? [el('p', {}, `The router declined ${declined === 1 ? 'one device' : `${declined} devices`}. The reason is shown on its row. Nothing was added and nothing is blocked.`)] : []),
+      ...(manual ? [
+        el('p', {}, `The router does not know ${manual === 1 ? 'one device' : `${manual} devices`} yet, so nothing was added and nothing is blocked. A router administrator must approve the device's address first (${PENDING_COMMAND}).`),
+        el('p', {}, "Read the address from the device's own Wi-Fi settings, never from this page. Add the device here again once the router has approved it.")] : []))];
   }
   function move(entry, device, to) {
     if (!to) return;

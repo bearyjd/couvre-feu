@@ -47,6 +47,14 @@ npm run demo:bootstrap -- bryn
 
 Open `http://localhost:4173`, enter the generated one-use token and create a demo passkey. Bryn is a fictional parent assigned only Alex; `jd` creates a fictional administrator token. Permissions are fixed by the server. The app provides pause, timed pause, resume, a weekly schedule editor (demo only; the integration path keeps owner-configured schedules read-only), schedule explanations, device enrollment evidence and read-only offline status. Device evidence shows policy enrollment, source and age; it does not show presence or activity. “Recent alerts in this browser” retains scoped operational warnings and verified recoveries; its history is local and partial. “Parent alerts” are saved by the service for 90 days, scoped to assigned people, and can be acknowledged; see the service contract for rules and gaps (no push notifications yet). Usage, domains and app history are unavailable; an assigned parent also sees a labelled estimate of network activity with coverage gaps (synthetic in the demo).
 
+### Try the add-a-device flow (router scope) without a router
+
+`npm run demo:integration` runs the real children card, automatic dispatch and router-scope flow against a **fictional** router in one process (no second terminal, nothing leaves the machine, the page says "Fictional router demo"). It prints a one-use token and three fictional Wi-Fi addresses: one the router can see (allowed, then added), one that is not on the network (the router says no and says why; type `on <address>` in that terminal and add it again) and a protected one (refused before the router is asked). State lives in a temporary directory that is deleted on exit, so every run starts fresh.
+
+```sh
+npm run demo:integration
+```
+
 The listener binds to loopback, and the demo has no SSH or production-router transport. Its separate fake engine owns expiry while the service is stopped. Local passkeys are tied to this localhost origin; household enrollment and private HTTPS deployment are separate work. The [activity prototype](docs/activity-evidence-prototype.md) runs fictional focused-browser interval checks; it collects no household data. The [companion guide](docs/companion-capabilities.md) describes planned Android, ChromeOS, iOS and Windows coverage and limits. [Demo runbook](docs/demo-002.md), [PWA acceptance](docs/acceptance-002.md), [service acceptance](docs/acceptance-003.md), and [dependency review](docs/dependencies-002.md) explain scenarios, reset, tested behavior and remaining gates.
 
 ```sh
@@ -138,7 +146,7 @@ These are reference commands for a future approved installation; no live command
 | `cfctl rpc-status --json [operation_id]` | Read accepted policy, installation generation, receipt and current runtime witness |
 | `cfctl rpc-sync` | Exact generation/revision/digest CAS envelope from stdin; persist acceptance receipt, then apply |
 
-The `--rpc-only` service wrapper admits only the two RPC commands; legacy commands above need a separately authorized management path. Accepted history retains at most 128 identities: at capacity the router evicts the oldest receipt (never the current one) in the same state write as the policy change, so a replay of an evicted operation returns `policy_conflict` and its status receipt is `null` (unknown to the service, not proof it never applied). `check` is the local dependency/parser gate; `apply-fw` is include reconstruction. `remove-fw` is internal recovery. A status exit or receipt alone is insufficient: require fresh exact identity, healthy runtime/address coverage and no drift/errors. `routerCompatibilityVerified=false` remains explicit.
+The `--rpc-only` service wrapper admits only the RPC commands (sync, status, activity, inventory) and the two service scope verbs; legacy commands above need a separately authorized management path. Accepted history retains at most 128 identities: at capacity the router evicts the oldest receipt (never the current one) in the same state write as the policy change, so a replay of an evicted operation returns `policy_conflict` and its status receipt is `null` (unknown to the service, not proof it never applied). `check` is the local dependency/parser gate; `apply-fw` is include reconstruction. `remove-fw` is internal recovery. A status exit or receipt alone is insufficient: require fresh exact identity, healthy runtime/address coverage and no drift/errors. `routerCompatibilityVerified=false` remains explicit.
 
 Example policy uses a fictional child MAC `02:00:00:00:00:20`; a fictional protected adult could be `02:00:00:00:00:10`. Neither is an enrollment instruction:
 

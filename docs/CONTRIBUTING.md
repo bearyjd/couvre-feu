@@ -29,6 +29,7 @@ Host `sh -n` alone is not ash proof: `tests/run.sh` reports `PENDING` when BusyB
 | `npm run demo:all -- [--fresh] [jd\|bryn]` | One command: fictional router, loopback service and a one-use enrollment token; Ctrl-C stops both; `--fresh` resets the fictional demo data |
 | `npm run demo:router` | Start the fictional router (own terminal) |
 | `npm run demo:start` | Start the loopback demo parent service |
+| `npm run demo:integration` | One process: the integration-mode UI and router-scope flow against a fictional router (token and fictional addresses printed; state is temporary) |
 | `npm run demo:bootstrap -- jd\|bryn` | Generate a fictional parent's enrollment token |
 | `npm run demo:scenario -- <scenario>` | Set the demo router scenario: `healthy`, `pending`, `drift`, `errors`, `coverage`, `stale`, `unreachable`, `failed`, `timeout`, `local-advance` or `status` |
 | `npm run integration:start -- "<PRIVATE_MANIFEST>"` | Integration-mode service |
