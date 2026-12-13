@@ -47,7 +47,11 @@ vp_metadata() {
         /etc/glversion:0:0:664)
             [ "${vp_profile:-strict}" = gl-xe3000-4.8.3-os-trust-v1 ] || fail unobserved_group_writable_path
             regular "$1"
-            [ "$(vp_hash_value "$1")" = 00454f29247de581cee62dc867a330c6fcdab32b36dccb02881779512425558b ] || fail firmware_identity_pin;;
+            # Audited firmware identities (sha256 of /etc/glversion): 4.8.3 and 4.8.5. Any other value refuses.
+            case "$(vp_hash_value "$1")" in
+                00454f29247de581cee62dc867a330c6fcdab32b36dccb02881779512425558b|94ef5b71af3be19e6e7922ca642259722fda69aa87244244c8eceef30b2b9aa5) ;;
+                *) fail firmware_identity_pin;;
+            esac;;
         *) fail unobserved_group_writable_path;;
     esac
 }
@@ -426,7 +430,12 @@ vp_os_firmware() {
     vp_metadata /etc/glversion
     firmware_meta=$(stat_private -c '%u:%g:%s' /etc/glversion) || fail firmware_identity_metadata
     [ "$firmware_meta" = 0:0:6 ] || fail firmware_identity_metadata
-    hash_is /etc/glversion 00454f29247de581cee62dc867a330c6fcdab32b36dccb02881779512425558b
+    # Same two audited identities as above; hash_is re-reads and fails closed.
+    case "$(vp_hash_value /etc/glversion)" in
+        00454f29247de581cee62dc867a330c6fcdab32b36dccb02881779512425558b) hash_is /etc/glversion 00454f29247de581cee62dc867a330c6fcdab32b36dccb02881779512425558b;;
+        94ef5b71af3be19e6e7922ca642259722fda69aa87244244c8eceef30b2b9aa5) hash_is /etc/glversion 94ef5b71af3be19e6e7922ca642259722fda69aa87244244c8eceef30b2b9aa5;;
+        *) fail hash_mismatch;;
+    esac
 }
 vp_os_transaction_check() (
     # OS, credential assignment, privileged administration, vendor logd, and all

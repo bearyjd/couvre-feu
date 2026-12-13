@@ -93,6 +93,24 @@ vp_profile={PROFILE}
         self.assertIn('hash_mismatch',self.run_helper().stderr)
         (self.root/'etc/glversion').write_text('4.8.3\n')
         self.assertIn('profile_pins',self.run_helper('vp_pins() { return 7; }').stderr)
+    def test_each_audited_firmware_identity_is_admitted_and_nothing_else(self):
+        # 4.8.3 and 4.8.5 (the router that refused on 2026-12-13) are the audited identities; every other value refuses.
+        for version in ('4.8.3\n','4.8.5\n'):
+            with self.subTest(version=version):
+                (self.root/'etc/glversion').write_text(version)
+                r=self.run_helper();self.assertEqual(r.returncode,0,r.stderr)
+                self.assertIn('OS_TRUST_PROFILE_ATTESTED:',r.stdout)
+        for version in ('4.8.4\n','4.8.6\n','4.8.5 \n','4.8.5\n\n','4.9.0\n'):
+            with self.subTest(version=version):
+                (self.root/'etc/glversion').write_text(version)
+                r=self.run_helper();self.assertNotEqual(r.returncode,0)
+    def test_firmware_identity_pin_refuses_other_hashes_in_the_group_writable_exception(self):
+        # /etc/glversion is group-writable on this firmware; only the two audited hashes may use that exception.
+        glversion=self.root/'etc/glversion'
+        for version,ok in (('4.8.3\n',True),('4.8.5\n',True),('4.8.7\n',False)):
+            with self.subTest(version=version):
+                glversion.write_text(version);glversion.chmod(0o664)
+                r=self.run_helper();self.assertEqual(r.returncode==0,ok,r.stderr)
     def test_complete_pid1_witness_refuses_comm_credentials_and_missing_task(self):
         task=self.root/'proc/1/task/1';p=task/'comm';p.write_text('unexpected\n')
         self.assertIn('supervisor_comm',self.run_helper().stderr);p.write_text('procd\n')
