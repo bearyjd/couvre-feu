@@ -66,4 +66,6 @@ def main(argv):
         print('\n'.join(names))
         return
     targeted = any(not arg.startswith('-') for arg in argv[1:])
-    unittest.main(argv=argv if targeted or not text else argv + names, module=None)
+    # With module=None, unittest runs only what argv names (else it discovers './test*.py', which finds nothing
+    # for these hyphenated files and exits 5, NO TESTS RAN). Unpartitioned and untargeted therefore means every id.
+    unittest.main(argv=argv if targeted else argv + names, module=None)
