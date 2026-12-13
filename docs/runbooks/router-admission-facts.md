@@ -320,6 +320,14 @@ The existing vendor admission runbook says the helper avoids a temporary launche
 There are 294 stable fact rows (190 path witnesses, 54 explicit runtime-only groups, and 50 tool/system/envelope facts). Patterned runtime groups enumerate their exact type/owner/mode/link-count/size/device/inode/mount/clock relations without exposing private values. The bounded metadata update adds only the three named vendor exceptions above; firmware pins and strict rules remain unchanged. The saved complete facts fixture reports 218 PASS, 0 FAIL, 0 MISSING and 76 SKIP. This means no observed contradiction; runtime-unobservable and optional-absence rows remain SKIP and the verdict remains INCOMPLETE, never live admission.
 
 
+## Guest Wi-Fi is an unmanaged zone (GL.iNet profile only)
+
+GL.iNet firmware 4.8.5 runs a captive portal (nodogsplash) on the guest bridge and inserts one `-i br-guest -j <portal chain>` rule ahead of each fw3 hook: `-A FORWARD -i br-guest -j ndsNET` (filter), `-A INPUT -i br-guest -j ndsRTR` (filter) and `-A PREROUTING -i br-guest -j ndsOUT` (nat). The strict parent-hook check refuses any jump ahead of the hook other than DROP, REJECT or LOG, so the first real install stopped with `unsafe_parent_hook_semantics` and was rolled back (2026-12-13). A read-only look at the other chains the check inspects (IPv6 FORWARD and INPUT, `reject`, `zone_wan_dest_REJECT`) found nothing else the strict check refuses.
+
+`router/lib/rules.awk` (`guest_portal_jump`) admits those three rules and nothing else: each is the exact six-token rule, once, in its own IPv4 chain (the portal chain is chosen per chain by `cf_parent_order`, so `ndsNET` is not accepted in INPUT), and only under the `gl-xe3000-4.8.3-os-trust-v1` profile. Any extra selector, another interface, another target, a second copy, another chain, family or table, or any other profile still refuses. Each jump matches only packets entering on `br-guest`, so it cannot shadow an owned `br-lan` rule.
+
+Consequence for parents: **devices on the guest Wi-Fi are outside Couvre-feu.** Pause, schedules and allowances do not apply to them, and a child who joins the guest network can avoid a pause. Keep the guest network off, or give it a password the children do not have. Fixtures in `tests/test-os-trust.py` (`GuestPortalZoneTests`) use the real router's FORWARD output; they are not packet proof.
+
 ## Install readiness list (UI plan I)
 
 The parent app can export the list the permanent install protects (adults) and allows (children): `installReadiness.enabled` in the manifest, admin-only, approved with a passkey bound to the list digest. The export is an input to the operator, not an authority:

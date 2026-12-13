@@ -437,6 +437,91 @@ printf unsafe'''
                     self.assertIn('helper_missing',result.stderr)
                     self.assertNotIn('unsafe',result.stdout)
 
+class GuestPortalZoneTests(unittest.TestCase):
+    """The GL.iNet captive-portal jump is accepted only as an explicit, narrow, unmanaged guest zone.
+
+    FORWARD below is the iptables -S output of the real 4.8.5 router that refused with unsafe_parent_hook_semantics on
+    2026-12-13 (interface and chain names only). Fixture adapters stand in for the kernel; this is not packet evidence.
+    """
+    FORWARD=['-P FORWARD DROP',
+             '-A FORWARD -i br-guest -j ndsNET',
+             '-A FORWARD -m set --match-set GL_MAC_BLOCK src -j DROP',
+             '-A FORWARD -m comment --comment "!fw3: Custom forwarding rule chain" -j forwarding_rule',
+             '-A FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -m comment --comment "!fw3" -j ACCEPT',
+             '-A FORWARD -i br-lan -m comment --comment "!fw3" -j zone_lan_forward',
+             '-A FORWARD -i eth0 -m comment --comment "!fw3" -j zone_wan_forward',
+             '-A FORWARD -i br-guest -m comment --comment "!fw3" -j zone_guest_forward',
+             '-A FORWARD -m comment --comment "!fw3" -j reject']
+    def verdict(self,profile,rules,family='4',table='filter',chain='FORWARD',hook='forwarding_rule'):
+        body=f'''. "{REPO}/router/lib/firewall.sh"
+CF_LIB="{REPO}/router/lib"
+CF_PLATFORM_PROFILE={profile}
+cf_table() {{ cat <<'RULES'
+{chr(10).join(rules)}
+RULES
+}}
+cf_fail() {{ printf '%s' "$1" >&2; }}
+cf_parent_order {family} {table} {chain} {hook}'''
+        result=subprocess.run(SHELL+['-c',body],capture_output=True,text=True,timeout=SHELL_TIMEOUT)
+        return result.returncode,result.stderr
+    def with_jump(self,jump):
+        rules=list(self.FORWARD);rules[1]=jump;return rules
+    def test_real_router_forward_is_admitted_only_by_the_gl_profile(self):
+        self.assertEqual(self.verdict(PROFILE,self.FORWARD),(0,''))
+        for profile in ('strict','gl-xe3000-4.8.3-logd-011-v1'):
+            with self.subTest(profile=profile):
+                self.assertEqual(self.verdict(profile,self.FORWARD),(1,'unsafe_parent_hook_semantics'))
+    def test_only_the_exact_guest_jump_is_admitted(self):
+        for jump in ('-A FORWARD -i br-guest -p tcp -j ndsNET','-A FORWARD -i br-lan -j ndsNET','-A FORWARD -i br-guest -j ndsNET2',
+                     '-A FORWARD ! -i br-guest -j ndsNET','-A FORWARD -i br-guest -m comment --comment x -j ndsNET',
+                     '-A FORWARD -i br-guest -j ACCEPT','-A FORWARD -i br-guest -g ndsNET','-A FORWARD -i br-guest -s 10.0.0.0/8 -j ndsNET',
+                     '-A FORWARD -i br-guest1 -j ndsNET','-A FORWARD -i br-guest -j ndsNET -s 10.0.0.0/8','-A FORWARD -i br-guest -j ndsNET -m comment --comment x','-A FORWARD -o br-guest -j ndsNET'):
+            with self.subTest(jump=jump):
+                self.assertEqual(self.verdict(PROFILE,self.with_jump(jump)),(1,'unsafe_parent_hook_semantics'))
+    def test_guest_jump_is_not_repeatable(self):
+        twice=self.FORWARD[:2]+['-A FORWARD -i br-guest -j ndsNET']+self.FORWARD[2:]
+        self.assertEqual(self.verdict(PROFILE,twice),(1,'unsafe_parent_hook_semantics'))
+    INPUT=['-P INPUT ACCEPT',
+           '-A INPUT -i br-guest -j ndsRTR',
+           '-A INPUT -i br-lan -p icmp -m icmp --icmp-type 8 -m limit --limit 25/sec -j ACCEPT',
+           '-A INPUT -i br-lan -p icmp -m icmp --icmp-type 8 -m limit --limit 1/sec -j LOG',
+           '-A INPUT -i br-lan -p icmp -m icmp --icmp-type 8 -j DROP',
+           '-A INPUT -i lo -m comment --comment "!fw3" -j ACCEPT',
+           '-A INPUT -m comment --comment "!fw3: Custom input rule chain" -j input_rule',
+           '-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -m comment --comment "!fw3" -j ACCEPT',
+           '-A INPUT -i br-guest -m comment --comment "!fw3" -j zone_guest_input']
+    PREROUTING=['-P PREROUTING ACCEPT',
+                '-A PREROUTING -i br-guest -j ndsOUT',
+                '-A PREROUTING -m comment --comment "!fw3: Custom prerouting rule chain" -j prerouting_rule',
+                '-A PREROUTING -i br-lan -m comment --comment "!fw3" -j zone_lan_prerouting',
+                '-A PREROUTING -i br-+ -p udp -m udp --dport 53 -j dns_dispatcher']
+    CHAINS=(('filter','FORWARD','forwarding_rule','ndsNET',FORWARD),
+            ('filter','INPUT','input_rule','ndsRTR',INPUT),
+            ('nat','PREROUTING','prerouting_rule','ndsOUT',PREROUTING))
+    def test_each_real_router_chain_is_admitted_only_by_the_gl_profile_over_ipv4(self):
+        for table,chain,hook,portal,rules in self.CHAINS:
+            with self.subTest(chain=chain):
+                self.assertEqual(self.verdict(PROFILE,rules,table=table,chain=chain,hook=hook),(0,''))
+                for profile in ('strict','gl-xe3000-4.8.3-logd-011-v1'):
+                    self.assertEqual(self.verdict(profile,rules,table=table,chain=chain,hook=hook),(1,'unsafe_parent_hook_semantics'))
+                self.assertEqual(self.verdict(PROFILE,rules,family='6',table=table,chain=chain,hook=hook),(1,'unsafe_parent_hook_semantics'))
+    def test_each_chain_admits_only_its_own_portal_chain(self):
+        for table,chain,hook,portal,rules in self.CHAINS:
+            for other in ('ndsNET','ndsRTR','ndsOUT'):
+                if other==portal:continue
+                with self.subTest(chain=chain,other=other):
+                    swapped=[rule.replace('-j '+portal,'-j '+other) if rule.startswith(f'-A {chain} -i br-guest -j') else rule for rule in rules]
+                    self.assertNotEqual(swapped,rules)
+                    self.assertEqual(self.verdict(PROFILE,swapped,table=table,chain=chain,hook=hook),(1,'unsafe_parent_hook_semantics'))
+    def test_exception_does_not_cross_tables(self):
+        self.assertEqual(self.verdict(PROFILE,self.FORWARD,table='nat'),(1,'unsafe_parent_hook_semantics'))
+        self.assertEqual(self.verdict(PROFILE,self.INPUT,table='nat',chain='INPUT',hook='input_rule'),(1,'unsafe_parent_hook_semantics'))
+    def test_other_unsafe_rules_before_the_hook_still_refuse(self):
+        for unsafe in ('-A FORWARD -i br-lan -j ACCEPT','-A FORWARD -p tcp -j ACCEPT','-A FORWARD -j GL_OTHER'):
+            with self.subTest(unsafe=unsafe):
+                rules=self.FORWARD[:2]+[unsafe]+self.FORWARD[2:]
+                self.assertEqual(self.verdict(PROFILE,rules),(1,'unsafe_parent_hook_semantics'))
+
 class OperationalFlowTests(unittest.TestCase):
     def os_trust_release(self,f,stat_payload=None,etc_release=False):
         # The genuine ash/router code uses the isolated JSON backend. Hardware
