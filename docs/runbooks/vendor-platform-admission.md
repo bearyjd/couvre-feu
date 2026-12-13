@@ -135,7 +135,8 @@ writer exclusion, complete firmware provenance or all running process images.
 
 Fresh checks retain the pinned libc/libgcc/stat/loader and source closure,
 exact canonical type/owner/mode exceptions, measured `/etc/glversion` identity
-`4.8.3` or `4.8.5` plus LF (the 4.8.5 identity was added after a live read-only comparison of the 16 pinned files on the target: only `/etc/glversion` differed, and every other pin matched), bounded account parsing and before/after metadata/size/digest
+`4.8.3` or `4.8.5` plus LF (the 4.8.5 identity was added after a live read-only comparison of the 16 pinned files on the target: only `/etc/glversion` differed, and every other pin matched),
+(the profile name keeps `4.8.3` so the marker on installed routers stays valid; it now admits both audited identities, so a router moved from 4.8.3 to 4.8.5 by sysupgrade is still admitted under it. The identity file is a version marker, not provenance: the assurance comes from the other pinned file hashes. Unpinned and not covered here: the system BusyBox and shell, the iptables/ip6tables/ipset/conntrack/uci/fw3/ip binaries and their output formats, kernel and netfilter modules, GL.iNet firewall hooks and hardware flow offload. Packet enforcement on 4.8.5 needs its own live acceptance.) bounded account parsing and before/after metadata/size/digest
 checks, files-only NSS configuration and provider path/socket checks. Unique
 logd UID/GID514 and configured GID0 membership rules remain. The complete fixed
 PID1 root/procd credential, comm, starttime and image bracket remains; service
