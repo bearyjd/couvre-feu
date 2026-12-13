@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, unlinkSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { demoConfig } from './config.ts';
 // One command for the fictional demo: fake router, loopback parent service and a fresh enrollment token.
@@ -17,7 +18,7 @@ if (accounts.length > 1 || (accounts[0] !== undefined && !['jd', 'bryn'].include
 }
 const account = accounts[0] ?? 'bryn';
 const config = demoConfig();
-const entry = (relative: string) => new URL(relative, import.meta.url).pathname;
+const entry = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
 const children: ChildProcess[] = [];
 let stopping = false;
 function prefixed(name: string, child: ChildProcess, onLine?: (line: string) => void) {

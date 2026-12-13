@@ -11,7 +11,9 @@ import { normalizeRouterActivity } from '../../../shared/src/router-activity.ts'
 import type { RouterActivity } from '../../../shared/src/router-activity.ts';
 import type { RouterInventory } from '../../../shared/src/router-inventory.ts';
 import type { AsyncRouter, FrozenInvocation, DispatchKind } from '../../src/router-transport.ts';
-import { normalizeEnvelope, policyDigest, requestDigest } from '../../../shared/src/router-rpc.ts';
+import { normalizeEnvelope, policyDigest, requestDigest, scopeDigest } from '../../../shared/src/router-rpc.ts';
+import type { ScopeChange, ScopeReply } from '../../../shared/src/router-scope.ts';
+import { routerScopeOf } from '../../src/integration-config.ts';
 import type { RPCObservation, RPCEnvelope, RPCReceipt } from '../../../shared/src/router-rpc.ts';
 import { normalizePolicy, effectivePauses, effectiveAllowances } from '../../../shared/src/router-schema.ts';
 import type { RouterPolicy } from '../../../shared/src/router-schema.ts';
@@ -62,8 +64,47 @@ export class TestRouter implements AsyncRouter {
     runtimeError: string | null = null;
     /** Runs right after an accepted apply, e.g. to simulate a later out-of-band router change. */
     afterApply: (() => void) | null = null;
-    constructor(store: IntegrationStore, now: () => number) { this.store = store; this.config = store.config; this.ssh = new SSHRouter(this.config); this.now = now; this.policy = store.config.enrollment; }
-    invocation(kind: DispatchKind, envelope?: RPCEnvelope, operationId?: string): FrozenInvocation { return this.ssh.invocation(kind, envelope, operationId); }
+    /** Simulated rpc-allowed (starts as the manifest floor), the br-lan evidence `rpc-scope-add` needs, and what each call did. */
+    scope: string[];
+    scopeSeen = new Set<string>();
+    scopeCalls: ScopeChange[] = [];
+    /** Only then do observations carry `scope`/`scopeSha`, as a router that has them does. */
+    reportScope = false;
+    scopeFailure: RouterTransportError | null = null;
+    /** The router commits, then the reply is lost (a transport timeout): delivery stays possible. */
+    scopeReplyLost = false;
+    /** An old cfctl-ssh: exits 2 silently, never runs anything. */
+    scopeOldRouter = false;
+    scopeDefer: Promise<void> | null = null;
+    constructor(store: IntegrationStore, now: () => number) { this.store = store; this.config = store.config; this.ssh = new SSHRouter(this.config); this.now = now; this.policy = store.config.enrollment; this.scope = [...routerScopeOf(store.config)].sort(); }
+    invocation(kind: DispatchKind, envelope?: RPCEnvelope, operationId?: string, scope?: ScopeChange): FrozenInvocation { return this.ssh.invocation(kind, envelope, operationId, scope); }
+    /** Mirrors cf_scope_run for the service verbs: the same refusal order, one commit, one JSON line. */
+    async invokeScope(i: FrozenInvocation): Promise<ScopeReply> {
+        if (this.store.db.isTransaction) throw new Error('test_network_transaction');
+        this.calls.push(i);
+        const change = i.scope;
+        if (i.kind !== 'scope' || !change) throw new RouterTransportError('invalid_dispatch_kind', 'not_delivered');
+        this.scopeCalls.push(change);
+        if (this.scopeDefer) await this.scopeDefer;
+        if (this.scopeFailure) throw this.scopeFailure;
+        if (this.scopeOldRouter) throw new RouterTransportError('ssh_exit_failed', 'possible', 2);
+        const refuse = (code: string): ScopeReply => ({ok: false, code});
+        if (change.base !== scopeDigest(this.scope)) return refuse('scope_base_conflict');
+        if (change.action === 'add') {
+            if (this.config.protectedMacs.includes(change.mac)) return refuse('scope_mac_protected');
+            if (!this.scopeSeen.has(change.mac)) return refuse('scope_no_evidence');
+            if (this.scope.includes(change.mac)) return refuse('scope_mac_present');
+            if (this.scope.length >= 256) return refuse('scope_full');
+        } else {
+            if (!this.scope.includes(change.mac)) return refuse('scope_mac_absent');
+            if (routerScopeOf(this.config).includes(change.mac)) return refuse('scope_mac_in_floor');
+            if (this.policy.people.some(p => p.macs.includes(change.mac))) return refuse('scope_mac_in_use');
+        }
+        const old = scopeDigest(this.scope);
+        this.scope = (change.action === 'add' ? [...this.scope, change.mac] : this.scope.filter(m => m !== change.mac)).sort();
+        if (this.scopeReplyLost) throw new RouterTransportError('ssh_timeout');
+        return {ok: true, action: change.action, mac: change.mac, oldScopeSha: old, scopeSha: scopeDigest(this.scope), scopeCount: this.scope.length};
+    }
     async invokeActivity(i: FrozenInvocation): Promise<RouterActivity> {
         if (this.store.db.isTransaction) throw new Error('test_network_transaction');
         this.calls.push(i);
@@ -118,6 +159,7 @@ export class TestRouter implements AsyncRouter {
         const result = observation(this.config, this.policy, this.now(), receipt);
         result.currentOperationId = current?.operationId ?? null;
         if (this.runtimeError) result.status = {...result.status, ok: false, errors: ['previous_apply_failed']};
+        if (this.reportScope) { result.scope = [...this.scope]; result.scopeSha = scopeDigest(this.scope); }
         return this.transform ? this.transform(result) : result;
     }
 }
@@ -129,16 +171,16 @@ const RANDOMISH = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|
  * marker and the seeded schedule_windows rows are left out. An empty label-intent table is also omitted; unexpected rows still change the snapshot.
  */
 export function storeDump(store: IntegrationStore): string {
-    const tables = store.all<{name: string}>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('schedule_seed','schedule_windows') AND (name <> 'schedule_kind_intents' OR EXISTS (SELECT 1 FROM schedule_kind_intents)) ORDER BY name");
+    const tables = store.all<{name: string}>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('schedule_seed','schedule_windows') AND (name <> 'schedule_kind_intents' OR EXISTS (SELECT 1 FROM schedule_kind_intents)) AND (name <> 'scope_applies' OR EXISTS (SELECT 1 FROM scope_applies)) ORDER BY name");
     const text = JSON.stringify(tables.map(t => [t.name, store.all(`SELECT * FROM "${t.name}"`)])).replaceAll(store.config.dataDir, '<dataDir>');
     const seen = new Map<string, number>();
     return text.replace(RANDOMISH, u => `#${seen.get(u) ?? seen.set(u, seen.size).size - 1}`);
 }
 /** Optional schedules manifest key (absent by default) and a hook that sees the store just before it closes (schedule parity tests). */
-export interface FixtureOptions { schedules?: {editable: boolean}; /** Manifest enrollment carries one nonempty cross-midnight window (and a scheduleClock). */ crossMidnight?: boolean; beforeClose?: (store: IntegrationStore) => void }
+export interface FixtureOptions { schedules?: {editable: boolean}; scopeApply?: {enabled: boolean}; /** Manifest enrollment carries one nonempty cross-midnight window (and a scheduleClock). */ crossMidnight?: boolean; beforeClose?: (store: IntegrationStore) => void }
 const crossMidnightManifest = () => ({scheduleClock: {timezone: 'UTC'}, enrollment: normalizePolicy({version: 1, revision: 0, people: [{id: 'pilot', macs: ['02:10:20:30:40:50']}], pauses: [], schedules: [{person: 'pilot', id: 'night', weekdays: ['Mon' as const, 'Tue' as const], start: '20:30', stop: '07:00'}]})});
 export function integrationFixture(options: FixtureOptions = {}) {
-    const dir = mkdtempSync(join(tmpdir(), 'cf-integration-test-')), config: IntegrationConfig = {...testConfig(dir), ...(options.schedules ? {schedules: options.schedules} : {}), ...(options.crossMidnight ? crossMidnightManifest() : {})}, store = new IntegrationStore(config);
+    const dir = mkdtempSync(join(tmpdir(), 'cf-integration-test-')), config: IntegrationConfig = {...testConfig(dir), ...(options.schedules ? {schedules: options.schedules} : {}), ...(options.scopeApply ? {scopeApply: options.scopeApply} : {}), ...(options.crossMidnight ? crossMidnightManifest() : {})}, store = new IntegrationStore(config);
     let clock = 1791691200;
     const now = () => clock, policy = new IntegrationPolicy(store, now), router = new TestRouter(store, now), worker = new IntegrationWorker(store, router, now);
     router.elapse = seconds => { clock += seconds; };
