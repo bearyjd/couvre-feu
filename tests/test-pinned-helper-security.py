@@ -13,7 +13,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPO / 'tests/fixtures'))
-from pinned_helper import helper_binary
+from pinned_helper import drop_group_other_write, helper_binary
 
 HELPER = 'usr/lib/couvrefeu/busybox-static'
 RETIREMENT_INVENTORY = (
@@ -333,6 +333,27 @@ class HelperSecurityTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('retirement release/profile mismatch', result.stderr)
         self.assertNotIn('invalid retirement receipt', result.stderr)
+
+
+class FixtureCopyModeTests(unittest.TestCase):
+    def test_a_group_writable_checkout_copy_loses_only_group_and_other_write(self):
+        # A umask-002 checkout yields 775/664 modes; the bootstrap rejects group-writable parents with `helper_missing`.
+        with tempfile.TemporaryDirectory(prefix='couvre-feu-modes-') as directory:
+            root = Path(directory) / 'copy'
+            (root / 'router/lib').mkdir(parents=True)
+            script, shared, link = root / 'router/cfctl', root / 'router/lib/core.sh', root / 'router/link'
+            script.write_text('x')
+            shared.write_text('y')
+            link.symlink_to('cfctl')
+            for path, mode in ((root, 0o2775), (root / 'router', 0o775), (root / 'router/lib', 0o777), (script, 0o775), (shared, 0o664)):
+                path.chmod(mode)
+            drop_group_other_write(root)
+            for path in (root, root / 'router', root / 'router/lib', script, shared):
+                self.assertEqual(path.stat().st_mode & 0o022, 0, path)
+            self.assertEqual(script.stat().st_mode & 0o777, 0o755)  # execute and owner bits survive
+            self.assertEqual(shared.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(root.stat().st_mode & 0o2000, 0o2000)  # unrelated special bits are not this helper's business
+            self.assertTrue(link.is_symlink())
 
 
 if __name__ == '__main__':
