@@ -478,6 +478,16 @@ cf_parent_order {family} {table} {chain} {hook}'''
                      '-A FORWARD -i br-guest1 -j ndsNET','-A FORWARD -i br-guest -j ndsNET -s 10.0.0.0/8','-A FORWARD -i br-guest -j ndsNET -m comment --comment x','-A FORWARD -o br-guest -j ndsNET'):
             with self.subTest(jump=jump):
                 self.assertEqual(self.verdict(PROFILE,self.with_jump(jump)),(1,'unsafe_parent_hook_semantics'))
+    def test_guest_jump_must_be_the_exact_spelling_in_every_chain(self):
+        for table,chain,hook,portal,rules in self.CHAINS:
+            for variant in (f'-A {chain} -i br-guest -j {portal} -s 10.0.0.0/8',f'-A {chain} -i br-guest -j {portal} -m comment --comment x',
+                            f'-A {chain} -i br-guest+ -j {portal}',f'-A {chain} -i BR-GUEST -j {portal}',f'-A {chain} -i br-guest --jump {portal}',
+                            f'-A {chain} -i "br-guest" -j {portal}',f'-A {chain} -i br-guest -j "{portal}"',f'-A {chain}  -i br-guest -j {portal}',
+                            f'-A {chain} -i br-guest -j {portal} -j {portal}',f'-A {chain} ! -i br-guest -j {portal}',f'-A {chain} -i br-guest -g {portal}'):
+                with self.subTest(chain=chain,variant=variant):
+                    changed=[variant if rule==f'-A {chain} -i br-guest -j {portal}' else rule for rule in rules]
+                    self.assertNotEqual(changed,rules)
+                    self.assertEqual(self.verdict(PROFILE,changed,table=table,chain=chain,hook=hook),(1,'unsafe_parent_hook_semantics'))
     def test_guest_jump_is_not_repeatable(self):
         twice=self.FORWARD[:2]+['-A FORWARD -i br-guest -j ndsNET']+self.FORWARD[2:]
         self.assertEqual(self.verdict(PROFILE,twice),(1,'unsafe_parent_hook_semantics'))

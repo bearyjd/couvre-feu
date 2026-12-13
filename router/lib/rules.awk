@@ -53,6 +53,8 @@ function guest_portal_jump(){
     # are therefore an unmanaged zone, not governed by Couvre-feu.
     if(guesttarget==""||guestjump)return 0
     if(n!=6||a[3]!="-i"||a[4]!="br-guest"||a[5]!="-j"||a[6]!=guesttarget)return 0
+    # The raw line must be exactly the iptables -S spelling: no quoting, extra spaces or other variants.
+    if($0!="-A " chain " -i br-guest -j " guesttarget)return 0
     guestjump=1
     return 1
 }
