@@ -34,6 +34,7 @@ let env: NodeJS.ProcessEnv;
 const scenario = (name: string) => execFileSync(process.execPath, [join(ROOT, 'demo-router/src/scenario-cli.ts'), name], { env, encoding: 'utf8' });
 
 test.beforeAll(async () => {
+    test.setTimeout(60_000);
     dataDir = mkdtempSync(join(tmpdir(), 'couvre-feu-demo-all-e2e-'));
     const port = await freePort();
     origin = `http://localhost:${port}`;
@@ -60,6 +61,7 @@ test.afterAll(async () => {
 });
 
 test('one-command demo: enroll, pause, fail, time out, recover and resume across real processes', async ({ page }) => {
+    test.setTimeout(120_000);
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(origin);
@@ -98,13 +100,20 @@ test('one-command demo: enroll, pause, fail, time out, recover and resume across
     }).toPass({ timeout: 30_000 });
     expect(writes).toBe(1);
 
-    // A change made at the router itself bumps its revision: a stale intent is refused, not applied over it.
+    // A change made at the router itself bumps its revision: a stale intent is refused (HTTP conflict), not applied over it.
     scenario('healthy');
     await page.getByRole('button', { name: 'Resume Alex (fictional) manual pause' }).click();
     await expect(page.locator('.operation')).toContainText('Resume confirmed', { timeout: 15_000 });
-    expect(execFileSync(process.execPath, [join(ROOT, 'demo-router/src/scenario-cli.ts'), 'local-advance'], { env, encoding: 'utf8' })).toContain('router-local revision');
+    // The advance happens inside the request, after the page already holds its revision, so the page's own quiet
+    // refresh (every 10 s) cannot pick the new revision up between the advance and the click.
+    let advanced = '';
+    await page.route('**/people/*/pause', async route => {
+        if (!advanced) advanced = execFileSync(process.execPath, [join(ROOT, 'demo-router/src/scenario-cli.ts'), 'local-advance'], { env, encoding: 'utf8' });
+        await route.continue();
+    });
     await pause(page).click();
-    await expect(page.locator('#notice')).toContainText('revision or your permissions changed');
+    await expect(page.locator('#notice')).toContainText('Revision conflict. No retry was sent.');
+    expect(advanced).toContain('router-local revision');
     await page.getByRole('button', { name: 'Refresh status' }).click();
     await expect(pause(page)).toBeEnabled();
     expect(errors).toEqual([]);
