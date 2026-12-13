@@ -31,6 +31,8 @@ Use Node 26.14.0 and npm 11.21.3. Install locked dependencies with `npm ci`. One
 npm run demo:all
 ```
 
+`demo:all` keeps its fictional data in `.demo-data` between runs and shows the pause and resume flow. For the add-a-device flow (router scope, automatic dispatch) use `demo:integration` below, which keeps nothing between runs. Both listen on the same port, so run one at a time.
+
 To run the pieces separately, use these in separate terminals from the repository:
 
 ```sh
