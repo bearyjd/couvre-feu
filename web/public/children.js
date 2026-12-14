@@ -4,7 +4,7 @@
 import { getPasskey } from './auth-client.js';
 import { createWizard } from './inventory-wizard.js';
 import { childCard } from './kids-card.js';
-import { triageOn, triageView, triageStatus, groupCounts, roleWord, UNDO_SECONDS } from './inventory-triage.js';
+import { triageOn, triageView, triageStatus, groupCounts, roleWord, quietGuest, UNDO_SECONDS } from './inventory-triage.js';
 
 const ASK_POLL_MS = 4000, ASK_POLL_MAX_MS = 30000;
 const PENDING_COMMAND = 'cfctl scope-add <ADDRESS FROM DEVICE SETTINGS> --base <router-read>'; // a placeholder only; the address is never shown next to it
@@ -359,6 +359,8 @@ export function createInventory({ session, gate, offline, time, children, versio
   const root = document.querySelector('#inventory-panel');
   let key = '', data = null, loadedAt = null, loadFailed = false, notice = '', refreshNote = '', busy = false, picking = null, choice = '', lastVersion = null, drawn = '', timer = null, noteTimer = null, filter = 'new', undo = null, undoTimer = null;
   let serverNow = null, loadedPerf = 0, mounted = false, fetched = false, inFlight = false, swallowed = false; // swallowed: the first version bump was dropped as a duplicate of the in-flight first load, so a failure of that load must retry itself. fetched: a list request was issued for this session key. serverNow: the service clock at the last load, advanced by this page's own elapsed time
+  // Quiet guests (inventoryUi.guest): showQuiet is the parent's choice, kept across reloads until turned off or the session changes; quietShown says what `data` holds.
+  let showQuiet = false, quietShown = false;
   const title = el('h2', { id: 'inventory-title', tabindex: -1 }, 'Devices on the network');
   const live = el('p', { class: 'fine-print', role: 'status', 'aria-live': 'polite', 'data-live': '', 'data-refresh-status': '' }); // one node for the life of the panel, so screen readers hear changes
   const body = el('div');
@@ -388,18 +390,21 @@ export function createInventory({ session, gate, offline, time, children, versio
   async function load({ signal } = {}) {
     if (!enabled()) { data = null; swallowed = false; draw(); return false; }
     if (offline()) { swallowed = false; draw(); return false; } // keep the saved list; it is labelled as saved
-    const mine = key;
+    const mine = key, quiet = showQuiet;
     fetched = true; inFlight = true;
     let retry = false, ok = false;
     try {
-      const result = await call('/admin/inventory', undefined, signal);
-      if (mine !== key) return false;
-      data = result.inventory; loadFailed = false; swallowed = false;
+      const result = await call(quiet ? '/admin/inventory/hidden' : '/admin/inventory', undefined, signal);
+      if (mine !== key || quiet !== showQuiet) return false; // a list asked for before the choice changed is dropped: the newer request brings the right one
+      // The flag went off while the quiet ones were shown: go back to the plain list.
+      if (quiet && result.inventory.guest !== true) { showQuiet = false; return load({ signal }); }
+      quietShown = quiet; data = result.inventory; loadFailed = false; swallowed = false;
       serverNow = Number.isFinite(result.now) ? result.now : null; loadedPerf = performance.now(); loadedAt = serverNow ?? Math.floor(Date.now() / 1000);
       refreshNote = ''; clearTimeout(noteTimer); // a request note is stale once a newer list has arrived
       ok = true;
     } catch (error) {
       if (mine !== key || signal?.aborted) return false; // an aborted wizard read is not a failed load
+      if (quiet && error.status === 404) { showQuiet = false; return load({ signal }); } // triage went off: that route is gone
       if (error.status === 401 || error.status === 403) { data = null; swallowed = false; }
       else {
         loadFailed = true;
@@ -440,7 +445,20 @@ export function createInventory({ session, gate, offline, time, children, versio
     if (triageOn(data)) void load(); // the list itself is re-read too, so Refresh also retries a failed load
   }
   // Triage decisions (UI plan F). Rows are addressed by id, never by address. Adult, Home, Infra and Hide apply at once and can be undone for UNDO_SECONDS.
-  const patch = (device) => { const devices = data.devices.map((d) => (d.id === device.id ? device : d)); data = { ...data, devices, newCount: devices.filter((d) => d.flags.new).length }; };
+  function patch(device) {
+    const old = data.devices.find((d) => d.id === device.id);
+    let devices = data.devices.map((d) => (d.id === device.id ? device : d)), hiddenCount = data.hiddenCount;
+    if (data.guest === true) {
+      // Keep hiddenCount and the rows as the service would list them, judged at the time the list was made. In the default list a row that is
+      // here is never counted as hidden, and a row that is not here is a quiet guest it left out (Undo brings it back).
+      const quiet = quietGuest(device, loadedAt), wasQuiet = old ? quietShown && quietGuest(old, loadedAt) : true;
+      hiddenCount = Math.max(0, hiddenCount + Number(quiet) - Number(wasQuiet));
+      if (!old) devices = [...devices, device];
+      if (quiet && !quietShown) devices = devices.filter((d) => d.id !== device.id);
+    }
+    data = { ...data, devices, newCount: devices.filter((d) => d.flags.new).length, ...(data.guest === true ? { hiddenCount } : {}) };
+  }
+  function setQuiet(next) { showQuiet = next; void load(); }
   async function decide(device, action, body, done) {
     if (closed()) { draw(); return; }
     busy = true; notice = ''; refreshNote = ''; draw();
@@ -450,7 +468,8 @@ export function createInventory({ session, gate, offline, time, children, versio
   function classify(device, role) {
     return decide(device, 'classify', { role }, (updated) => {
       patch(updated); clearTimeout(undoTimer);
-      undo = { id: device.id, text: `${role === 'ignored' ? 'Hid' : 'Moved'} ${(device.hostname ?? 'device').slice(0, 40)}${role === 'ignored' ? '.' : ` to ${roleWord(role)}.`}` };
+      undo = { id: device.id, text: role === 'guest' && data.guest === true ? 'Marked as guest. This does not limit it.'
+        : `${role === 'ignored' ? 'Hid' : 'Moved'} ${(device.hostname ?? 'device').slice(0, 40)}${role === 'ignored' ? '.' : ` to ${roleWord(role)}.`}` };
       undoTimer = setTimeout(() => { undo = null; draw(); }, UNDO_SECONDS * 1000);
     });
   }
@@ -516,7 +535,7 @@ export function createInventory({ session, gate, offline, time, children, versio
     const clear = status.clear && !stale && newCount === 0;
     const summary = clear ? 'No new devices.' : newCount ? `${newCount} new device${newCount === 1 ? '' : 's'} to review.` : '';
     const triage = triageOn(data);
-    const signature = JSON.stringify([data, reason, stale, loadedAt, status.text, summary, notice, refreshNote, picking, busy, children.entries(), triage, filter, undo]);
+    const signature = JSON.stringify([data, reason, stale, loadedAt, status.text, summary, notice, refreshNote, picking, busy, children.entries(), triage, filter, undo, quietShown]);
     if (signature === drawn) return; // never rebuild (and drop keyboard focus) when nothing changed
     if (root.contains(document.activeElement) && document.activeElement.matches('select')) { drawn = ''; return; }
     drawn = signature;
@@ -524,8 +543,8 @@ export function createInventory({ session, gate, offline, time, children, versio
       const toSort = groupCounts(data.devices).new;
       body.replaceChildren(
         el('p', { class: 'fine-print' }, 'Names come from the devices themselves and are not verified.'),
-        ...triageView({ data, filter, undo, statusText: triageStatus(data.status, status, nowSeconds(), toSort), failed: loadFailed && !offline(), locked, nowSeconds: nowSeconds(), children: children.entries(),
-          h: { onFilter: (next) => { filter = next; draw(); }, onRole: (d, role) => void classify(d, role), onChild: startChild, onLink: (d) => void linkSame(d), onUndo: () => void undoLast(), onRetry: () => void load(), onRefresh: () => void refreshNow() } }),
+        ...triageView({ data, filter, undo, statusText: triageStatus(data.status, status, nowSeconds(), toSort), failed: loadFailed && !offline(), locked, nowSeconds: nowSeconds(), children: children.entries(), quietShown,
+          h: { onFilter: (next) => { filter = next; draw(); }, onRole: (d, role) => void classify(d, role), onChild: startChild, onLink: (d) => void linkSame(d), onUndo: () => void undoLast(), onRetry: () => void load(), onRefresh: () => void refreshNow(), onQuiet: setQuiet } }),
         ...(offline() ? [el('p', { class: 'fine-print', 'data-inventory-snapshot': '' }, `Showing a saved list from ${time(loadedAt)}. It updates when the connection returns.`)] : []),
         el('p', { class: 'fine-print', 'data-inventory-reason': '', hidden: !reason }, reason),
         ...(data.wizard === true ? [wizard.button()] : []));
@@ -545,7 +564,7 @@ export function createInventory({ session, gate, offline, time, children, versio
     const current = session(), next = current ? `${current.actor.id}:${current.actor.role}:${current.csrfToken}` : '';
     if (next !== key) {
       wizard.close({ restore: false });
-      key = next; data = null; loadedAt = null; loadFailed = false; notice = ''; refreshNote = ''; picking = null; choice = ''; lastVersion = null; fetched = false; inFlight = false; swallowed = false; drawn = ''; serverNow = null; clearTimeout(timer); clearTimeout(noteTimer); clearTimeout(undoTimer); filter = 'new'; undo = null;
+      key = next; data = null; loadedAt = null; loadFailed = false; notice = ''; refreshNote = ''; picking = null; choice = ''; lastVersion = null; fetched = false; inFlight = false; swallowed = false; drawn = ''; serverNow = null; clearTimeout(timer); clearTimeout(noteTimer); clearTimeout(undoTimer); filter = 'new'; undo = null; showQuiet = false; quietShown = false;
       draw(); if (next) void load(); return;
     }
     const seen = version();

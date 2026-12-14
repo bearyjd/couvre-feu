@@ -36,6 +36,29 @@ test('inventoryUi parses strictly; absent is all off', () => {
     }
 });
 
+test('inventoryUi.guest is optional: strict boolean, returned only when true', () => {
+    assert.deepEqual(parseInventoryUi({triage: true, guest: true}), {triage: true, wizard: false, installReadiness: false, guest: true});
+    for (const off of [{triage: true, guest: false}, {triage: true}]) assert.ok(!('guest' in parseInventoryUi(off)!), JSON.stringify(off));
+    for (const bad of [{guest: 1}, {guest: 'true'}, {guest: null}, {Guest: true}]) assert.throws(() => parseInventoryUi(bad), {message: 'invalid_inventory_ui'}, JSON.stringify(bad));
+});
+
+test('the list carries guest: true only with triage and guest both on; off is byte-identical to today', () => {
+    const t = setup();
+    try {
+        t.seed();
+        const today = JSON.stringify(t.inv.list(actor));
+        assert.ok(!('guest' in t.inv.list(actor)), 'guest off by default');
+        t.f.config.inventoryUi = {triage: true, wizard: false, installReadiness: false, guest: false};
+        assert.equal(JSON.stringify(t.inv.list(actor)), today);
+        t.f.config.inventoryUi = {triage: true, wizard: false, installReadiness: false, guest: true};
+        assert.equal(t.inv.list(actor).guest, true);
+        assert.equal(t.inv.list(actor, {includeHidden: true}).guest, true);
+        assert.equal(JSON.stringify({...t.inv.list(actor), guest: undefined}), today, 'the flag adds one field and nothing else');
+        t.f.config.inventoryUi = {triage: false, wizard: false, installReadiness: false, guest: true};
+        assert.ok(!('guest' in t.inv.list(actor)), 'the chips need the decision routes, so triage off means no guest field');
+    } finally { t.f.cleanup(); }
+});
+
 test('the list carries wizard: true only with triage and wizard both on (the web reads it; absent = off)', () => {
     const t = setup();
     try {
