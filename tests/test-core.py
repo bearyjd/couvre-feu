@@ -247,6 +247,25 @@ class CoreTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("protected_mac_overlap", result.stdout)
 
+    def test_full_guest_list_with_schedules_still_pauses_resumes_and_expires(self):
+        # Recorded rule bodies of a transition exceed Linux's 131072-byte limit for one exec argument here.
+        until = int(self.fixture.env["CF_NOW"]) + 3600
+        document = policy()
+        document["guests"] = [{"mac": f"02:00:00:00:01:{i:02x}", "until": until if i == 0 else 0} for i in range(16)]
+        document["schedules"] = [{"person": "alice", "id": f"night{i}", "weekdays": ["Mon", "Tue", "Wed", "Thu", "Fri"],
+                                  "start": f"{i:02d}:00", "stop": f"{i:02d}:30"} for i in range(8)]
+        run = lambda *args, **more: self.success(self.fixture.run(*args, timeout=ALLOWANCE_DEADLINE, **more))
+        run("sync", document=document)
+        self.assertEqual([entry["person"] for entry in run("pause", "alice")["desiredPauses"]], ["alice"])
+        self.assertEqual(sorted(self.paused()), sorted([KID, OTHER_KID]))
+        self.assertEqual(run("resume", "alice")["desiredPauses"], [])
+        self.assertEqual(self.paused(), [])
+        self.fixture.env["CF_NOW"] = str(until)
+        run("expire")
+        macs = {token.lower() for rows in self.owned_rules().values() for row in rows for token in row}
+        self.assertNotIn("02:00:00:00:01:00", macs)
+        self.assertIn("02:00:00:00:01:0f", macs)
+
     def test_initial_sync_confirms_observed_sets(self):
         status = self.sync()
         self.assertEqual(status["desiredRevision"], 1)

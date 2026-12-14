@@ -66,6 +66,7 @@ CASE_WEIGHTS = {
         'CoreTests.test_latent_native_selector_cannot_be_blessed_by_healthy_kernel_witness': 74,
         'CoreTests.test_changed_child_address_rebuilds_inbound_guards': 73,
         'CoreTests.test_reload_reconstructs_owned_rules_and_sets': 73,
+        'CoreTests.test_full_guest_list_with_schedules_still_pauses_resumes_and_expires': 450,
         'CoreTests.test_guest_profile_is_removed_with_the_field_and_survives_reload': 75,
         'CoreTests.test_guest_field_is_inert_when_absent_or_empty': 60,
         'CoreTests.test_guest_time_limit_lifts_locally_without_the_service': 55,

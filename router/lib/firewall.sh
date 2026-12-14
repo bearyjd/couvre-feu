@@ -363,8 +363,10 @@ cf_cleanup_verify() {
     cf_cleanup_saved=$(awk 'NR==1{if($0!="CLEANUP 1")exit 2;next}$1!~/^(CHAIN|RULE|IPSET)$/{exit 2}{print}' "$CF_RUNTIME/firewall.cleanup") || { cf_fail unsafe_cleanup_intent;return 1; }
     cf_cleanup_now=$(cf_cleanup_inventory) || { cf_fail cleanup_inspection_failed;return 1; }
     # Each approved object may remain unchanged, be flushed, or be absent. No additions.
-    printf '%s\n' "$cf_cleanup_now" | awk -v saved="$cf_cleanup_saved" '
-    BEGIN{n=split(saved,a,"\n");for(i=1;i<=n;i++){split(a[i],b," ");if(b[1]=="CHAIN"||b[1]=="RULE")k=b[2] " " b[3] " " b[4];else if(b[1]=="IPSET")k="set " b[2];else exit 2;old[k]=old[k] a[i] "\n"}}
+    # Rule bodies reach awk on stdin, here and below: Linux caps one exec argument at 131072 bytes, less than a large policy
+    # needs. A lone "=" line ends each list; no inventory or rule line is one.
+    printf '%s\n' "$cf_cleanup_saved" = "$cf_cleanup_now" | awk '
+    !listed{if($0=="=")listed=1;else if(NF){if($1=="CHAIN"||$1=="RULE")k=$2 " " $3 " " $4;else if($1=="IPSET")k="set " $2;else exit 2;old[k]=old[k] $0 "\n"}next}
     $1=="CLEANUP"{next}
     $1=="CHAIN"||$1=="RULE"{k=$2 " " $3 " " $4;now[k]=now[k] $0 "\n";if($1=="CHAIN")empty[k]=$0 "\n";next}
     $1=="IPSET"{k="set " $2;now[k]=now[k] $0 "\n";next}
@@ -521,9 +523,9 @@ cf_transition_inventory_check() {
     cf_tic_after=$(printf '%s\n' "$CF_TRANSITION" | awk '/^AFTER /{sub(/^AFTER /,"");print}' | cf_snapshot_canon)
     # Only exactly recorded chain bodies, ordered staging prefixes and complete
     # dispatch targets can survive a crash. Foreign additions never authorize cleanup.
-    printf '%s' "$cf_tic_current" | awk -v before="$cf_tic_before" -v repaired="$cf_tic_repaired" -v repair_before="$cf_tic_repair_before" -v after="$cf_tic_after" -v slot="$CF_SLOT" -v phase="$(printf '%s\n' "$CF_TRANSITION" | awk '$1=="PHASE"{print $2}')" '
+    { printf '%s\n' "$cf_tic_before" = "$cf_tic_after" = "$cf_tic_repaired" = "$cf_tic_repair_before" =;printf '%s' "$cf_tic_current"; } | awk -v slot="$CF_SLOT" -v phase="$(printf '%s\n' "$CF_TRANSITION" | awk '$1=="PHASE"{print $2}')" '
     function key(line,a){split(line,a," ");if(a[1]=="RULE")return "chain " a[2] " " a[3] " " a[4];if(a[1]=="SETDEF"||a[1]=="SET")return "set " a[2];return ""}
-    BEGIN{n=split(before,a,"\n");for(i=1;i<=n;i++){k=key(a[i]);if(k!="")old[k]=old[k] a[i] "\n"}n=split(after,a,"\n");for(i=1;i<=n;i++){k=key(a[i]);if(k!="")new[k]=new[k] a[i] "\n"}n=split(repaired,a,"\n");for(i=1;i<=n;i++){k=key(a[i]);if(k!="")fix[k]=fix[k] a[i] "\n"}n=split(repair_before,a,"\n");for(i=1;i<=n;i++){k=key(a[i]);if(k!="")pre[k]=pre[k] a[i] "\n"}}
+    part<4{if($0=="="){part++;next}k=key($0);if(k!=""){if(part==0)old[k]=old[k] $0 "\n";else if(part==1)new[k]=new[k] $0 "\n";else if(part==2)fix[k]=fix[k] $0 "\n";else pre[k]=pre[k] $0 "\n"}next}
     $1=="SCHEDULE"{next}
     {k=key($0);if(k=="")exit 2;now[k]=now[k] $0 "\n";if($1=="RULE")rules++
         if($1=="RULE"&&$4~/^(cf_fwd|cf_input|cf_dns)$/)for(i=5;i<NF;i++)if(($i=="-j"||$i=="-g")&&$(i+1)~("^cf2_" slot "_[figd]$"))reachable=1}
@@ -560,8 +562,8 @@ cf_reference_guard_v2() {
     for cf_rg_f in 4 6;do
         for cf_rg_t in filter nat mangle raw;do
             cf_rg_lines=$(cf_table "$cf_rg_f" -t "$cf_rg_t" -S) || { cf_fail reference_inspection_failed;return 1; }
-            printf '%s\n' "$cf_rg_lines" | cf_normal_rules | awk -v allowed="$cf_rg_allowed" -v slot="$CF_SLOT" -v t="$cf_rg_t" -v f="$cf_rg_f" '
-            BEGIN{n=split(allowed,a,"\n");for(i=1;i<=n;i++)ok[a[i]]=1}
+            { printf '%s\n' "$cf_rg_allowed" =;printf '%s\n' "$cf_rg_lines" | cf_normal_rules; } | awk -v slot="$CF_SLOT" -v t="$cf_rg_t" -v f="$cf_rg_f" '
+            !listed{if($0=="=")listed=1;else ok[$0]=1;next}
             $1=="-A"{owned=($2~/^(cf_fwd|cf_input|cf_dns|cf2_[ab]_[figd])$/)
                 ref=0;for(i=3;i<NF;i++)if(($i=="-j"||$i=="-g")&&$(i+1)~/^(cf_fwd|cf_input|cf_dns|cf2_[ab]_[figd])$/||$i=="--match-set"&&$(i+1)~/^cf2_[ab]_(k|p|d4|d6|u)$/)ref=1
                 if(!ref)next
@@ -662,8 +664,8 @@ cf_transition_repair_evidence() {
     cf_te_plan=$(printf '%s\n' "$cf_te_unsafe" | awk '{f=$2;t=$3;c=$4;sub(/^RULE [^ ]+ [^ ]+ [^ ]+ -A [^ ]+ /,"");print f "\t" t "\t" c "\t" $0}')
     # Persist exact before/after one-effect witnesses before removing unsafe
     # selectors. Recovery never repopulates them from an obsolete old plan.
-    cf_te_records=$(printf '%s\n' "$CF_TRANSITION" | awk -v unsafe="$cf_te_unsafe" '
-    BEGIN{n=split(unsafe,a,"\n");for(i=1;i<=n;i++)drop[a[i]]=1}
+    cf_te_records=$(printf '%s\n' "$cf_te_unsafe" = "$CF_TRANSITION" | awk '
+    !listed{if($0=="=")listed=1;else drop[$0]=1;next}
     $1=="ADDRESS"||$1=="REPAIR"||$1=="REPAIR_BEFORE"{next}
     $1=="AFTER"{line=$0;sub(/^AFTER /,"",line);if(drop[line])next}
     {print}')
@@ -692,7 +694,7 @@ cf_stale_plan() {
     BEGIN{n=split(kids,a,"\n");for(i=1;i<=n;i++)m[a[i]]=1;n=split(fresh,a,"\n");for(i=1;i<=n;i++){split(a[i],b,"\t");if(b[2] in m)safe[b[1]]=1}}
     $1=="RULE"&&$4~/^cf2_[ab]_f$/&&$5=="-A"{ip="";reverse=0;reject=0;for(i=7;i<NF;i++){if($i=="-d")ip=$(i+1);if($i=="-o"&&$(i+1)=="br-lan")reverse=1;if($i=="-j"&&$(i+1)=="REJECT")reject=1}if(reverse&&reject&&ip!=""&&!safe[ip]){f=$2;t=$3;c=$4;sub(/^RULE [^ ]+ [^ ]+ [^ ]+ -A [^ ]+ /,"");print f "\t" t "\t" c "\t" $0}}')
     cf_sp_removed=$(cf_inventory_plan "$CF_REPAIR" | awk '$5=="-A"{print}')
-    CF_REPAIRED=$(printf '%s\n' "$CF_BEFORE" | awk -v removed="$cf_sp_removed" 'BEGIN{n=split(removed,a,"\n");for(i=1;i<=n;i++)drop[a[i]]=1}!drop[$0]{print}')
+    CF_REPAIRED=$(printf '%s\n' "$cf_sp_removed" = "$CF_BEFORE" | awk '!listed{if($0=="=")listed=1;else drop[$0]=1;next}!drop[$0]{print}')
 }
 cf_stale_repair() {
     cf_sr_plan=$(printf '%s\n' "$CF_TRANSITION" | awk '/^REPAIR\t/{sub(/^REPAIR\t/,"");print}')
@@ -715,8 +717,11 @@ $(printf '%s\n' "$cf_sr_after" | awk 'NF{print "REPAIRED " $0}')"
             # form of the rule whose normalised identity is exact.
             cf_sr_raw=$(cf_table "$cf_sr_f" -t "$cf_sr_t" -S "$cf_sr_c") || { cf_fail stale_selector_repair_failed;return 1; }
             cf_sr_norm=$(printf '%s\n' "$cf_sr_raw" | cf_normal_rules)
-            cf_sr_args=$(awk -v raw="$cf_sr_raw" -v norm="$cf_sr_norm" -v exact="$cf_sr_exact" -v head="-A $cf_sr_c " 'BEGIN{
-                n=split(raw,r,"\n");if(split(norm,m,"\n")!=n)exit 1
+            cf_sr_args=$(printf '%s\n' "$cf_sr_raw" = "$cf_sr_norm" | awk -v exact="$cf_sr_exact" -v head="-A $cf_sr_c " '
+            !listed{if($0=="=")listed=1;else r[++n]=$0;next}
+            {m[++count]=$0}
+            END{
+                if(count!=n)exit 1
                 for(i=1;i<=n;i++)if(m[i]==exact){s=r[i];gsub(/--comment "cf:v2"/,"--comment cf:v2",s)
                     if(index(s,head)!=1)exit 1;s=substr(s,length(head)+1)
                     if(s!~/^[a-zA-Z0-9_:.,! \/-]+$/)exit 1;print s;exit 0}
@@ -745,7 +750,7 @@ cf_build_plan() {
         cf_bp_actual=$(cf_dispatch_rules "$cf_bp_f" "$cf_bp_t" "$cf_bp_c") || return 1
         cf_bp_desired=$(printf '%s\n' "$cf_bp_plan" | awk -F '\t' -v f="$cf_bp_f" -v t="$cf_bp_t" -v c="$cf_bp_c" '$1==f&&$2==t&&$3==c{print "-A " c " " $4}' | cf_normal_rules)
         # Resume only an exact recorded ordered prefix; never flush a chain.
-        printf '%s\n' "$cf_bp_actual" | awk -v expected="$cf_bp_desired" 'BEGIN{n=split(expected,a,"\n")}NF{if($0!=a[++i])exit 1}' || { cf_fail staged_chain_drift;return 1; }
+        printf '%s\n' "$cf_bp_desired" = "$cf_bp_actual" | awk '!listed{if($0=="=")listed=1;else a[++n]=$0;next}NF{if($0!=a[++i])exit 1}' || { cf_fail staged_chain_drift;return 1; }
         cf_bp_count=$(printf '%s\n' "$cf_bp_actual" | awk 'NF{n++}END{print n+0}')
         cf_bp_missing=$(printf '%s\n' "$cf_bp_plan" | awk -F '\t' -v f="$cf_bp_f" -v t="$cf_bp_t" -v c="$cf_bp_c" -v n="$cf_bp_count" '$1==f&&$2==t&&$3==c{if(++i>n)print $4}')
         while IFS= read -r cf_bp_add;do
@@ -791,7 +796,7 @@ cf_transition_prepare() {
         cf_tp_now=$(printf '%s\n' "$CF_BEFORE" | awk '$1!="SCHEDULE"{print}')
         cf_tp_old=$(printf '%s\n' "$cf_tp_saved" | awk '$1!="SCHEDULE"{print}')
         # A complete absent kernel is degraded restoration, never continuity evidence.
-        [ "$cf_tp_now" = "$cf_tp_old" ] || printf '%s\n' "$cf_tp_now" | awk -v known="$cf_tp_old" 'BEGIN{n=split(known,a,"\n");for(i=1;i<=n;i++)ok[a[i]]=1}NF&&!ok[$0]{exit 1}' || { cf_fail owned_rule_drift;return 1; }
+        [ "$cf_tp_now" = "$cf_tp_old" ] || printf '%s\n' "$cf_tp_old" = "$cf_tp_now" | awk '!listed{if($0=="=")listed=1;else ok[$0]=1;next}NF&&!ok[$0]{exit 1}' || { cf_fail owned_rule_drift;return 1; }
     fi
     cf_transition_identity || return 1
     cf_tp_owned=
