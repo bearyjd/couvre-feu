@@ -39,7 +39,7 @@ async function household(f: Fixture): Promise<void> {
     f.router.policy = normalizePolicy({version: 1, revision: 1, people: [{id: 'pilot', macs: [PILOT]}, {id: 'kid2', macs: [FIXED]}], pauses: [], schedules: []}, f.config.protectedMacs);
     await f.observe();
 }
-const unread = {lastRead: null, lastMeasured: null, lastTraffic: null};
+const unread = {lastRead: null, lastMeasured: null, lastUnmeasured: null, lastTraffic: null};
 const admin = {...actor, personIds: ['pilot', 'kid2', 'kid3']};
 const empty = {inRouterRules: 0, notInRouterRules: 0, unknown: 0, countedLastDay: 0, noRecentCount: 0, unmeasuredLastDay: 0, changingAddress: 0, devices: 0};
 
@@ -142,7 +142,7 @@ test('baseline, gap and reset rows are reads of the counters but measure no traf
 test('through ingest: unchanged counters are not traffic, and spaced polls still count as read', async () => {
     const polls = (at: number, tx: number) => ({version: 1, router_epoch: 1, counter_epoch: 1, offload: 'off', errors: [],
         devices: [{person: 'pilot', mac: PILOT, tx_bytes: tx, rx_bytes: 0, tx_packets: 0, rx_packets: 0, blocked_packets: 0, ip: null, neighbor: 'ABSENT'}], at});
-    for (const [spacing, moved, expected] of [[30, 0, [0, 1, 0]], [3600, 5_000_000, [0, 1, 1]], [30, 500, [1, 0, 0]]] as const) {
+    for (const [spacing, moved, expected] of [[30, 0, [0, 1, 0]], [3600, 5_000_000, [1, 0, 0]], [3600, 0, [0, 1, 1]], [30, 500, [1, 0, 0]]] as const) {
         const f = integrationFixture();
         try {
             await household(f);
@@ -151,6 +151,34 @@ test('through ingest: unchanged counters are not traffic, and spaced polls still
             const response = readDeviceCoverage(f.policy, admin), [pilot] = response.children;
             assert.equal(response.countersReadAt, f.now());
             assert.deepEqual([pilot.countedLastDay, pilot.noRecentCount, pilot.unmeasuredLastDay], expected, `${spacing}s, ${moved} bytes`);
+        } finally { f.cleanup(); }
+    }
+});
+
+// One stored read as ActivityStore.ingest sees it. On the real router router_epoch is its clock at read time, so it differs on every poll.
+interface Read { ago: number; tx: number; counter?: number; router?: number }
+test('through ingest: a rise between reads is traffic, and an unmeasured stretch is never a measured zero', async () => {
+    const cases: [string, Read[], [number, number]][] = [
+        ['quiet pair, then a rise across a gap', [{ago: 80000, tx: 1000}, {ago: 79970, tx: 1000}, {ago: 60, tx: 5_000_000_000}], [1, 0]],
+        ['rise between reads stored as reset by a moving router clock', [{ago: 80000, tx: 1000, router: 1}, {ago: 60, tx: 5000, router: 2}], [1, 0]],
+        ['quiet pair, then unchanged across a gap', [{ago: 80000, tx: 1000}, {ago: 79970, tx: 1000}, {ago: 60, tx: 1000}], [0, 1]],
+        ['quiet pair, then a counter reset', [{ago: 80000, tx: 1000}, {ago: 79970, tx: 1000}, {ago: 60, tx: 5000, counter: 2}], [0, 1]],
+        ['a lower counter in the same epoch', [{ago: 90, tx: 1000}, {ago: 60, tx: 10}, {ago: 30, tx: 10}], [0, 1]],
+        ['a rise from a read older than the window', [{ago: 90000, tx: 1000}, {ago: 60, tx: 5000}], [0, 1]],
+        ['only quiet measured intervals', [{ago: 90, tx: 1000}, {ago: 60, tx: 1000}, {ago: 30, tx: 1000}], [0, 0]],
+    ];
+    for (const [name, reads, expected] of cases) {
+        const f = integrationFixture();
+        try {
+            await household(f);
+            const activity = new ActivityStore(f.store, {now: f.now});
+            for (const {ago, tx, counter = 1, router = 1} of reads) {
+                const poll = {version: 1, router_epoch: router, counter_epoch: counter, offload: 'off', errors: [],
+                    devices: [{person: 'pilot', mac: PILOT, tx_bytes: tx, rx_bytes: 0, tx_packets: 0, rx_packets: 0, blocked_packets: 0, ip: null, neighbor: 'ABSENT'}]};
+                assert.equal(activity.ingest(poll, f.now() - ago).stored, 1, name);
+            }
+            const [pilot] = readDeviceCoverage(f.policy, admin).children;
+            assert.deepEqual([pilot.countedLastDay, pilot.unmeasuredLastDay], expected, name);
         } finally { f.cleanup(); }
     }
 });

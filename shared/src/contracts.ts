@@ -177,10 +177,10 @@ export interface DeviceCoverageChildDTO {
     inRouterRules: number;
     notInRouterRules: number;
     unknown: number;
-    /** Devices whose traffic counter rose over a measured interval in the last 24 hours; the rest are noRecentCount. */
+    /** Devices whose traffic counter rose between two reads in the last 24 hours (same counter_epoch), or over a measured interval; the rest are noRecentCount. */
     countedLastDay: number;
     noRecentCount: number;
-    /** Devices with no measured interval in the last 24 hours: nothing is known about their traffic. Included in noRecentCount. */
+    /** Uncounted devices with no measured interval, or with a gap or reset, in the last 24 hours: they cannot be called quiet. Included in noRecentCount. */
     unmeasuredLastDay: number;
     /** Private (locally administered) address that no one confirmed as stable. */
     changingAddress: number;

@@ -7,15 +7,16 @@ import { activeChildren, devicesOf } from './integration-children.ts';
 import type { DeviceRow } from './integration-children.ts';
 import type { IntegrationPolicy } from './integration-policy.ts';
 
-/** How far back a measured interval (a 'valid' sample) says anything about a device's traffic. */
+/** How far back stored counter reads say anything about a device's traffic. */
 export const COVERAGE_WINDOW_SECONDS = 86400;
 
 /**
- * Newest sample times of one device. `lastRead`: any stored sample, whatever its delta_state. `lastMeasured`: a 'valid' one, the only
- * kind that says what moved between two reads. `lastTraffic`: a 'valid' one with bytes moved. The router reports every configured
- * device, idle or not, so a sample alone is never traffic.
+ * Newest sample times of one device. `lastRead`: any stored sample, whatever its delta_state. `lastMeasured`: a 'valid' one.
+ * `lastUnmeasured`: a 'gap' or 'reset' one, which rules out calling the device quiet. `lastTraffic`: a read where the counters had
+ * risen: a 'valid' one with bytes moved, or one above the read before it in the same counter_epoch, both inside the window. The
+ * router reports every configured device, idle or not, so a sample alone is never traffic.
  */
-interface CoverageSamples { lastRead: number | null; lastMeasured: number | null; lastTraffic: number | null }
+interface CoverageSamples { lastRead: number | null; lastMeasured: number | null; lastUnmeasured: number | null; lastTraffic: number | null }
 interface CoverageDevice extends CoverageSamples { mac: string; state: DeviceRow['state']; stableConfirmed: boolean }
 export interface CoverageInput {
     generatedAt: number;
@@ -35,7 +36,7 @@ export function buildDeviceCoverage({generatedAt, routerUsable, children}: Cover
         for (const d of devices) if (d.lastRead !== null && (countersReadAt === null || d.lastRead > countersReadAt)) countersReadAt = d.lastRead;
         return {personId, devices: devices.length, inRouterRules, notInRouterRules: routerUsable ? devices.length - inRouterRules : 0,
             unknown: routerUsable ? 0 : devices.length, countedLastDay, noRecentCount: devices.length - countedLastDay,
-            unmeasuredLastDay: count(d => !recent(d.lastMeasured)),
+            unmeasuredLastDay: count(d => !recent(d.lastTraffic) && (!recent(d.lastMeasured) || recent(d.lastUnmeasured))),
             changingAddress: count(d => isPrivateAddress(d.mac) && !d.stableConfirmed)};
     });
     return {generatedAt, countersReadAt, children: counted};
@@ -45,13 +46,20 @@ export function buildDeviceCoverage({generatedAt, routerUsable, children}: Cover
  * The viewer's active children only. Never calls ActivityStore.report(), which purges rows.
  */
 export function readDeviceCoverage(policy: IntegrationPolicy, actor: Actor): DeviceCoverageDTO {
-    const {store} = policy, observed = store.observation().value;
+    const {store} = policy, generatedAt = policy.now(), observed = store.observation().value;
     const stable = new Set(store.all<{mac: string}>('SELECT mac FROM inventory_decisions WHERE generation=? AND stable_confirmed=1', store.config.router.generation).map(r => r.mac));
+    // Counters are cumulative within one counter_epoch, so two reads show a rise however far apart they are. router_epoch is not
+    // compared: it is the router's clock at read time (docs/activity-counters.md).
     const samples = (person: string, mac: string) => store.get<CoverageSamples>(`SELECT MAX(sampled_at) AS lastRead,
             MAX(CASE WHEN delta_state='valid' THEN sampled_at END) AS lastMeasured,
-            MAX(CASE WHEN delta_state='valid' AND delta_bytes>0 THEN sampled_at END) AS lastTraffic
-        FROM activity_samples WHERE person_id=? AND mac=?`, person, mac)!;
-    return buildDeviceCoverage({generatedAt: policy.now(), routerUsable: policy.routerHealthy(),
+            MAX(CASE WHEN delta_state IN ('gap','reset') THEN sampled_at END) AS lastUnmeasured,
+            MAX(CASE WHEN (delta_state='valid' AND delta_bytes>0) OR (prev_at>? AND counter_epoch=prev_epoch AND tx_bytes>=prev_tx
+                AND rx_bytes>=prev_rx AND (tx_bytes>prev_tx OR rx_bytes>prev_rx)) THEN sampled_at END) AS lastTraffic
+        FROM (SELECT sampled_at, delta_state, delta_bytes, counter_epoch, tx_bytes, rx_bytes, LAG(sampled_at) OVER reads AS prev_at,
+                LAG(counter_epoch) OVER reads AS prev_epoch, LAG(tx_bytes) OVER reads AS prev_tx, LAG(rx_bytes) OVER reads AS prev_rx
+            FROM activity_samples WHERE person_id=? AND mac=? WINDOW reads AS (ORDER BY sampled_at))`,
+        generatedAt - COVERAGE_WINDOW_SECONDS, person, mac)!;
+    return buildDeviceCoverage({generatedAt, routerUsable: policy.routerHealthy(),
         children: activeChildren(store).filter(child => actor.personIds.includes(child.id)).map(child => ({
             personId: child.id,
             routed: observed?.acceptedPolicy.people.find(p => p.id === child.id)?.macs ?? [],

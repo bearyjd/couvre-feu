@@ -62,8 +62,8 @@ test('a parent sees only their children, with counted traffic and devices outsid
   sample(f, 'kid2', K2, f.now() - 60, 0);
   await signIn(page, f, 'parent');
   await openMore(page);
-  await expect(rows(page, 'pilot')).toHaveText(['1 device', "In the router's rules: 1 of 1", 'Traffic counted in the last day: 1 of 1', 'Using a changing Wi-Fi address: 1']);
-  await expect(rows(page, 'kid2')).toHaveText(['2 devices', "In the router's rules: 1 of 2", 'Traffic counted in the last day: 0 of 2', 'Traffic could not be measured: 1', "Not in the router's rules: 1", 'Using a changing Wi-Fi address: 1']);
+  await expect(rows(page, 'pilot')).toHaveText(['1 device', "In the router's rules: 1 of 1", 'Traffic counted between reads in the last day: 1 of 1', 'Using a changing Wi-Fi address: 1']);
+  await expect(rows(page, 'kid2')).toHaveText(['2 devices', "In the router's rules: 1 of 2", 'Traffic counted between reads in the last day: 0 of 2', 'Traffic could not be measured: 1', "Not in the router's rules: 1", 'Using a changing Wi-Fi address: 1']);
   await expect(child(page, 'kid3')).toHaveCount(0);
   await expect(panel(page)).not.toContainText(NAMES.kid3);
   await expect(panel(page).locator('[data-counters]')).toContainText('Traffic counters last read');
