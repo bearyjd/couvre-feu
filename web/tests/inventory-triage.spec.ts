@@ -1,5 +1,6 @@
 import { test, expect, signIn, noHorizontalScroll, K2 } from './bulk-fixture.ts';
 import type { World } from './bulk-fixture.ts';
+import { actor } from '../../service/tests/fixtures/integration.ts';
 import type { Page } from '@playwright/test';
 
 // Placeholder MACs only. 45 devices: one belongs to a child already, 44 are new since the baseline scan.
@@ -16,6 +17,7 @@ function seed45(f: World) {
   poll(f, [kid], t - 120);
   poll(f, [kid, ...many], t);
 }
+const rowId = (f: World, n: number) => f.store.get<{ id: number }>('SELECT rowid id FROM inventory_devices WHERE mac=?', mac(n))!.id;
 const triageOn = (f: World) => { f.config.inventoryUi = { triage: true, wizard: false, installReadiness: false }; };
 const panel = (page: Page) => page.locator('#inventory-panel');
 const chip = (page: Page, label: string) => panel(page).locator('[data-filter]').filter({ hasText: label });
@@ -128,4 +130,108 @@ test('link suggestion: "Same device" links the new row to the one that went quie
   await suggestion.getByRole('button', { name: 'Same device' }).click();
   await expect(panel(page).locator('[data-suggestion]')).toHaveCount(0);
   await expect(chip(page, 'To sort')).toContainText('1');
+});
+
+// Keep as guest (inventoryUi.guest): a label only. Nothing here may read as a restriction, and there is no Block button.
+const guestOn = (f: World) => { f.config.inventoryUi = { triage: true, wizard: false, installReadiness: false, guest: true }; };
+const DAY = 86400;
+const goQuiet = (f: World, n: number) => f.store.run('UPDATE inventory_devices SET last_seen=? WHERE mac=?', f.now() - 15 * DAY, mac(n));
+const rowOf = (page: Page, n: number) => rows(page).filter({ has: page.getByText(name(n), { exact: true }) });
+const quietButton = (page: Page) => panel(page).locator('[data-quiet-guests]');
+const BLOCK_LINE = 'There is no one-tap block yet. To block a device now, add it to a child or a device group, then use Pause on that entry. Pause blocks every device in the entry.';
+const GUEST_LINE = 'Guest is a label only. The router gives these devices the same access as before. Guest limits (internet only, no home network) need a router update.';
+
+test('guest flag off: no Guest chip, filter or block wording, and a guest device stays under Home', async ({ page, integration: f }) => {
+  triageOn(f); seed45(f);
+  f.worker.inventory.classify(actor, rowId(f, 1), 'guest');
+  await openDevices(page, f);
+  await expect(rows(page)).toHaveCount(43);
+  await expect(panel(page).locator('[data-role="guest"]')).toHaveCount(0);
+  await expect(panel(page).locator('[data-filter]')).toHaveText(['To sort 43', 'Kids 1', 'Adults 0', 'Home 1', 'Infra 0', 'Hidden 0']);
+  await expect(panel(page)).not.toContainText(/guest|one-tap block/i);
+  await chip(page, 'Home').click();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(quietButton(page)).toHaveCount(0);
+});
+
+test('guest flag on: keep as guest, undo, count, and honest wording with no Block button', async ({ page, integration: f }) => {
+  guestOn(f); seed45(f);
+  await openDevices(page, f);
+  await expect(chip(page, 'Guests')).toContainText('0');
+  await expect(panel(page).locator('[data-block-note]')).toContainText(BLOCK_LINE);
+  await expect(panel(page).locator('[data-block-note]')).toContainText('The router must allow the device first');
+  await expect(panel(page).locator('[data-block-note]')).toContainText('On the router');
+  await expect(panel(page).getByRole('button', { name: /block/i })).toHaveCount(0);
+  const keep = rowOf(page, 1).locator('[data-role="guest"]');
+  await expect(keep).toHaveText('Keep as guest');
+  expect((await keep.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await keep.click();
+  await expect(panel(page).locator('[data-undo]')).toContainText('Marked as guest. This does not limit it.');
+  await expect(chip(page, 'Guests')).toContainText('1');
+  await expect(chip(page, 'Home')).toContainText('0');
+  await expect(chip(page, 'To sort')).toContainText('43');
+  await panel(page).locator('[data-undo] button').click();
+  await expect(chip(page, 'Guests')).toContainText('0');
+  await expect(chip(page, 'To sort')).toContainText('44');
+  await rowOf(page, 1).locator('[data-role="guest"]').click();
+  await chip(page, 'Guests').click();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(panel(page).locator('[data-guest-note]')).toHaveText(GUEST_LINE);
+  await expect(panel(page).locator('[data-block-note]')).toHaveCount(0);
+  await expect(quietButton(page)).toHaveCount(0);
+  await expect(panel(page).getByRole('button', { name: /block/i })).toHaveCount(0);
+  expect(await panel(page).innerText()).not.toMatch(MAC_PATTERN);
+  expect(await noHorizontalScroll(page)).toBe(true);
+});
+
+test('quiet guests can be shown and hidden again, the choice survives a refresh, and the counts stay right', async ({ page, integration: f }) => {
+  guestOn(f); seed45(f);
+  for (const n of [1, 2]) f.worker.inventory.classify(actor, rowId(f, n), 'guest');
+  goQuiet(f, 1);
+  const reads: string[] = [];
+  page.on('request', (r) => { const path = new URL(r.url()).pathname; if (r.method() === 'GET' && path.startsWith('/admin/inventory')) reads.push(path); });
+  await openDevices(page, f);
+  await chip(page, 'Guests').click();
+  await expect(chip(page, 'Guests')).toContainText('1');
+  await expect(rows(page)).toHaveCount(1);
+  await expect(quietButton(page)).toHaveText('Show 1 quiet guest');
+  await quietButton(page).click();
+  await expect(rows(page)).toHaveCount(2);
+  await expect(chip(page, 'Guests')).toContainText('2');
+  await expect(quietButton(page)).toHaveText('Hide quiet guests');
+  const before = reads.length;
+  await panel(page).getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.poll(() => reads.length).toBeGreaterThan(before);
+  expect(reads.slice(before)).toContain('/admin/inventory/hidden');
+  expect(reads.slice(before)).not.toContain('/admin/inventory');
+  await expect(rows(page)).toHaveCount(2);
+  // Sorting the quiet guest elsewhere and undoing it, with the quiet ones shown
+  await rowOf(page, 1).locator('[data-role="adult"]').click();
+  await expect(chip(page, 'Guests')).toContainText('1');
+  await expect(quietButton(page)).toHaveCount(0);
+  await panel(page).locator('[data-undo] button').click();
+  await expect(chip(page, 'Guests')).toContainText('2');
+  await expect(quietButton(page)).toHaveText('Hide quiet guests');
+  await quietButton(page).click();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(chip(page, 'Guests')).toContainText('1');
+  await expect(quietButton(page)).toHaveText('Show 1 quiet guest');
+  expect(await panel(page).innerText()).not.toMatch(MAC_PATTERN);
+  expect(await noHorizontalScroll(page)).toBe(true);
+});
+
+test('marking a long-quiet device as guest moves it behind "Show quiet guests" at once, and Undo brings it back', async ({ page, integration: f }) => {
+  guestOn(f); seed45(f);
+  goQuiet(f, 3);
+  await openDevices(page, f);
+  await rowOf(page, 3).locator('[data-role="guest"]').click();
+  await expect(chip(page, 'Guests')).toContainText('0');
+  await chip(page, 'Guests').click();
+  await expect(rows(page)).toHaveCount(0);
+  await expect(quietButton(page)).toHaveText('Show 1 quiet guest');
+  await panel(page).locator('[data-undo] button').click();
+  await expect(quietButton(page)).toHaveCount(0);
+  await expect(chip(page, 'To sort')).toContainText('44');
+  await chip(page, 'To sort').click();
+  await expect(rowOf(page, 3)).toHaveCount(1);
 });
