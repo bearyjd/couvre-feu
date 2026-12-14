@@ -10,6 +10,7 @@ import { createAuditLog } from './audit.js';
 import { createContentFilter } from './content-filter.js';
 import { createInstallReadiness } from './install-readiness.js';
 import { createDigestPreview } from './digest-preview.js';
+import { createCoverage } from './coverage.js';
 import { createPushSettings } from './push-settings.js';
 import { createAccounts } from './accounts.js';
 import { createTabs } from './tabs.js';
@@ -37,6 +38,7 @@ const contentFilter = createContentFilter({ session: () => state.session, people
 const auditLog = createAuditLog({ session: () => state.session, people: () => state.people });
 const installReadiness = createInstallReadiness({ session: () => state.session, people: () => state.people, offline: () => state.offline });
 const digestPreview = createDigestPreview({ session: () => state.session, offline: () => state.offline });
+const coverage = createCoverage({ session: () => state.session, people: () => state.people, offline: () => state.offline, version: () => `${state.savedAt}:${state.people?.observedAt}:${state.people?.serviceDesiredRevision}` });
 const pushSettings = createPushSettings({ session: () => state.session, offline: () => state.offline });
 const accounts = createAccounts({ session: () => state.session, people: () => state.people?.people ?? [] });
 const updatePrompt = createUpdatePrompt({ banner: $('#update-banner'), reloadButton: $('#update-reload') });
@@ -564,6 +566,7 @@ function render() {
   contentFilter.update();
   auditLog.update();
   installReadiness.update();
+  coverage.update();
   digestPreview.update();
   pushSettings.update();
 }

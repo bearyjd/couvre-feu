@@ -49,6 +49,11 @@ export class IntegrationPolicy {
         const o = this.store.observation(), time = this.now();
         return !this.store.integrationState().observation_error && o.value !== null && o.observedAt !== null && o.observedAt <= time + 1 && time - o.observedAt <= OBSERVATION_FRESH_SECONDS && o.value.routerTime <= time + 1 && time - o.value.routerTime <= OBSERVATION_FRESH_SECONDS;
     }
+    /** A fresh observation with no router error and a confirmed runtime: what people() and the coverage counts require before claiming anything about the router's rules. */
+    routerHealthy(): boolean {
+        const o = this.store.observation().value;
+        return this.fresh() && o !== null && o.errors.length === 0 && healthyConfirmation(o.status, o.acceptedPolicy, o.routerTime);
+    }
     /** Only an active database child inside the actor's scope; anything else is indistinguishable from a missing one. */
     authorized(actor: Actor, person: string): ChildRow {
         const child = actor.personIds.includes(person) ? this.store.get<ChildRow>('SELECT * FROM people WHERE id=? AND active=1', person) : undefined;
@@ -239,7 +244,7 @@ export class IntegrationPolicy {
     }
     people(actor: Actor): PeopleDTO {
         const state = this.state(), info = this.store.integrationState(), cached = this.store.observation(), o = cached.value, config = this.store.config;
-        const routerHealthy = this.fresh() && o !== null && o.errors.length === 0 && healthyConfirmation(o.status, o.acceptedPolicy, o.routerTime);
+        const routerHealthy = o !== null && this.routerHealthy();
         const editable = schedulesInDatabase(config), now = this.now(), clockDeadline = config.scheduleClock?.conformance?.validUntil;
         const paused = editable && routerHealthy ? new Set(effectivePauses(o.acceptedPolicy, o.routerTime).map(p => p.person)) : null;
         const children = activeChildren(this.store).filter(child => actor.personIds.includes(child.id));
