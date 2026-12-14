@@ -44,6 +44,20 @@ function input_exception(    i,iface,proto,ni,np){
     }
     return iface=="lo"||proto=="icmp"||proto=="ipv6-icmp"||proto=="icmpv6"||proto=="58"||proto=="1"
 }
+function guest_portal_jump(){
+    # GL.iNet's captive-portal service (nodogsplash) puts one `-i br-guest -j <portal chain>` rule ahead of
+    # each fw3 hook (FORWARD: ndsNET, INPUT: ndsRTR, nat PREROUTING: ndsOUT). It sees only packets that enter
+    # on the guest bridge, never br-lan traffic, so it cannot shadow an owned LAN rule. firewall.sh passes the
+    # one allowed portal chain (guesttarget) for this table and chain only under the audited GL.iNet profile
+    # and IPv4; it is empty everywhere else. Accepted only as this exact six-token rule, once. Guest devices
+    # are therefore an unmanaged zone, not governed by Couvre-feu.
+    if(guesttarget==""||guestjump)return 0
+    if(n!=6||a[3]!="-i"||a[4]!="br-guest"||a[5]!="-j"||a[6]!=guesttarget)return 0
+    # The raw line must be exactly the iptables -S spelling: no quoting, extra spaces or other variants.
+    if($0!="-A " chain " -i br-guest -j " guesttarget)return 0
+    guestjump=1
+    return 1
+}
 function native_rule(    i,k,v,c,macm,timem,commentm,macv,startv,stopv,dayv,tz,proto,jump,rej){
     startv="00:00:00";stopv="23:59:59";dayv="Mon,Tue,Wed,Thu,Fri,Sat,Sun"
     for(i=3;i<=n;i++){
@@ -114,7 +128,7 @@ BEGIN{
     if(mode=="parent"){
         target=current_target()
         if(target==hook){if(++hooks!=1||!jump_only(hook))bad();found=1;next}
-        if(!found&&target!="DROP"&&target!="REJECT"&&target!="LOG"&&!input_exception())bad()
+        if(!found&&target!="DROP"&&target!="REJECT"&&target!="LOG"&&!input_exception()&&!guest_portal_jump())bad()
     }else if(mode=="native"||mode=="prefix"){
         matchname=0
         for(i=3;i<n;i++)if(a[i]=="--comment"&&a[i+1]=="!fw3: " name)matchname=1
