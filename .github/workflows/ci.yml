@@ -53,6 +53,7 @@ jobs:
     timeout-minutes: ${{ matrix.timeout || 60 }}
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         include:
           - suites: 'test-install.py'
@@ -109,6 +110,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         suite: [test-transition.py, test-rpc.py, test-core.py, test-fixture-process.py, test-penn-pilot.py, test-penn-pilot-leg2.py, test-penn-pilot-leg2-guards.py, test-scope-admin.py, test-inventory.py, test-router-admission-check.py]
         partition: [0, 1, 2, 3]

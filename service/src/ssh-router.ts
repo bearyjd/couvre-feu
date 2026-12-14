@@ -8,6 +8,8 @@ import { parseRouterActivity } from '../../shared/src/router-activity.ts';
 import type { RouterActivity } from '../../shared/src/router-activity.ts';
 import { classifyInventoryReply } from '../../shared/src/router-inventory.ts';
 import type { RouterInventory } from '../../shared/src/router-inventory.ts';
+import { checkScopeChange, parseScopeReply } from '../../shared/src/router-scope.ts';
+import type { ScopeChange, ScopeReply } from '../../shared/src/router-scope.ts';
 import { RouterTransportError } from './router-transport.ts';
 import type { AsyncRouter, DispatchKind, FrozenInvocation } from './router-transport.ts';
 
@@ -32,7 +34,7 @@ export function inventoryFromReply(text: string, config: IntegrationConfig): Rou
 export class SSHRouter implements AsyncRouter {
     readonly config: IntegrationConfig;
     constructor(config: IntegrationConfig) { this.config = config; }
-    invocation(kind: DispatchKind, envelope?: RPCEnvelope, operationId?: string): FrozenInvocation {
+    invocation(kind: DispatchKind, envelope?: RPCEnvelope, operationId?: string, scope?: ScopeChange): FrozenInvocation {
         const r = this.config.router;
         const argv = ['-F', '/dev/null', '-T', '-p', String(r.port), '-i', r.publicIdentity,
             '-o', 'BatchMode=yes', '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no',
@@ -43,8 +45,15 @@ export class SSHRouter implements AsyncRouter {
             '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ProxyCommand=none', '-o', 'ProxyJump=none',
             '-o', 'ConnectionAttempts=1', '-o', 'ConnectTimeout=5', '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=1',
             '-o', 'LogLevel=ERROR', '--', `${r.user}@${r.host}`];
-        let stdin = '', op: string | null = null, digest: string;
-        if (kind === 'apply') {
+        let stdin = '', op: string | null = null, digest: string, checked: ScopeChange | undefined;
+        if (kind === 'scope') {
+            // The only variable parts are a validated apply id, a verb, a colon-free canonical MAC and a 64-hex base; nothing else reaches the command line.
+            if (envelope !== undefined || operationId !== undefined || scope === undefined) throw new RouterTransportError('invalid_dispatch_kind', 'not_delivered');
+            try { checked = checkScopeChange(scope); } catch { throw new RouterTransportError('invalid_scope_change', 'not_delivered'); }
+            argv.push(`cfctl rpc-scope-${checked.action} ${checked.mac.replaceAll(':', '')} --base ${checked.base}`);
+            digest = sha256(`scope\n${r.generation}\n${checked.id}\n${checked.action}\n${checked.mac}\n${checked.base}\n`);
+        } else if (scope !== undefined) throw new RouterTransportError('invalid_dispatch_kind', 'not_delivered');
+        else if (kind === 'apply') {
             const e = normalizeEnvelope(envelope);
             if (e.generation !== r.generation) throw new RouterTransportError('generation_mismatch', 'not_delivered');
             stdin = JSON.stringify(e) + '\n'; op = e.operation_id; digest = requestDigest(e); argv.push('cfctl rpc-sync');
@@ -54,10 +63,10 @@ export class SSHRouter implements AsyncRouter {
             argv.push(kind === 'activity' ? 'cfctl rpc-activity --json' : kind === 'inventory' ? 'cfctl rpc-inventory --json' : `cfctl rpc-status --json${op ? ' ' + op : ''}`);
             digest = sha256(`${kind}\n${r.generation}\n${op ?? ''}\n`);
         }
-        return {executable: '/usr/bin/ssh', argv, stdin, deadlineMs: kind === 'inventory' ? INVENTORY_DEADLINE_MS : 15000, kind, operationId: op, requestDigest: digest};
+        return {executable: '/usr/bin/ssh', argv, stdin, deadlineMs: kind === 'inventory' ? INVENTORY_DEADLINE_MS : 15000, kind, operationId: op, requestDigest: digest, ...(checked ? {scope: checked} : {})};
     }
     async invoke(invocation: FrozenInvocation): Promise<RPCObservation> {
-        if (invocation.kind === 'activity' || invocation.kind === 'inventory') throw new RouterTransportError('invalid_dispatch_kind', 'not_delivered');
+        if (invocation.kind === 'activity' || invocation.kind === 'inventory' || invocation.kind === 'scope') throw new RouterTransportError('invalid_dispatch_kind', 'not_delivered');
         const text = await this.run(invocation);
         try { return parseObservation(text, FORMAT_ONLY); } catch { throw new RouterTransportError('invalid_router_response'); }
     }
@@ -72,10 +81,16 @@ export class SSHRouter implements AsyncRouter {
         try { text = await this.run(invocation); } catch (error) { throw inventoryFailure(error); }
         return inventoryFromReply(text, this.config);
     }
+    async invokeScope(invocation: FrozenInvocation): Promise<ScopeReply> {
+        if (invocation.kind !== 'scope' || !invocation.scope) throw new RouterTransportError('invalid_dispatch_kind', 'not_delivered');
+        const change = invocation.scope, text = await this.run(invocation);
+        // Once spawned, a reply that does not parse says nothing about whether the router committed: delivery stays `possible`.
+        try { return parseScopeReply(text, change); } catch { throw new RouterTransportError('invalid_router_response'); }
+    }
     private async run(invocation: FrozenInvocation): Promise<string> {
         const expected = invocation.kind === 'apply'
             ? this.invocation('apply', JSON.parse(invocation.stdin))
-            : this.invocation(invocation.kind, undefined, invocation.operationId ?? undefined);
+            : this.invocation(invocation.kind, undefined, invocation.operationId ?? undefined, invocation.scope);
         if (JSON.stringify(invocation) !== JSON.stringify(expected)) throw new RouterTransportError('invocation_changed', 'not_delivered');
         try { validateTransportFiles(this.config); } catch { throw new RouterTransportError('private_transport_configuration_unavailable', 'not_delivered'); }
         return boundedChild(invocation.executable, invocation.argv, invocation.stdin, invocation.deadlineMs,

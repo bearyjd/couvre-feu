@@ -322,9 +322,33 @@ M2a/M2c.
 
 ## 9. M1d scope administration (router, admin-only)
 
-The live `rpc-allowed` changes ONLY through three root, interactive `cfctl` verbs (`router/lib/core.sh` `cf_scope_main`,
-`router/cfctl` before the bootstrap boundary). None of them is in the `cfctl-ssh` grammar (unchanged allow-list), and
-nothing in `rpc.sh` or `activity.sh` writes the scope.
+The live `rpc-allowed` changes ONLY through `cf_scope_main` (`router/lib/core.sh`): three root, interactive `cfctl` verbs
+(`router/cfctl` reads the typed confirmation before the bootstrap boundary) and, since the owner decision that parents (admins) add
+and remove devices in the web UI, two service verbs `rpc-scope-add` / `rpc-scope-remove`. The interactive verbs are not in the
+`cfctl-ssh` grammar and refuse the service marker; the service verbs exist only in it. Nothing in `rpc.sh` or `activity.sh` writes
+the scope.
+
+**Service verbs.** `cfctl-ssh` admits exactly `rpc-scope-add|rpc-scope-remove <12 lowercase hex> --base <64 lowercase hex>` (only in
+`--rpc-only` mode, the service key's; the wider legacy mode never admits them; the command filter has no colon, so the MAC arrives without colons and `cfctl-ssh` hands `cfctl` the canonical colon form).
+`cfctl` then runs the SAME function as the interactive verbs: argv shape, canonical MAC, the compare-and-swap against `scopeSha`
+under the policy and platform locks, every refusal in the table of codes below (protected, router interface, SSH client, no br-lan
+evidence, already present, 256 entries, floor, in use) and the SSH-client guard, with the same two audit lines. Differences: no TTY,
+no typed confirmation, `admin=service` in the audit lines, one JSON line on stdout (action reported as `scope-add` / `scope-remove`),
+and it runs only under `CF_SERVICE_FORCED_COMMAND=1`, the exact value `cfctl-ssh` exports (any other value, set-but-empty included, is `scope_service_only`). The authority is the parent's passkey-approved web
+action; the router still refuses protected adults, management and the appliance, so a compromised service can widen scope only over
+devices that are not protected, not the router itself and not the SSH client. That is a real widening of its power, not a restatement of
+it: `rpc-allowed` is the ceiling `rpc-sync` enforces, so before the service verbs it could pause only devices already in scope, and now it can
+first add and then pause any such device the router has seen on the LAN. The `scope_no_evidence` gate does not stop a LAN host that forges
+neighbour evidence (the service host is one), and the human warning `scope-preview` gives about protected devices that are not currently
+visible (for example an adult phone whose private address rotated, so its new address is not in `protected`) is never shown on this path.
+Mitigations: a parent's passkey-approved action for every change, the 256-entry cap, the install-time floor, the `ScopeTracker` critical alert
+for growth no request explains, and the router's audit lines. Adult devices should keep fixed addresses so that they stay in `protected`. The app records each request before sending it, and `ScopeTracker`
+still raises a critical alert when the scope changes with no matching request.
+
+**Service side.** With the manifest flag `scopeApply.enabled` the service sends these verbs itself (`docs/integration-004.md`, Web-managed
+router scope): one `rpc-scope-add|remove` per dispatch cycle, `--base` set to the `scopeSha` of the latest clean observation, a reply parsed
+strictly (`shared/src/router-scope.ts`: one JSON line, `action` and `mac` must echo the request). A reply that does not parse leaves the
+outcome unknown; the service settles it by re-reading `scope`, never by repeating the command on the transport's word.
 
 | command | effect |
 |---|---|
@@ -401,7 +425,7 @@ no evidence" falls back to strict; torn/foreign lock records in tests are constr
 Exit status: 2 for `invalid_command`, 1 for every other refusal, on both the early (`cfctl`, pre-admission) and the core path.
 
 Refusal codes (JSON `{"ok":false,"errors":[code]}`): `invalid_command`, `scope_mac_not_canonical` (only lowercase colon form),
-`scope_mac_invalid` (multicast/zero), `scope_forced_command_refused` (`CF_SERVICE_FORCED_COMMAND` set; `cfctl-ssh` now exports it to its
+`scope_mac_invalid` (multicast/zero), `scope_service_only` (an `rpc-scope-*` verb without `CF_SERVICE_FORCED_COMMAND`), `scope_forced_command_refused` (an interactive verb with `CF_SERVICE_FORCED_COMMAND` set; `cfctl-ssh` now exports it to its
 child), `scope_base_invalid`, `scope_tty_required`, `scope_confirmation_mismatch`, `scope_confirmation_required`, `scope_admin_invalid`,
 `scope_unscoped_install`, `inactive_generation` (not ready+complete; a `ready` journal with no `complete` is an interrupted installation and is refused earlier by the M4b transaction gate as `platform_admission_refused`, stderr `incomplete_installation`), `installation_in_progress`, `locked`, `scope_base_conflict` (stale
 `--base`), `scope_mac_is_ssh_client`, `scope_mac_protected`, `scope_no_evidence` (add only; remove works for an absent/rotated MAC),

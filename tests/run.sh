@@ -3,6 +3,9 @@
 set -eu
 PYTHONDONTWRITEBYTECODE=1
 export PYTHONDONTWRITEBYTECODE
+# The platform bootstrap rejects group-writable directories, and the fixtures create theirs under the caller's umask.
+# A default Linux umask of 002 would otherwise fail every install fixture with a misleading `helper_missing`.
+umask 022
 REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$REPO"
 # Single source of truth for the heavy-fixture preflight suites, in run order.
