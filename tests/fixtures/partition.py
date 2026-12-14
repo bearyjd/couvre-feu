@@ -45,11 +45,24 @@ def requested_partition(argv, environ):
     return argv, text
 
 
+def names_tests(argv):
+    """True when argv names tests or classes positionally; the value of -k is a filter pattern, not a test name."""
+    skip = False
+    for arg in argv[1:]:
+        if skip:
+            skip = False
+        elif arg == '-k':
+            skip = True
+        elif not arg.startswith('-'):
+            return True
+    return False
+
+
 def main(argv):
     """Run all tests, or one partition via --partition i/N or CF_TEST_PARTITION=i/N; --list only prints ids.
 
     Positional test names or flags such as -k given on the command line select tests themselves
-    and are never overridden by a partition.
+    and are never overridden by a partition. -k alone filters over every test and so also ignores the partition.
     """
     argv, text = requested_partition(argv, os.environ)
     listing = '--list' in argv
@@ -57,7 +70,8 @@ def main(argv):
         argv.remove('--list')
     names = sorted(flatten_ids(unittest.defaultTestLoader.loadTestsFromModule(sys.modules['__main__'])))
     total = len(names)
-    if text:
+    targeted = names_tests(argv)
+    if text and not targeted and '-k' not in argv:
         names = select_partition(names, *parse_partition(text))
         if not names:
             raise SystemExit(f'partition {text} selected no tests')
@@ -65,7 +79,9 @@ def main(argv):
     if listing:
         print('\n'.join(names))
         return
-    targeted = any(not arg.startswith('-') for arg in argv[1:])
     # With module=None, unittest runs only what argv names (else it discovers './test*.py', which finds nothing
     # for these hyphenated files and exits 5, NO TESTS RAN). Unpartitioned and untargeted therefore means every id.
+    if not targeted and '-k' in argv:
+        # -k only filters while unittest loads a module (it is ignored for explicit test ids), so load the whole one.
+        unittest.main(argv=argv, module=sys.modules['__main__'])
     unittest.main(argv=argv if targeted else argv + names, module=None)

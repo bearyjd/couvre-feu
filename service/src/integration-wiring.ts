@@ -31,6 +31,7 @@ export function wireIntegration(config: IntegrationConfig, store: IntegrationSto
         // Audit rows age out after 90 days whether or not the log is still on; this runs at startup and hourly (a bounded delete).
         try { auditFor(store).prune(); } catch { process.stderr.write('parent_audit_prune_failed\n'); }
         try { pruneBatches(store); } catch { process.stderr.write('admin_batches_prune_failed\n'); }
+        try { worker.scopeApplies.prune(); } catch { process.stderr.write('scope_dispatch_prune_failed\n'); }
     };
     // Throws at startup (before anything listens) when filtering is on and the environment would expose the NextDNS API key.
     const filter = wireContentFilter(config, store, env);
