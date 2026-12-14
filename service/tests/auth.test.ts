@@ -55,6 +55,40 @@ test('genuine signed passkey enrollment/login binds seeded account; rotates and 
         f.close();
     }
 });
+test('registration offers only ES256 and RS256, whatever the passkey library defaults to', async () => {
+    const f = fixture();
+    try {
+        const options = await f.auth.registrationOptions({
+            token: issueBootstrap(f.store, 'jd', f.now())
+        }, browser);
+        assert.deepEqual(options.options.pubKeyCredParams.map(p => p.alg), [-7, -257]);
+    }
+    finally {
+        f.close();
+    }
+});
+test('a passkey ceremony framed by another site is refused at enrollment and at login', async () => {
+    const f = fixture(), framed = {topOrigin: 'https://evil.example'};
+    try {
+        const token = issueBootstrap(f.store, 'jd', f.now()), key = new TestAuthenticator();
+        const refused = await f.auth.registrationOptions({token}, browser);
+        await assert.rejects(f.auth.registrationVerify({
+            challengeId: refused.challengeId, response: key.register(refused.options, origin, framed)
+        }, browser), /passkey_verification_failed/);
+        assert.equal(f.store.get<{n: number}>('SELECT count(*) n FROM credentials')!.n, 0);
+        const options = await f.auth.registrationOptions({token}, browser);
+        await f.auth.registrationVerify({
+            challengeId: options.challengeId, response: key.register(options.options, origin)
+        }, browser);
+        const login = await f.auth.loginOptions({}, browser);
+        await assert.rejects(f.auth.loginVerify({
+            challengeId: login.challengeId, response: key.login(login.options, origin, framed)
+        }, browser), /passkey_verification_failed/);
+    }
+    finally {
+        f.close();
+    }
+});
 for (const [name, change] of [
     ['wrong origin', {
             origin: 'https://evil.example'
