@@ -2,7 +2,7 @@ import { test, expect, KID_PHONE_MAC, NEW_DEVICE_MAC, NEW_DEVICE_HOSTNAME, NTFY_
 import type { Seen } from './walkthrough-fixture.ts';
 import { latestDigestSlot } from '../../service/src/digest.ts';
 import { dispatchPending, signIn } from './bulk-fixture.ts';
-import { browserAPI, openTab } from './browser-fixture.ts';
+import { openTab } from './browser-fixture.ts';
 
 /*
  * Unattended demo walkthrough (loop item 0): the story a parent sees, end to end, with fictional data only and loopback-only networking.
@@ -166,17 +166,21 @@ test('a parent sets up a child, controls time, and is alerted to a new device', 
     await shot('09-new-device-alert');
   });
 
-  await test.step('8 Notifications panel and the service-side test push', async () => {
+  await test.step('8 Notifications panel and the Send test push button', async () => {
     await openTab(page, 'more');
     const notify = page.locator('#push-settings-panel');
     await expect(notify.locator('[data-provider]')).toHaveText('ntfy: set up');
-    await expect(notify.getByRole('button', { name: 'Send test push' })).toBeEnabled();
+    const button = notify.getByRole('button', { name: 'Send test push' });
+    await expect(button).toBeEnabled();
     await notify.scrollIntoViewIfNeeded();
     await shot('10-notifications-panel');
-    // The button itself is the gap below, so the same route is driven the way the service accepts it (JSON body, CSRF header).
-    const sent = await browserAPI(page, '/push/test', {});
-    expect(sent.status).toBe(200);
-    expect(sent.body.result).toBe('sent_to_push_service');
+    const [response] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('/push/test') && r.request().method() === 'POST'),
+      button.click(),
+    ]);
+    expect(response.status()).toBe(200);
+    expect(await response.json()).toMatchObject({ result: 'sent_to_push_service' });
+    await expect(notify.locator('[data-test-status]')).toHaveText('Sent to push service');
     expect(walk.ntfy.seen).toHaveLength(2);
     expect(walk.ntfy.seen[1].body).toBe('Test notification. Nothing needs your attention.');
     expectContentFree(walk.ntfy.seen[1], walk.origin);
@@ -184,20 +188,3 @@ test('a parent sets up a child, controls time, and is alerted to a new device', 
   expect(walk.logs).toEqual([]);
 });
 
-// KNOWN PRODUCT BUG (not fixed here): the PWA's "Send test push" button POSTs without Content-Type: application/json (web/public/push-settings.js
-// call()), and the service answers 415 json_required (service/src/http.ts body()), so the panel says "The test could not be sent" on the real
-// service. push-settings.spec.ts mocks the route and cannot see it. This test pins today's behaviour and turns red when the button is fixed;
-// the fix PR then switches it to the success assertions (200 sent_to_push_service, "Sent to push service", one content-free ntfy request).
-test('BUG PIN: the Send test push button gets 415 json_required and nothing reaches ntfy', async ({ page, walk }) => {
-  await signIn(page, walk.world, 'operator');
-  await openTab(page, 'more');
-  const notify = page.locator('#push-settings-panel');
-  const [response] = await Promise.all([
-    page.waitForResponse((r) => r.url().endsWith('/push/test') && r.request().method() === 'POST'),
-    notify.getByRole('button', { name: 'Send test push' }).click(),
-  ]);
-  expect(response.status()).toBe(415);
-  expect((await response.json()).error).toMatchObject({ code: 'json_required' });
-  await expect(notify.locator('[data-test-status]')).toHaveText('The test could not be sent');
-  expect(walk.ntfy.seen).toHaveLength(0);
-});

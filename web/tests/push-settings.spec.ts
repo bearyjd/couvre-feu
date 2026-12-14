@@ -74,10 +74,10 @@ test('sign-out empties and hides the panel and nothing is persisted', async ({ p
   for (const value of Object.values(stores)) { expect(value).not.toMatch(/push|quiet|ntfy/i); }
 });
 
-test('Send test push: POST with the CSRF header and no body, then the honest "Sent to push service"', async ({ page, integration: f }) => {
+test('Send test push: POST with the CSRF header and an empty JSON body, then the honest "Sent to push service"', async ({ page, integration: f }) => {
   await page.route('**/push/settings', (route) => route.fulfill(json(SETTINGS)));
-  const seen: { method: string; csrf: string | undefined; body: string | null }[] = [];
-  await page.route('**/push/test', (route) => { const r = route.request(); seen.push({ method: r.method(), csrf: r.headers()['x-csrf-token'], body: r.postData() }); return route.fulfill(json({ result: 'sent_to_push_service' })); });
+  const seen: { method: string; csrf: string | undefined; type: string | undefined; body: string | null }[] = [];
+  await page.route('**/push/test', (route) => { const r = route.request(); seen.push({ method: r.method(), csrf: r.headers()['x-csrf-token'], type: r.headers()['content-type'], body: r.postData() }); return route.fulfill(json({ result: 'sent_to_push_service' })); });
   await open(page, f);
   await panel(page).getByRole('button', { name: 'Send test push' }).click();
   await expect(panel(page).locator('[data-test-status]')).toHaveText('Sent to push service');
@@ -86,7 +86,9 @@ test('Send test push: POST with the CSRF header and no body, then the honest "Se
   expect(seen).toHaveLength(1);
   expect(seen[0].method).toBe('POST');
   expect(seen[0].csrf).toBeTruthy();
-  expect(seen[0].body).toBeNull();
+  // The real service answers 415 json_required to a POST without exactly this type.
+  expect(seen[0].type).toBe('application/json');
+  expect(seen[0].body).toBe('{}');
 });
 
 test('Send test push: a failure tag and no ntfy setup are shown as such', async ({ page, integration: f }) => {

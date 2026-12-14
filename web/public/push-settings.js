@@ -70,7 +70,7 @@ export function createPushSettings({ session, offline }) {
   async function call(path, post) {
     const current = session();
     const response = await fetch(path, { method: post ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store',
-      headers: post ? { 'X-CSRF-Token': current.csrfToken } : {}, signal: AbortSignal.timeout(post ? 12000 : 15000) });
+      headers: post ? { 'Content-Type': 'application/json', 'X-CSRF-Token': current.csrfToken } : {}, body: post ? '{}' : undefined, signal: AbortSignal.timeout(post ? 12000 : 15000) });
     let result = null;
     try { result = await response.json(); } catch { /* handled below */ }
     if (!response.ok || result === null) { const error = new Error('request_failed'); error.status = response.status; throw error; }
