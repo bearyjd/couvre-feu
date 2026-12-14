@@ -115,3 +115,33 @@ test('a failed read shows no numbers', async ({ page, integration: f }) => {
   await expect(panel(page).getByRole('status')).toHaveText('Device coverage could not be loaded.');
   await expect(panel(page).locator('[data-person]')).toHaveCount(0);
 });
+
+test('once the status goes stale the router rules read unknown, until a new read answers', async ({ page, integration: f }) => {
+  f.config.deviceCoverage = { enabled: true };
+  await page.clock.install();
+  await signIn(page, f, 'operator');
+  await openMore(page);
+  const fresh = ['1 device', "In the router's rules: 1 of 1", 'Using a changing Wi-Fi address: 1'];
+  const unknown = ['1 device', 'Router status unknown: 1', 'Using a changing Wi-Fi address: 1'];
+  const note = panel(page).locator('[data-stale]');
+  await expect(rows(page, 'pilot')).toHaveText(fresh);
+  await expect(note).toHaveCount(0);
+  // No newer observation arrives, so the status on screen passes 30 seconds and polling stops: only tick() still runs.
+  await page.clock.runFor(35000);
+  await expect(rows(page, 'pilot')).toHaveText(unknown);
+  await expect(rows(page, 'kid2')).toHaveText(unknown);
+  await expect(note).toContainText('Out of date');
+  await expect(panel(page)).not.toContainText("In the router's rules:");
+  // A newer status alone does not bring the old counts back: the coverage read for it has to answer first.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/coverage', async (route) => { await held; await route.continue(); });
+  f.advance(35); await f.observe();
+  const asked = page.waitForRequest((r) => new URL(r.url()).pathname === '/coverage');
+  await page.locator('[data-refresh]:visible').click();
+  await asked;
+  await expect(rows(page, 'pilot')).toHaveText(unknown);
+  release();
+  await expect(rows(page, 'pilot')).toHaveText(fresh);
+  await expect(note).toHaveCount(0);
+});

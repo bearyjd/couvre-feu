@@ -16,7 +16,7 @@ function el(tag, props = {}, ...children) {
   node.append(...children);
   return node;
 }
-const usable = (body) => Boolean(body) && (body.countersReadAt === null || Number.isSafeInteger(body.countersReadAt))
+const usable = (body) => Boolean(body) && Number.isSafeInteger(body.generatedAt) && (body.countersReadAt === null || Number.isSafeInteger(body.countersReadAt))
   && Array.isArray(body.children) && body.children.every((child) => typeof child?.personId === 'string' && FIELDS.every((name) => Number.isSafeInteger(child[name]) && child[name] >= 0));
 const when = (epoch) => new Date(epoch * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
@@ -31,35 +31,45 @@ function childRows(child, counted) {
       ...(unmeasured > 0 ? [row('unmeasuredLastDay', `Traffic could not be measured: ${unmeasured}`)] : [])];
   return [
     row('devices', `${child.devices} ${child.devices === 1 ? 'device' : 'devices'}`),
-    row('inRouterRules', `In the router's rules: ${child.inRouterRules} of ${child.devices}`),
+    ...(child.inRouterRules === null ? [] : [row('inRouterRules', `In the router's rules: ${child.inRouterRules} of ${child.devices}`)]),
     ...(counted ? traffic : []),
     ...EXCEPTIONS.filter(([name]) => child[name] > 0).map(([name, label]) => row(name, `${label}: ${child[name]}`)),
   ];
 }
 
-export function createCoverage({ session, people, offline, version }) {
+// What the router's rules hold is a present-tense claim: once the status on screen is out of date they are unknown, as the server
+// itself answers for an observation that is not fresh.
+// No "0 of N" row then either: that would read as a count of the rules.
+const asUnknown = (child) => ({ ...child, inRouterRules: null, notInRouterRules: 0, unknown: child.devices });
+
+export function createCoverage({ session, people, offline, version, stale }) {
   const root = document.querySelector('#coverage-panel');
   let key = '', epoch = 0, loading = false, asked = null, data = null, failed = false, drawn = '';
+  // outdated: the counts in hand were on screen with an out-of-date status, so only a new read may state the router's rules again.
+  let outdated = false, wasStale = false;
   const sessionKey = () => { const current = session(); return current ? `${current.actor.id}:${current.csrfToken}` : ''; };
   // Forgets everything, including a request in flight: its answer belongs to an earlier session or status.
   function reset() {
     epoch++; loading = false; asked = null; data = null; failed = false; drawn = '';
+    outdated = false; wasStale = false;
     root.replaceChildren(); root.hidden = true;
   }
   const offered = () => Boolean(key) && !offline() && people()?.deviceCoverage === true;
 
   function draw() {
     if (!data && !failed) return;
+    if (stale()) outdated = true;
     const names = new Map(people().people.map((person) => [person.id, person.name]));
-    const shown = data ? data.children.filter((child) => names.has(child.personId)) : [];
+    const shown = data ? data.children.filter((child) => names.has(child.personId)).map((child) => outdated ? asUnknown(child) : child) : [];
     // Redrawn only when what it says changes, so a status poll never disturbs a reader.
-    const signature = JSON.stringify([failed, data?.countersReadAt, shown, shown.map((child) => names.get(child.personId))]);
+    const signature = JSON.stringify([failed, outdated && data?.generatedAt, data?.countersReadAt, shown, shown.map((child) => names.get(child.personId))]);
     if (signature === drawn) return;
     drawn = signature;
     const view = [el('h2', { id: 'coverage-title', textContent: 'Device coverage' })];
     if (data) {
       const counted = data.countersReadAt !== null;
       view.push(el('p', { class: 'fine-print', 'data-counters': '', textContent: counted ? `Traffic counters last read ${when(data.countersReadAt)}` : 'Traffic counters have not been read' }));
+      if (outdated) view.push(el('p', { 'data-stale': '', textContent: `Out of date: counts from ${when(data.generatedAt)}. The router's rules are unknown until the status is refreshed.` }));
       view.push(...shown.map((child) => el('div', { class: 'coverage-child', 'data-person': child.personId },
         el('h3', { textContent: names.get(child.personId) }), ...childRows(child, counted))));
     } else {
@@ -83,7 +93,7 @@ export function createCoverage({ session, people, offline, version }) {
     if (mine !== epoch) return;
     loading = false;
     if (gone) { data = null; failed = false; drawn = ''; root.replaceChildren(); root.hidden = true; return; }
-    data = usable(body) ? body : null; failed = data === null;
+    data = usable(body) ? body : null; failed = data === null; outdated = false;
     draw();
   }
 
@@ -91,6 +101,9 @@ export function createCoverage({ session, people, offline, version }) {
     const next = sessionKey();
     if (next !== key) { key = next; reset(); }
     if (!offered()) { reset(); return; }
+    // A status that is current again always gets its own read, even when its version matches the last one asked for.
+    if (wasStale && !stale()) asked = null;
+    wasStale = stale();
     draw();
     if (!loading && asked !== version()) void load();
   }
