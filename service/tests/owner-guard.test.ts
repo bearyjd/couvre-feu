@@ -237,3 +237,23 @@ test('startup check: logs one fixed tag for an inactive or missing owner; silent
         assert.deepEqual(run(owner), ['owner_account_unavailable\n']);
     } finally { f.cleanup(); }
 });
+
+test('scope_all boundary: an admin without scope_all cannot manage a scope_all admin inside its person scope; nothing is committed', async () => {
+    const f = await fixture(undefined);
+    try {
+        // carol (blair) lies inside jd's scope (alex+blair); jd lacks scope_all, carol holds it.
+        f.store.run("UPDATE accounts SET scope_all=1 WHERE id='carol'");
+        const attacks: [AdminAction, string, Record<string, unknown>][] = [['token_issue', 'carol', {label: 'x'}], ['account_role', 'carol', {role: 'parent'}], ['account_active', 'carol', {active: false}], ['passkey_revoke', credentialOf(f, 'carol'), {}]];
+        for (const [action, target, params] of attacks) {
+            const before = f.snapshot();
+            await assert.rejects(f.act(f.admin, f.jd, action, target, params), code('scope_all_required'), action);
+            assert.equal(f.snapshot(), before, action);
+        }
+        addCredential(f, 'pending-carol', 'carol', 'pending');
+        await assert.rejects(f.act(f.admin, f.jd, 'passkey_approve', 'pending-carol'), code('scope_all_required'));
+        assert.equal(f.store.get<{state: string}>("SELECT state FROM credentials WHERE id='pending-carol'")!.state, 'pending');
+        // Normal use is unchanged: the same admin still manages an account that does not hold scope_all.
+        f.store.run("UPDATE accounts SET scope_all=0 WHERE id='carol'");
+        await f.act(f.admin, f.jd, 'token_issue', 'carol', {label: 'ok'});
+    } finally { f.close(); }
+});
