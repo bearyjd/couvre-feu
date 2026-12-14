@@ -571,6 +571,45 @@ class ScopeConcurrencyTests(ScopeCommon, unittest.TestCase):
         result = self.script('uninstall.sh')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def service_env(self):
+        return dict(self.f.env, CF_SERVICE_FORCED_COMMAND='1', SSH_CLIENT='192.168.1.10 40000 22', SSH_CONNECTION='192.168.1.10 40000 192.168.1.1 22')
+
+    def service_add(self, mac, base):
+        return self.scope('rpc-scope-add', mac, '--base', base, tty=False, env=self.service_env(), confirm=None)
+
+    def test_a_service_add_is_refused_while_rpc_sync_holds_the_transaction_and_succeeds_after(self):
+        base = self.base()
+        child = self.start(['rpc-sync'], 'before_write', stdin=self.sync_request())
+        before = self.f.durable_snapshot()
+        result = self.service_add(NEW, base)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('transaction_contention', result.stderr)
+        self.assertEqual(last_json(result.stdout)['errors'], ['platform_admission_refused'])
+        self.assertEqual(self.f.durable_snapshot(), before)
+        child.send_signal(signal.SIGCONT)
+        stdout, stderr = child.communicate(timeout=120)
+        self.assertEqual(child.returncode, 0, stdout + stderr)
+        self.ok(self.service_add(NEW, base))
+        self.assertEqual(self.status()['scope'], [KID, NEW])
+
+    def test_rpc_sync_and_a_second_service_change_are_refused_while_a_service_add_is_in_flight(self):
+        request = self.sync_request()
+        base = self.base()
+        child = self.start(['rpc-scope-add', NEW, '--base', base], 'scope_before_write', env=self.service_env())
+        before = self.f.durable_snapshot()
+        for result in (self.f.run('rpc-sync', raw=request), self.service_add(NEW2, base)):
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn('transaction_contention', result.stderr)
+            self.assertEqual(last_json(result.stdout)['errors'], ['platform_admission_refused'])
+        self.assertEqual(self.f.durable_snapshot(), before)
+        child.send_signal(signal.SIGCONT)
+        stdout, stderr = child.communicate(timeout=120)
+        self.assertEqual(child.returncode, 0, stdout + stderr)
+        self.assertEqual(self.status()['scope'], [KID, NEW])
+        # The loser retries from a fresh base and wins; nothing was applied twice.
+        self.ok(self.service_add(NEW2, self.base()))
+        self.assertEqual(self.status()['scope'], sorted([KID, NEW, NEW2]))
+
 
 class ServiceScopeTests(ScopeCommon, unittest.TestCase):
     """rpc-scope-add / rpc-scope-remove: the service path (cfctl-ssh --rpc-only) for a parent's passkey-approved web action.
@@ -644,6 +683,17 @@ class ServiceScopeTests(ScopeCommon, unittest.TestCase):
         self.live.write_text(''.join(mac + '\n' for mac in many));self.live.chmod(0o600)
         before = self.f.durable_snapshot()
         self.refused(self.svc('rpc-scope-add', NEW), 'scope_full', before)
+
+    def test_the_service_path_is_refused_when_the_intent_cannot_be_logged(self):
+        # The service never trusts an unaudited change: no INTENT line, no write, whichever way the logger is broken.
+        self.ok(self.svc('rpc-scope-add', NEW))
+        before = self.f.durable_snapshot()
+        self.f.update_backend(failures=[{'command': 'logger', 'remaining': 99}])
+        self.refused(self.svc('rpc-scope-add', NEW2), 'scope_audit_unavailable', before, commits=1)
+        self.refused(self.svc('rpc-scope-remove', NEW), 'scope_audit_unavailable', before, commits=1)
+        self.f.update_backend(failures=[])
+        (self.f.bin / 'logger').unlink()
+        self.refused(self.svc('rpc-scope-add', NEW2), 'scope_audit_unavailable', before, commits=1)
 
     def test_a_person_using_the_device_blocks_removal(self):
         self.ok(self.svc('rpc-scope-add', NEW))

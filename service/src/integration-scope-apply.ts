@@ -10,6 +10,9 @@ export const SCOPE_APPLY_ATTEMPTS = 3;
 export const SCOPE_APPLIES_PER_DAY = 20;
 /** A `sent` row with no live claim after this long was lost with its process: its outcome is unknown. */
 export const SCOPE_SENT_STALE_SECONDS = 60;
+/** Settled scope dispatch records are kept for this long (and the newest SCOPE_DISPATCH_KEEP always), then removed. */
+export const SCOPE_DISPATCH_RETENTION_SECONDS = 30 * 86400;
+export const SCOPE_DISPATCH_KEEP = 64;
 
 export type ScopeApplyState = 'queued' | 'sent' | 'done' | 'refused' | 'unknown' | 'cancelled';
 export interface ScopeApplyRow {
@@ -93,6 +96,28 @@ export class ScopeApplyStore {
         if (delivery === 'possible') this.store.run("UPDATE scope_applies SET state='unknown',error=?,updated_at=? WHERE id=?", safe, now, id);
         else if (row.attempts >= SCOPE_APPLY_ATTEMPTS) this.store.run("UPDATE scope_applies SET state='refused',error=?,updated_at=? WHERE id=?", safe, now, id);
         else this.store.run("UPDATE scope_applies SET state='queued',error=?,updated_at=? WHERE id=?", safe, now, id);
+    }
+    /**
+     * Retention for the dispatch records a scope send leaves (one batch and one step each; nothing else references them). Only settled
+     * (`spent` batch, `resolved` step) scope records older than the retention are removed, and the newest SCOPE_DISPATCH_KEEP stay. Nothing is
+     * removed while a change of this router generation older than the cutoff is still queued, sent or unknown: the records of what was sent
+     * are kept while its outcome is open. They do not stop a re-send (each send's batch digest covers a fresh random batch id); the row's
+     * state and the router's compare-and-swap do. Rows of an earlier generation are never settled after a rebind, so they do not count.
+     * `scope_applies` rows themselves are the audit trail and are never pruned.
+     */
+    prune(): number {
+        const cutoff = this.now() - SCOPE_DISPATCH_RETENTION_SECONDS;
+        return this.atomic(() => {
+            if (this.store.get("SELECT id FROM scope_applies WHERE state IN ('queued','sent','unknown') AND generation=? AND created_at<=? LIMIT 1", this.store.config.router.generation, cutoff)) return 0;
+            const old = this.store.all<{id: string}>(`SELECT b.id FROM dispatch_batches b JOIN dispatch_steps s ON s.batch_id=b.id AND s.ordinal=1
+                WHERE s.kind='scope' AND s.state='resolved' AND b.state='spent' AND b.approved_at<=?
+                AND b.id NOT IN (SELECT b2.id FROM dispatch_batches b2 JOIN dispatch_steps s2 ON s2.batch_id=b2.id AND s2.ordinal=1 WHERE s2.kind='scope' ORDER BY b2.approved_at DESC, b2.rowid DESC LIMIT ?)`, cutoff, SCOPE_DISPATCH_KEEP);
+            for (const row of old) {
+                this.store.run('DELETE FROM dispatch_steps WHERE batch_id=?', row.id);
+                this.store.run('DELETE FROM dispatch_batches WHERE id=?', row.id);
+            }
+            return old.length;
+        });
     }
     /** A `sent` row nobody is running any more (the process died mid-send): its outcome is unknown. */
     recoverStale(): void {

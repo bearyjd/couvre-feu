@@ -101,6 +101,14 @@ class RealScriptPartitionTests(unittest.TestCase):
             self.assertEqual(whole.returncode, 0, whole.stderr)
             self.assertIn('Ran 2 tests', whole.stderr)
             self.assertNotIn('NO TESTS RAN', whole.stderr)
+            filtered = run('-k', 'test_b')
+            self.assertEqual(filtered.returncode, 0, filtered.stderr)
+            self.assertIn('Ran 1 test', filtered.stderr)
+            # -k filters over every test, so a partition does not hide the match (it ran 0 tests and exited 5 before).
+            for cell in ('1/2', '2/2'):
+                both = run('-k', 'test_b', CF_TEST_PARTITION=cell)
+                self.assertEqual(both.returncode, 0, both.stderr)
+                self.assertIn('Ran 1 test', both.stderr)
             half = run(CF_TEST_PARTITION='1/2')
             self.assertEqual(half.returncode, 0, half.stderr)
             self.assertIn('Ran 1 test', half.stderr)
