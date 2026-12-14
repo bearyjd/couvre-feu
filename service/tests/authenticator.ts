@@ -28,10 +28,11 @@ export class TestAuthenticator {
         challenge?: string;
         rpID?: string;
         uv?: boolean;
+        topOrigin?: string;
     } = {}): RegistrationResponseJSON {
         this.userId = options.user.id;
         const client = Buffer.from(JSON.stringify({
-            type: 'webauthn.create', challenge: overrides.challenge ?? options.challenge, origin, crossOrigin: false
+            type: 'webauthn.create', challenge: overrides.challenge ?? options.challenge, origin, crossOrigin: overrides.topOrigin !== undefined, topOrigin: overrides.topOrigin
         }));
         const data = this.authData(overrides.rpID ?? options.rp.id!, overrides.uv === false ? 0x41 : 0x45, true);
         const attestation = encodeCBOR(new Map<string, CBORType>([['fmt', 'none'], ['attStmt', new Map()], ['authData', data]]));
@@ -47,10 +48,11 @@ export class TestAuthenticator {
         rpID?: string;
         uv?: boolean;
         userHandle?: string;
+        topOrigin?: string;
     } = {}): AuthenticationResponseJSON {
         this.counter++;
         const client = Buffer.from(JSON.stringify({
-            type: 'webauthn.get', challenge: overrides.challenge ?? options.challenge, origin, crossOrigin: false
+            type: 'webauthn.get', challenge: overrides.challenge ?? options.challenge, origin, crossOrigin: overrides.topOrigin !== undefined, topOrigin: overrides.topOrigin
         }));
         const data = this.authData(overrides.rpID ?? options.rpId!, overrides.uv === false ? 1 : 5), signature = sign('sha256', Buffer.concat([data, hash(client)]), this.keys.privateKey), id = this.credentialId.toString('base64url');
         return {

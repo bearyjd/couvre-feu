@@ -135,7 +135,12 @@ cf_set_members() {
 }
 cf_parent_order() {
     cf_chain_rules=$(cf_table "$1" -t "$2" -S "$3") || { cf_fail required_hook_missing;return 1; }
-    printf '%s\n' "$cf_chain_rules" | awk -v mode=parent -v chain="$3" -v hook="$4" -f "$CF_LIB/rules.awk" || { cf_fail unsafe_parent_hook_semantics;return 1; }
+    # Only the audited GL.iNet profile may carry its guest-portal jumps (an unmanaged zone); strict never does.
+    cf_guest_target=
+    if [ "${CF_PLATFORM_PROFILE:-strict}" = gl-xe3000-4.8.3-os-trust-v1 ] && [ "$1" = 4 ];then
+        case "$2 $3" in 'filter FORWARD') cf_guest_target=ndsNET;; 'filter INPUT') cf_guest_target=ndsRTR;; 'nat PREROUTING') cf_guest_target=ndsOUT;; esac
+    fi
+    printf '%s\n' "$cf_chain_rules" | awk -v mode=parent -v chain="$3" -v hook="$4" -v guesttarget="$cf_guest_target" -f "$CF_LIB/rules.awk" || { cf_fail unsafe_parent_hook_semantics;return 1; }
 }
 cf_hook_args() {
     # forwarding must carry both LAN egress and WAN replies; rules guard each direction.
