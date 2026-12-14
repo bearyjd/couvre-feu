@@ -47,6 +47,8 @@ export interface IntegrationManifest {
     scopeApply?: {enabled: boolean};
     /** DNS hardening for the kids' firewall DNS rules; absent is off. dohList merges the static public DoH resolver list into each submitted policy (docs/dns-hardening.md). */
     dnsHardening?: {dohList: boolean};
+    /** Guest profile (roadmap items 3 and 10): devices a parent marked as guest are sent to the router as internet-only; absent is off and nothing is sent. Needs a router release with the guest profile; unverified on this router. */
+    guest?: {enabled: boolean};
     /** Content filtering (PRP-006): off unless set; 'owner' lets only ownerAccountId edit filters, 'parents' every parent. Names the root-only API key file, never holds the key; nothing enforces it yet. */
     contentFilter?: ContentFilterConfig;
     /** Admin inventory UI switches (device decisions, wizard, install readiness); absent is all off. `triage` and `wizard` are used so far. */
@@ -125,7 +127,7 @@ export function integrationConfig(path: string): IntegrationConfig {
     const sourceTree = fileURLToPath(new URL('../../', import.meta.url)).replace(/\/$/, '');
     if (path.startsWith(sourceTree + '/')) bad('private_manifest_must_be_outside_source_tree');
     requirePrivatePath(path, 'file'); requirePrivatePath(dirname(path), 'directory');
-    const raw = readFileSync(path, 'utf8'), m = object(parseJSON(raw), ['version', 'mode', 'port', 'dataDir', 'router', 'person', 'protectedMacs', 'accounts', 'enrollment'], ['origin', 'dispatch', 'timeRequests', 'auditLog', 'push', 'digest', 'digestPreview', 'rewardTime', 'focus', 'scopeApply', 'dnsHardening', 'contentFilter', 'inventoryUi', 'installReadiness', 'schedules', 'ownerAccountId', 'scheduleClock', 'tls', 'listen', 'publicOrigin', 'trustedProxies', 'routerScope']);
+    const raw = readFileSync(path, 'utf8'), m = object(parseJSON(raw), ['version', 'mode', 'port', 'dataDir', 'router', 'person', 'protectedMacs', 'accounts', 'enrollment'], ['origin', 'dispatch', 'timeRequests', 'auditLog', 'push', 'digest', 'digestPreview', 'rewardTime', 'focus', 'scopeApply', 'dnsHardening', 'guest', 'contentFilter', 'inventoryUi', 'installReadiness', 'schedules', 'ownerAccountId', 'scheduleClock', 'tls', 'listen', 'publicOrigin', 'trustedProxies', 'routerScope']);
     if (m.version !== 1 || m.mode !== 'integration' || integer(m.port) < 1024 || (m.port as number) > 65535) bad();
     const dataDir = safePath(m.dataDir); requirePrivatePath(dataDir, 'directory');
     if (dataDir === sourceTree || dataDir.startsWith(sourceTree + '/')) bad('private_database_must_be_outside_source_tree');
@@ -235,11 +237,19 @@ export function integrationConfig(path: string): IntegrationConfig {
     }
     const contentFilter = parseContentFilter(m.contentFilter);
     const inventoryUi = parseInventoryUi(m.inventoryUi);
+    let guest: IntegrationManifest['guest'];
+    if (m.guest !== undefined) {
+        const settings = object(m.guest, ['enabled']);
+        if (typeof settings.enabled !== 'boolean') bad('invalid_guest');
+        guest = {enabled: settings.enabled as boolean};
+        // The guest list is the parents' inventory decisions: without triage nobody could take a device off it again.
+        if (guest.enabled && !inventoryUi?.triage) bad('guest_requires_inventory_triage');
+    }
     const ownerAccountId = m.ownerAccountId === undefined ? undefined : id(m.ownerAccountId);
     if (ownerAccountId !== undefined && !accounts.some(a => a.id === ownerAccountId)) bad('invalid_owner_account');
     if ((timeRequests?.mode === 'owner' || contentFilter?.mode === 'owner') && ownerAccountId === undefined) bad('owner_account_required');
     const scheduleClock = m.scheduleClock === undefined ? undefined : normalizeScheduleClock(m.scheduleClock);
-    const manifest: IntegrationManifest = {version: 1, mode: 'integration', port: m.port as number, dataDir, router, person, protectedMacs, accounts, enrollment, ...(dispatch ? {dispatch} : {}), ...(timeRequests ? {timeRequests} : {}), ...(auditLog ? {auditLog} : {}), ...(push ? {push} : {}), ...(digest ? {digest} : {}), ...(digestPreview ? {digestPreview} : {}), ...(rewardTime ? {rewardTime} : {}), ...(focus ? {focus} : {}), ...(scopeApply ? {scopeApply} : {}), ...(dnsHardening ? {dnsHardening} : {}), ...(contentFilter ? {contentFilter} : {}), ...(inventoryUi ? {inventoryUi} : {}), ...(installReadiness ? {installReadiness} : {}), ...(schedules ? {schedules} : {}), ...(ownerAccountId ? {ownerAccountId} : {}), ...(lan ?? {}), ...(scheduleClock ? {scheduleClock} : {}), ...(routerScope ? {routerScope} : {})};
+    const manifest: IntegrationManifest = {version: 1, mode: 'integration', port: m.port as number, dataDir, router, person, protectedMacs, accounts, enrollment, ...(dispatch ? {dispatch} : {}), ...(timeRequests ? {timeRequests} : {}), ...(auditLog ? {auditLog} : {}), ...(push ? {push} : {}), ...(digest ? {digest} : {}), ...(digestPreview ? {digestPreview} : {}), ...(rewardTime ? {rewardTime} : {}), ...(focus ? {focus} : {}), ...(scopeApply ? {scopeApply} : {}), ...(dnsHardening ? {dnsHardening} : {}), ...(guest ? {guest} : {}), ...(contentFilter ? {contentFilter} : {}), ...(inventoryUi ? {inventoryUi} : {}), ...(installReadiness ? {installReadiness} : {}), ...(schedules ? {schedules} : {}), ...(ownerAccountId ? {ownerAccountId} : {}), ...(lan ?? {}), ...(scheduleClock ? {scheduleClock} : {}), ...(routerScope ? {routerScope} : {})};
     validatePilotPolicy(enrollment, manifest, false);
     validateTransportFiles(manifest);
     const targetDigest = sha256(JSON.stringify({host: router.host, user: router.user, port: router.port, hostFingerprint: router.hostFingerprint, publicKeyFingerprint: router.publicKeyFingerprint, generation: router.generation, allowedMac: person.device.mac, protectedMacs: [...protectedMacs].sort(), ...(routerScope ? {routerScope} : {})}));

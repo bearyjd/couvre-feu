@@ -200,10 +200,11 @@ cf_state_json() {
     $1=="A"{if(NF!=3||$2!~/^[a-z][a-z0-9_]*$/||$3!~/^[0-9]+$/)bad();sep="";if(pauses!="")sep=",";pauses=pauses sep "{\"person\":\"" $2 "\",\"until\":" $3 "}";next}
     $1=="U"{if(NF!=3||$2!~/^[a-z][a-z0-9_]*$/||$3!~/^[1-9][0-9]*$/)bad();sep="";if(allow!="")sep=",";allow=allow sep "{\"person\":\"" $2 "\",\"until\":" $3 "}";next}
     $1=="S"{if(NF!=6||$2!~/^[a-z][a-z0-9_]*$/||$3!~/^[a-z][a-z0-9_]*$/||$4!~/^[A-Za-z,]+$/||$5!~/^[0-9:]+$/||$6!~/^[0-9:]+$/)bad();n=split($4,a,",");days="";for(i=1;i<=n;i++){sep="";if(i!=1)sep=",";days=days sep "\"" a[i] "\""}sep="";if(sched!="")sep=",";sched=sched sep "{\"person\":\"" $2 "\",\"id\":\"" $3 "\",\"weekdays\":[" days "],\"start\":\"" $5 "\",\"stop\":\"" $6 "\"}";next}
+    $1=="GUEST"{if(NF!=3||$2!~/^[0-9a-f:]+$/||$3!~/^[0-9]+$/)bad();sep="";if(guests!="")sep=",";guests=guests sep "{\"mac\":\"" $2 "\",\"until\":" $3 "}";next}
     $1=="D4"{if(NF!=2||$2!~/^[0-9.]+$/)bad();sep="";if(d4!="")sep=",";d4=d4 sep "\"" $2 "\"";next}
     $1=="D6"{if(NF!=2||$2!~/^[0-9a-f:]+$/)bad();sep="";if(d6!="")sep=",";d6=d6 sep "\"" $2 "\"";next}
     {bad()}
-    END{if(v!=1||r!=1||version!~/^[0-9]+$/||revision!~/^[0-9]+$/)exit 2;for(p in person){sep="";if(people!="")sep=",";people=people sep "{\"id\":\"" p "\",\"macs\":[" mac[p] "]}"}print "{\"version\":" version ",\"revision\":" revision ",\"people\":[" people "],\"pauses\":[" pauses "]" (allow==""?"":",\"allowances\":[" allow "]") ",\"schedules\":[" sched "],\"doh\":{\"ipv4\":[" d4 "],\"ipv6\":[" d6 "]}}"}' "$1"
+    END{if(v!=1||r!=1||version!~/^[0-9]+$/||revision!~/^[0-9]+$/)exit 2;for(p in person){sep="";if(people!="")sep=",";people=people sep "{\"id\":\"" p "\",\"macs\":[" mac[p] "]}"}print "{\"version\":" version ",\"revision\":" revision ",\"people\":[" people "],\"pauses\":[" pauses "]" (allow==""?"":",\"allowances\":[" allow "]") ",\"schedules\":[" sched "],\"doh\":{\"ipv4\":[" d4 "],\"ipv6\":[" d6 "]}" (guests==""?"":",\"guests\":[" guests "]") "}"}' "$1"
 }
 cf_state_load() {
     cf_safe_file "$CF_STATE" || { cf_fail unsafe_state_file; return 1; }
@@ -227,7 +228,7 @@ cf_state_load() {
 
 cf_policy_safe() {
     cf_scope_safe || return 1
-    printf '%s\n' "$CF_POLICY" | awk -F '\t' 'NR==FNR{protected[$1]=1;next}$1=="P"&&protected[$3]{exit 1}' "$CF_PROTECTED" - || { cf_fail protected_mac_overlap; return 1; }
+    printf '%s\n' "$CF_POLICY" | awk -F '\t' 'NR==FNR{protected[$1]=1;next}$1=="P"&&protected[$3]{exit 1}$1=="GUEST"&&protected[$2]{exit 1}' "$CF_PROTECTED" - || { cf_fail protected_mac_overlap; return 1; }
 }
 cf_runtime_prepare() {
     if [ ! -e "$CF_RUNTIME" ]; then platform_initial_write; mkdir -m 700 "$CF_RUNTIME" || { cf_fail runtime_create_failed; return 1; }; fi

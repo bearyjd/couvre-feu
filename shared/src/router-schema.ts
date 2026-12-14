@@ -23,6 +23,13 @@ export interface EffectiveAllowance extends Allowance {
 export const MAX_ALLOWANCE_SECONDS = 14400;
 /** Router clocks before 2020 are invalid; allowances are never honored without a valid clock. */
 export const MIN_VALID_ROUTER_TIME = 1577836800;
+/** An unassigned device on the router's guest profile (internet only). `until` 0 means no time limit. */
+export interface Guest {
+    mac: string;
+    until: number;
+}
+/** Router bound (json.awk): each guest costs a fixed set of rules per address family. */
+export const MAX_GUESTS = 16;
 export interface Schedule {
     person: string;
     id: string;
@@ -38,6 +45,8 @@ export interface RouterPolicy {
     /** Omitted when empty, matching the router's state JSON. */
     allowances?: Allowance[];
     schedules: Schedule[];
+    /** Omitted when empty. A router release without the guest profile refuses a policy that carries it. */
+    guests?: Guest[];
     doh: {
         ipv4: string[];
         ipv6: string[];
@@ -140,7 +149,7 @@ function unique<T>(items: T[]): T[] {
 }
 /** Normalization matches the router's policy equality, including retained expired pauses. */
 export function normalizePolicy(input: unknown, protectedMacs: string[] = []): RouterPolicy {
-    const root = object(input, ['version', 'revision', 'people', 'pauses', 'schedules'], ['allowances', 'doh']);
+    const root = object(input, ['version', 'revision', 'people', 'pauses', 'schedules'], ['allowances', 'doh', 'guests']);
     if (root.version !== 1) {
         bad('invalid_version');
     }
@@ -214,11 +223,19 @@ export function normalizePolicy(input: unknown, protectedMacs: string[] = []): R
         };
     }).sort((a, b) => compare(`${a.person}/${a.id}`, `${b.person}/${b.id}`));
     unique(schedules.map(s => `${s.person}/${s.id}`));
+    const guests = root.guests === undefined ? [] : array(root.guests, MAX_GUESTS).map(item => {
+        const g = object(item, ['mac', 'until']);
+        return {mac: mac(g.mac), until: integer(g.until)};
+    }).sort((a, b) => compare(a.mac, b.mac));
+    unique([...allMacs, ...guests.map(g => g.mac)]);
+    if (guests.some(g => protectedMacs.includes(g.mac))) {
+        bad('protected_mac_overlap');
+    }
     const doh = root.doh === undefined ? {
         ipv4: [], ipv6: []
     } : object(root.doh, ['ipv4', 'ipv6']);
     const result: RouterPolicy = {
-        version: 1, revision, people, pauses, ...(allowances.length ? {allowances} : {}), schedules, doh: {
+        version: 1, revision, people, pauses, ...(allowances.length ? {allowances} : {}), schedules, ...(guests.length ? {guests} : {}), doh: {
             ipv4: unique(array(doh.ipv4, 256).map(ipv4)).sort(), ipv6: unique(array(doh.ipv6, 256).map(canonicalIPv6)).sort()
         }
     };

@@ -30,6 +30,33 @@ cf_schedule_rows() {
     $1=="P"&&$3!="-"{mac[$2]=mac[$2] " " $3}
     $1=="S"{s=secs($5);e=secs($6);n=split(mac[$2],a," ");for(i=1;i<=n;i++)if(a[i]!=""){if(s<e)emit($2,a[i],$4,s,e-1);else{emit($2,a[i],$4,s,86399);if(e>0)emit($2,a[i],rotate($4),0,e-1)}}}'
 }
+# Guest profile: unassigned devices the policy names get internet only. Matched by source MAC, so no address attribution is
+# needed; protected MACs never appear here (cf_policy_safe refuses such a policy). Only traffic the router itself routes or
+# receives is filtered: frames switched between two br-lan devices never reach iptables.
+CF_PRIVATE4='10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16'
+CF_PRIVATE6='fc00::/7 fe80::/10'
+cf_guest_macs() {
+    printf '%s\n' "$CF_POLICY" | awk -F '\t' -v now="${CF_PREPARED_EPOCH:-$CF_EXPIRY_NOW}" '$1=="GUEST"&&($3==0||$3+0>now+0){print $2}' | sort -u
+}
+cf_guest_plan() {
+    cf_gu_family=$1
+    cf_gu_macs=$(cf_guest_macs) || return 1
+    if [ "$cf_gu_family" = 4 ];then cf_gu_private=$CF_PRIVATE4;cf_gu_dhcp=67;else cf_gu_private=$CF_PRIVATE6;cf_gu_dhcp=547;fi
+    for cf_gu_mac in $cf_gu_macs;do
+        # Keep "-o br-lan" and "-d" in separate rules: together they look like a reverse address rule to cf_stale_plan.
+        printf '%s\tfilter\tcf_fwd\t-i br-lan -o br-lan -m mac --mac-source %s -m comment --comment cf:v1 -j REJECT\n' "$cf_gu_family" "$cf_gu_mac"
+        for cf_gu_net in $cf_gu_private;do
+            printf '%s\tfilter\tcf_fwd\t-i br-lan -d %s -m mac --mac-source %s -m comment --comment cf:v1 -j REJECT\n' "$cf_gu_family" "$cf_gu_net" "$cf_gu_mac"
+        done
+        # RETURN (never ACCEPT) leaves DNS and DHCP to the router's own rules; everything else addressed to the router is refused.
+        for cf_gu_allow in 'udp --dport 53' 'tcp --dport 53' "udp --dport $cf_gu_dhcp";do
+            printf '%s\tfilter\tcf_input\t-i br-lan -m mac --mac-source %s -p %s -m comment --comment cf:v1 -j RETURN\n' "$cf_gu_family" "$cf_gu_mac" "$cf_gu_allow"
+        done
+        # Neighbour discovery: without it an IPv6 guest cannot even find its gateway.
+        [ "$cf_gu_family" = 4 ] || printf '6\tfilter\tcf_input\t-i br-lan -m mac --mac-source %s -p ipv6-icmp -m comment --comment cf:v1 -j RETURN\n' "$cf_gu_mac"
+        printf '%s\tfilter\tcf_input\t-i br-lan -m mac --mac-source %s -m comment --comment cf:v1 -j REJECT\n' "$cf_gu_family" "$cf_gu_mac"
+    done
+}
 cf_policy_plan() {
     cf_network || return 1
     cf_specs=$(cf_schedule_specs) || return 1
@@ -37,6 +64,7 @@ cf_policy_plan() {
 
     cf_plan_paused=$(cf_effective_macs)
     for cf_family in 4 6; do
+        cf_guest_plan "$cf_family" || return 1
         # Explicit protected destination exclusions precede every inbound curfew rule.
         printf '%s\n' "$cf_plan_pairs" | awk -F '\t' -v family="$cf_family" '$1=="PROTECTED"&&((index($2,":")>0)==(family==6)){printf "%s\tfilter\tcf_fwd\t-o br-lan -d %s -m comment --comment cf:v1 -j RETURN\n",family,$2}'
         printf '%s\n' "$cf_plan_pairs" | awk -F '\t' -v family="$cf_family" -v paused="$cf_plan_paused" 'BEGIN{n=split(paused,a,"\n");for(i=1;i<=n;i++)p[a[i]]=1}NF==2&&p[$2]&&((index($1,":")>0)==(family==6)){printf "%s\tfilter\tcf_fwd\t-o br-lan -d %s -m comment --comment cf:v1 -j REJECT\n",family,$1}'
@@ -83,7 +111,8 @@ cf_desired_set() {
 }
 cf_effective_digest() {
     # Fresh address/protection evidence also invalidates unchanged reconciliation.
-    { printf '%s\n' "$CF_DIGEST";cf_boot_id;cf_effective_macs;printf '%s\n' "$CF_EXPECTED" "$CF_ADDRESS_DATA";sha256sum "$CF_PROTECTED"; } | sha256sum | awk '{print $1}'
+    # cf_guest_macs prints nothing without guests, so their absence leaves the digest as before.
+    { printf '%s\n' "$CF_DIGEST";cf_boot_id;cf_effective_macs;cf_guest_macs;printf '%s\n' "$CF_EXPECTED" "$CF_ADDRESS_DATA";sha256sum "$CF_PROTECTED"; } | sha256sum | awk '{print $1}'
 }
 cf_table() {
     cf_t_family=$1;shift

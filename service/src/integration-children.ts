@@ -1,5 +1,5 @@
 import { AppError } from '../../shared/src/errors.ts';
-import { normalizePolicy } from '../../shared/src/router-schema.ts';
+import { MAX_GUESTS, normalizePolicy } from '../../shared/src/router-schema.ts';
 import type { RouterPolicy, Schedule } from '../../shared/src/router-schema.ts';
 import type { IntegrationManifest } from './integration-config.ts';
 import type { Store } from './db.ts';
@@ -76,12 +76,31 @@ export function ownedSchedules(config: Pick<IntegrationManifest, 'enrollment' | 
     if (!schedulesInDatabase(config)) return normalizePolicy(config.enrollment).schedules.filter(s => present.has(s.person));
     return scheduleWindows(store).filter(s => present.has(s.person));
 }
+/** A device given to a child leaves the guest list in the same step: the router refuses a MAC that is in both. */
+function unguested(base: RouterPolicy, macs: readonly string[]): RouterPolicy {
+    return base.guests ? {...base, guests: base.guests.filter(g => !macs.includes(g.mac))} : base;
+}
+/**
+ * Flag guest.enabled (absent is off): the guest list is exactly the current router generation's devices a parent marked 'guest'
+ * (inventory decisions), with no time limit (owner decision D6). Never a protected MAC or a device a child has; at most the
+ * router's limit, the rest reported by the tag. Off: any guest list is removed, so the field is never sent. Nothing marks a new
+ * device by itself (default-restrict stays off, D5), and a change of decision reaches the router with the next policy change.
+ */
+export function withGuests(policy: RouterPolicy, config: Pick<IntegrationManifest, 'guest' | 'protectedMacs' | 'router'>, store: Store): {policy: RouterPolicy; tag: string | null} {
+    const {guests: previous, ...rest} = policy;
+    if (config.guest?.enabled !== true) return {policy: previous ? normalizePolicy(rest, config.protectedMacs) : policy, tag: null};
+    const excluded = new Set([...config.protectedMacs, ...policy.people.flatMap(p => p.macs)]);
+    const marked = store.all<{mac: string}>("SELECT mac FROM inventory_decisions WHERE generation=? AND role='guest' AND mac NOT IN (SELECT identifier FROM devices WHERE identifier_kind='mac') ORDER BY mac", config.router.generation)
+        .map(r => r.mac).filter(m => !excluded.has(m));
+    const guests = marked.slice(0, MAX_GUESTS).map(mac => ({mac, until: 0}));
+    return {policy: normalizePolicy({...rest, guests}, config.protectedMacs), tag: marked.length > MAX_GUESTS ? 'guest_list_truncated' : null};
+}
 /** Next policy with one MAC added to a child. Built from the router's accepted policy; only its schedules come from ownedSchedules. */
 export function withDevice(base: RouterPolicy, config: Pick<IntegrationManifest, 'protectedMacs' | 'enrollment' | 'schedules'>, person: string, mac: string, store: Store): RouterPolicy {
     const present = base.people.some(p => p.id === person);
     const people = present ? base.people.map(p => p.id === person ? {...p, macs: [...p.macs, mac]} : p) : [...base.people, {id: person, macs: [mac]}];
     if (people.length > CHILD_LIMIT) throw new AppError(409, 'child_limit_reached');
-    return normalizePolicy({...base, revision: base.revision + 1, people, schedules: ownedSchedules(config, store, new Set(people.map(p => p.id)))}, config.protectedMacs);
+    return normalizePolicy({...unguested(base, [mac]), revision: base.revision + 1, people, schedules: ownedSchedules(config, store, new Set(people.map(p => p.id)))}, config.protectedMacs);
 }
 /** All additions share one revision and one router operation; callers stage every device before validation. */
 export function withDevices(base: RouterPolicy, config: Pick<IntegrationManifest, 'protectedMacs' | 'enrollment' | 'schedules'>, additions: readonly {person: string; mac: string}[], store: Store): RouterPolicy {
@@ -92,7 +111,7 @@ export function withDevices(base: RouterPolicy, config: Pick<IntegrationManifest
         else people.push({id: addition.person, macs: [addition.mac]});
     }
     if (people.length > CHILD_LIMIT) throw new AppError(409, 'child_limit_reached');
-    return normalizePolicy({...base, revision: base.revision + 1, people, schedules: ownedSchedules(config, store, new Set(people.map(p => p.id)))}, config.protectedMacs);
+    return normalizePolicy({...unguested(base, additions.map(a => a.mac)), revision: base.revision + 1, people, schedules: ownedSchedules(config, store, new Set(people.map(p => p.id)))}, config.protectedMacs);
 }
 /** Next policy with one MAC removed; a child left without devices leaves the router with its pause, allowance and schedules. */
 export function withoutDevice(base: RouterPolicy, config: Pick<IntegrationManifest, 'protectedMacs' | 'enrollment' | 'schedules'>, person: string, mac: string, store: Store): RouterPolicy {

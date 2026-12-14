@@ -14,7 +14,7 @@ import { activeScheduleEnd, integrationScheduleState } from './integration-sched
 import { recurringFocusEnabled, scheduleWindows, scheduleWindowsForDTO, schedulesInDatabase } from './integration-schedule-store.ts';
 import { planWindowKinds, saveScheduleKindIntent } from './integration-schedule-kind.ts';
 import { allowanceView, scheduleWithAllowance } from './integration-allowance.ts';
-import { CLIENT_KEY, TOKEN, activeChildren, childrenSeam, configuredMacs, devicesOf, staticDoh, validateManagedPolicy } from './integration-children.ts';
+import { CLIENT_KEY, TOKEN, activeChildren, childrenSeam, configuredMacs, devicesOf, staticDoh, withGuests, validateManagedPolicy } from './integration-children.ts';
 import type { ChildRow, ScheduleOverlay } from './integration-children.ts';
 import { scheduleBuild, scheduleRequestWindows } from './integration-schedule-request.ts';
 import { isScheduleAction } from './integration-schedule-admit.ts';
@@ -179,9 +179,12 @@ export class IntegrationPolicy {
         if (o.generation !== this.store.config.router.generation || o.errors.length || !healthyConfirmation(o.status, o.acceptedPolicy, o.routerTime)) throw new AppError(503, 'router_runtime_unconfirmed');
         validateManagedPolicy(o.acceptedPolicy, this.store.config, this.store, false);
         // Schedule edits and schedule allowances each copy DoH from the accepted base.
-        const built = build(o.acceptedPolicy), doh = isScheduleAction(action) || options?.preserveDoh ? {policy: built, tag: null} : staticDoh(built, this.store.config);
-        const policy = doh.policy, id = randomUUID(), now = this.now();
-        if (doh.tag) process.stderr.write(`${doh.tag}\n`);
+        const built = build(o.acceptedPolicy), preserve = isScheduleAction(action) || options?.preserveDoh;
+        // A change that copies DoH from the accepted base copies the guest list from it too (schedule admission rebuilds it that way).
+        const doh = preserve ? {policy: built, tag: null} : staticDoh(built, this.store.config);
+        const guests = preserve ? {policy: doh.policy, tag: null} : withGuests(doh.policy, this.store.config, this.store);
+        const policy = guests.policy, id = randomUUID(), now = this.now();
+        for (const tag of [doh.tag, guests.tag]) if (tag) process.stderr.write(`${tag}\n`);
         stage?.(id);
         validateManagedPolicy(policy, this.store.config, this.store, false, overlay);
         const envelope = normalizeEnvelope({rpc_version: 1, generation: o.generation, operation_id: id, expected_revision: o.acceptedPolicy.revision, expected_digest: o.policyDigest, policy});
