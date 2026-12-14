@@ -177,15 +177,17 @@ export interface DeviceCoverageChildDTO {
     inRouterRules: number;
     notInRouterRules: number;
     unknown: number;
-    /** Devices with a valid traffic-counter sample in the last 24 hours; the rest are noRecentCount. */
+    /** Devices whose traffic counter rose over a measured interval in the last 24 hours; the rest are noRecentCount. */
     countedLastDay: number;
     noRecentCount: number;
+    /** Devices with no measured interval in the last 24 hours: nothing is known about their traffic. Included in noRecentCount. */
+    unmeasuredLastDay: number;
     /** Private (locally administered) address that no one confirmed as stable. */
     changingAddress: number;
 }
 export interface DeviceCoverageDTO {
     generatedAt: number;
-    /** Newest valid counter sample among the returned children's devices, at any age; null when there is none. */
+    /** Newest stored counter sample, of any delta_state, among the returned children's devices, at any age; null when there is none. */
     countersReadAt: number | null;
     children: DeviceCoverageChildDTO[];
 }

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
+import { ActivityStore } from '../src/activity-store.ts';
 import { Auth, issueOperatorBootstrap } from '../src/auth.ts';
 import { appServer } from '../src/http.ts';
 import { buildDeviceCoverage, readDeviceCoverage } from '../src/device-coverage.ts';
@@ -21,10 +22,10 @@ function child(f: Fixture, id: string): void {
 function device(f: Fixture, person: string, id: string, mac: string, state = 'active'): void {
     f.store.run("INSERT INTO devices(id,person_id,label,identifier_kind,identifier,state,created_at) VALUES(?,?,?,'mac',?,?,?)", id, person, `Label ${id}`, mac, state, f.now());
 }
-function sample(f: Fixture, person: string, mac: string, at: number, state: 'valid' | 'baseline' | 'reset' | 'gap' = 'valid'): void {
+function sample(f: Fixture, person: string, mac: string, at: number, state: 'valid' | 'baseline' | 'reset' | 'gap' = 'valid', bytes = 500): void {
     const valid = state === 'valid';
     f.store.run("INSERT INTO activity_samples(person_id,mac,sampled_at,router_epoch,counter_epoch,offload,tx_bytes,rx_bytes,blocked_packets,delta_state,interval_seconds,delta_bytes,delta_blocked) VALUES(?,?,?,1,1,'off',1,1,0,?,?,?,?)",
-        person, mac, at, state, valid ? 30 : null, valid ? 0 : null, valid ? 0 : null);
+        person, mac, at, state, valid ? 30 : null, valid ? bytes : null, valid ? 0 : null);
 }
 function stable(f: Fixture, mac: string, confirmed: 0 | 1, generation = f.config.router.generation): void {
     f.store.run('INSERT INTO inventory_devices(generation,mac,ipv4_json,hostname,source,first_seen,last_seen) VALUES(?,?,?,?,?,?,?)', generation, mac, '[]', null, 'lease', f.now(), f.now());
@@ -38,16 +39,17 @@ async function household(f: Fixture): Promise<void> {
     f.router.policy = normalizePolicy({version: 1, revision: 1, people: [{id: 'pilot', macs: [PILOT]}, {id: 'kid2', macs: [FIXED]}], pauses: [], schedules: []}, f.config.protectedMacs);
     await f.observe();
 }
+const unread = {lastRead: null, lastMeasured: null, lastTraffic: null};
 const admin = {...actor, personIds: ['pilot', 'kid2', 'kid3']};
-const empty = {inRouterRules: 0, notInRouterRules: 0, unknown: 0, countedLastDay: 0, noRecentCount: 0, changingAddress: 0, devices: 0};
+const empty = {inRouterRules: 0, notInRouterRules: 0, unknown: 0, countedLastDay: 0, noRecentCount: 0, unmeasuredLastDay: 0, changingAddress: 0, devices: 0};
 
 test('counts per child: routed, pending enrol, changing address, no device; counters never read is null', async () => {
     const f = integrationFixture();
     try {
         await household(f);
         assert.deepEqual(readDeviceCoverage(f.policy, admin), {generatedAt: f.now(), countersReadAt: null, children: [
-            {personId: 'pilot', ...empty, devices: 1, inRouterRules: 1, noRecentCount: 1, changingAddress: 1},
-            {personId: 'kid2', ...empty, devices: 2, inRouterRules: 1, notInRouterRules: 1, noRecentCount: 2, changingAddress: 1},
+            {personId: 'pilot', ...empty, devices: 1, inRouterRules: 1, noRecentCount: 1, unmeasuredLastDay: 1, changingAddress: 1},
+            {personId: 'kid2', ...empty, devices: 2, inRouterRules: 1, notInRouterRules: 1, noRecentCount: 2, unmeasuredLastDay: 2, changingAddress: 1},
             {personId: 'kid3', ...empty},
         ]});
     } finally { f.cleanup(); }
@@ -55,9 +57,9 @@ test('counts per child: routed, pending enrol, changing address, no device; coun
 
 test('only an active device the router holds is in the rules: pending add, move and removal are not', () => {
     const counts = buildDeviceCoverage({generatedAt: 100, routerUsable: true, children: [{personId: 'pilot', routed: [PILOT, SPARE, FIXED],
-        devices: (['active', 'enrolling', 'moving', 'removing'] as const).map((state, i) => ({mac: [PILOT, SPARE, FIXED, OTHER][i], state, lastSample: null, stableConfirmed: false}))}]});
+        devices: (['active', 'enrolling', 'moving', 'removing'] as const).map((state, i) => ({mac: [PILOT, SPARE, FIXED, OTHER][i], state, ...unread, stableConfirmed: false}))}]});
     assert.deepEqual([counts.children[0].inRouterRules, counts.children[0].notInRouterRules, counts.children[0].unknown], [1, 3, 0]);
-    const absent = buildDeviceCoverage({generatedAt: 100, routerUsable: true, children: [{personId: 'pilot', routed: [], devices: [{mac: PILOT, state: 'active', lastSample: null, stableConfirmed: false}]}]});
+    const absent = buildDeviceCoverage({generatedAt: 100, routerUsable: true, children: [{personId: 'pilot', routed: [], devices: [{mac: PILOT, state: 'active', ...unread, stableConfirmed: false}]}]});
     assert.equal(absent.children[0].notInRouterRules, 1);
 });
 
@@ -100,24 +102,57 @@ test('only children in the viewer scope are counted, and only theirs set counter
     } finally { f.cleanup(); }
 });
 
-test('counted in the last day: valid samples newer than 24 hours, for this child and this address only', async () => {
+test('counted in the last day: valid samples with bytes moved, newer than 24 hours, for this child and this address only', async () => {
     const f = integrationFixture();
     try {
         await household(f);
-        const day = 86400, counted = () => readDeviceCoverage(f.policy, admin).children.map(c => [c.countedLastDay, c.noRecentCount]);
-        sample(f, 'pilot', PILOT, f.now() - 10, 'baseline');
-        sample(f, 'pilot', PILOT, f.now() - 9, 'gap');
-        sample(f, 'pilot', PILOT, f.now() - 8, 'reset');
+        const day = 86400, read = () => readDeviceCoverage(f.policy, admin);
+        const counted = () => read().children.map(c => [c.countedLastDay, c.noRecentCount, c.unmeasuredLastDay]);
         sample(f, 'kid2', PILOT, f.now() - 7); // another child's row for the pilot's address
         sample(f, 'pilot', FIXED, f.now() - 6); // the pilot's row for another child's address
-        assert.deepEqual(counted(), [[0, 1], [0, 2], [0, 0]]);
-        assert.equal(readDeviceCoverage(f.policy, admin).countersReadAt, null);
+        assert.deepEqual(counted(), [[0, 1, 1], [0, 2, 2], [0, 0, 0]]);
+        assert.equal(read().countersReadAt, null);
         sample(f, 'pilot', PILOT, f.now() - day);
-        assert.deepEqual(counted()[0], [0, 1], 'exactly 24 hours old is not recent');
-        assert.equal(readDeviceCoverage(f.policy, admin).countersReadAt, f.now() - day, 'the newest valid sample at any age');
-        sample(f, 'pilot', PILOT, f.now() - day + 1);
-        assert.deepEqual(counted()[0], [1, 0]);
+        assert.deepEqual(counted()[0], [0, 1, 1], 'exactly 24 hours old is not recent');
+        assert.equal(read().countersReadAt, f.now() - day, 'the newest sample at any age');
+        sample(f, 'pilot', PILOT, f.now() - day + 1, 'valid', 0);
+        assert.deepEqual(counted()[0], [0, 1, 0], 'measured, and nothing moved');
+        sample(f, 'pilot', PILOT, f.now() - day + 2, 'valid', 1);
+        assert.deepEqual(counted()[0], [1, 0, 0]);
     } finally { f.cleanup(); }
+});
+
+test('baseline, gap and reset rows are reads of the counters but measure no traffic', async () => {
+    for (const state of ['baseline', 'gap', 'reset'] as const) {
+        const f = integrationFixture();
+        try {
+            await household(f);
+            sample(f, 'pilot', PILOT, f.now() - 9, state);
+            const response = readDeviceCoverage(f.policy, admin), [pilot] = response.children;
+            assert.equal(response.countersReadAt, f.now() - 9, state);
+            assert.deepEqual([pilot.countedLastDay, pilot.unmeasuredLastDay], [0, 1], state);
+            sample(f, 'pilot', PILOT, f.now() - 100);
+            const mixed = readDeviceCoverage(f.policy, admin);
+            assert.equal(mixed.countersReadAt, f.now() - 9, 'a later ' + state + ' row is the last read');
+            assert.equal(mixed.children[0].countedLastDay, 1);
+        } finally { f.cleanup(); }
+    }
+});
+
+test('through ingest: unchanged counters are not traffic, and spaced polls still count as read', async () => {
+    const polls = (at: number, tx: number) => ({version: 1, router_epoch: 1, counter_epoch: 1, offload: 'off', errors: [],
+        devices: [{person: 'pilot', mac: PILOT, tx_bytes: tx, rx_bytes: 0, tx_packets: 0, rx_packets: 0, blocked_packets: 0, ip: null, neighbor: 'ABSENT'}], at});
+    for (const [spacing, moved, expected] of [[30, 0, [0, 1, 0]], [3600, 5_000_000, [0, 1, 1]], [30, 500, [1, 0, 0]]] as const) {
+        const f = integrationFixture();
+        try {
+            await household(f);
+            const activity = new ActivityStore(f.store, {now: f.now});
+            for (const {at, ...poll} of [polls(f.now() - spacing, 1000), polls(f.now(), 1000 + moved)]) assert.equal(activity.ingest(poll, at).stored, 1);
+            const response = readDeviceCoverage(f.policy, admin), [pilot] = response.children;
+            assert.equal(response.countersReadAt, f.now());
+            assert.deepEqual([pilot.countedLastDay, pilot.noRecentCount, pilot.unmeasuredLastDay], expected, `${spacing}s, ${moved} bytes`);
+        } finally { f.cleanup(); }
+    }
 });
 
 test('a private address is changing until this generation has a stable confirmation', async () => {
@@ -148,7 +183,7 @@ test('the response holds integers and child ids only, and reading writes nothing
         assert.doesNotMatch(text, MAC_PATTERN);
         assert.doesNotMatch(text, /Label|Explicit|192\.168/);
         for (const c of response.children) {
-            assert.deepEqual(Object.keys(c).sort(), ['changingAddress', 'countedLastDay', 'devices', 'inRouterRules', 'noRecentCount', 'notInRouterRules', 'personId', 'unknown']);
+            assert.deepEqual(Object.keys(c).sort(), ['changingAddress', 'countedLastDay', 'devices', 'inRouterRules', 'noRecentCount', 'notInRouterRules', 'personId', 'unknown', 'unmeasuredLastDay']);
             for (const [key, value] of Object.entries(c)) if (key !== 'personId') assert.ok(Number.isSafeInteger(value) && (value as number) >= 0, key);
             assert.equal(c.inRouterRules + c.notInRouterRules + c.unknown, c.devices);
             assert.equal(c.countedLastDay + c.noRecentCount, c.devices);

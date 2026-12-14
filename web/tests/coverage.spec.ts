@@ -15,8 +15,10 @@ function addEmptyChild(f: World) {
   f.store.run("INSERT INTO people(id,name,kind,active,created_at) VALUES('kid4',?,'child',1,?)", 'Kid with a very long name that has to wrap on a narrow phone screen', f.now());
   f.store.run('UPDATE accounts SET person_ids=? WHERE id=?', JSON.stringify(['pilot', 'kid2', 'kid3', 'kid4']), 'operator');
 }
-function sample(f: World, person: string, mac: string, at: number) {
-  f.store.run("INSERT INTO activity_samples(person_id,mac,sampled_at,router_epoch,counter_epoch,offload,tx_bytes,rx_bytes,blocked_packets,delta_state,interval_seconds,delta_bytes,delta_blocked) VALUES(?,?,?,1,1,'off',1,1,0,'valid',30,0,0)", person, mac, at);
+function sample(f: World, person: string, mac: string, at: number, bytes: number | null = 500) {
+  const valid = bytes !== null;
+  f.store.run("INSERT INTO activity_samples(person_id,mac,sampled_at,router_epoch,counter_epoch,offload,tx_bytes,rx_bytes,blocked_packets,delta_state,interval_seconds,delta_bytes,delta_blocked) VALUES(?,?,?,1,1,'off',1,1,0,?,?,?,?)",
+    person, mac, at, valid ? 'valid' : 'gap', valid ? 30 : null, bytes, valid ? 0 : null);
 }
 async function openMore(page: Page) { await page.locator('#tab-more').click(); }
 
@@ -57,16 +59,25 @@ test('a parent sees only their children, with counted traffic and devices outsid
   f.config.deviceCoverage = { enabled: true };
   f.store.run("INSERT INTO devices(id,person_id,label,identifier_kind,identifier,state,created_at) VALUES('d_extra','kid2','Extra','mac','00:10:20:30:40:52','active',?)", f.now());
   sample(f, 'pilot', SEED, f.now() - 60);
-  sample(f, 'kid2', K2, f.now() - 2 * 86400);
+  sample(f, 'kid2', K2, f.now() - 60, 0);
   await signIn(page, f, 'parent');
   await openMore(page);
   await expect(rows(page, 'pilot')).toHaveText(['1 device', "In the router's rules: 1 of 1", 'Traffic counted in the last day: 1 of 1', 'Using a changing Wi-Fi address: 1']);
-  await expect(rows(page, 'kid2')).toHaveText(['2 devices', "In the router's rules: 1 of 2", 'Traffic counted in the last day: 0 of 2', "Not in the router's rules: 1", 'Using a changing Wi-Fi address: 1']);
+  await expect(rows(page, 'kid2')).toHaveText(['2 devices', "In the router's rules: 1 of 2", 'Traffic counted in the last day: 0 of 2', 'Traffic could not be measured: 1', "Not in the router's rules: 1", 'Using a changing Wi-Fi address: 1']);
   await expect(child(page, 'kid3')).toHaveCount(0);
   await expect(panel(page)).not.toContainText(NAMES.kid3);
   await expect(panel(page).locator('[data-counters]')).toContainText('Traffic counters last read');
   expect(await panel(page).innerText()).not.toMatch(MAC_PATTERN);
   expect(await noHorizontalScroll(page)).toBe(true);
+});
+
+test('counters read without a measurable interval say so, never that they were not read or 0 of N', async ({ page, integration: f }) => {
+  f.config.deviceCoverage = { enabled: true };
+  sample(f, 'pilot', SEED, f.now() - 60, null);
+  await signIn(page, f, 'parent');
+  await openMore(page);
+  await expect(panel(page).locator('[data-counters]')).toContainText('Traffic counters last read');
+  await expect(rows(page, 'pilot')).toHaveText(['1 device', "In the router's rules: 1 of 1", 'Traffic in the last day could not be measured', 'Using a changing Wi-Fi address: 1']);
 });
 
 test('an unhealthy router shows unknown, and a later status read updates the counts', async ({ page, integration: f }) => {

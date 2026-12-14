@@ -1,8 +1,9 @@
-// Device coverage: per child, how many added devices the router lists and how many had traffic counted in the last day. Counts only.
+// Device coverage: per child, how many added devices the router lists and how many had traffic counted in the last day. Counts only. A device
+// whose counter did not move is not counted, and one that could not be measured is said so.
 // The panel exists only while GET /people says deviceCoverage is on. Nothing is persisted, it is emptied offline and on a session
 // change, and all text is set with textContent. A counter that was never read is said so, never shown as a zero.
 const LIMITS = "Counts only devices added to a child. Mobile data, hotspots, guest Wi-Fi and VPNs are not covered. Download counting is IPv4 only and can undercount. In the router's rules is what the router reports, not a test of blocking. Unverified on this router.";
-const FIELDS = ['devices', 'inRouterRules', 'notInRouterRules', 'unknown', 'countedLastDay', 'changingAddress'];
+const FIELDS = ['devices', 'inRouterRules', 'notInRouterRules', 'unknown', 'countedLastDay', 'unmeasuredLastDay', 'changingAddress'];
 const EXCEPTIONS = [['notInRouterRules', "Not in the router's rules"], ['unknown', 'Router status unknown'], ['changingAddress', 'Using a changing Wi-Fi address']];
 
 function el(tag, props = {}, ...children) {
@@ -22,10 +23,16 @@ const when = (epoch) => new Date(epoch * 1000).toLocaleString(undefined, { month
 function childRows(child, counted) {
   const row = (name, text) => el('p', { 'data-row': name, textContent: text });
   if (child.devices === 0) return [row('devices', 'No device added')];
+  // Measuring takes two reads close together. With none for any device, "0 of N" would claim more than is known.
+  const unmeasured = child.unmeasuredLastDay;
+  const traffic = unmeasured >= child.devices
+    ? [row('countedLastDay', 'Traffic in the last day could not be measured')]
+    : [row('countedLastDay', `Traffic counted in the last day: ${child.countedLastDay} of ${child.devices}`),
+      ...(unmeasured > 0 ? [row('unmeasuredLastDay', `Traffic could not be measured: ${unmeasured}`)] : [])];
   return [
     row('devices', `${child.devices} ${child.devices === 1 ? 'device' : 'devices'}`),
     row('inRouterRules', `In the router's rules: ${child.inRouterRules} of ${child.devices}`),
-    ...(counted ? [row('countedLastDay', `Traffic counted in the last day: ${child.countedLastDay} of ${child.devices}`)] : []),
+    ...(counted ? traffic : []),
     ...EXCEPTIONS.filter(([name]) => child[name] > 0).map(([name, label]) => row(name, `${label}: ${child[name]}`)),
   ];
 }

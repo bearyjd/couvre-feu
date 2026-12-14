@@ -7,10 +7,16 @@ import { activeChildren, devicesOf } from './integration-children.ts';
 import type { DeviceRow } from './integration-children.ts';
 import type { IntegrationPolicy } from './integration-policy.ts';
 
-/** A device is counted when it has a valid counter sample newer than this. */
+/** How far back a measured interval (a 'valid' sample) says anything about a device's traffic. */
 export const COVERAGE_WINDOW_SECONDS = 86400;
 
-interface CoverageDevice { mac: string; state: DeviceRow['state']; lastSample: number | null; stableConfirmed: boolean }
+/**
+ * Newest sample times of one device. `lastRead`: any stored sample, whatever its delta_state. `lastMeasured`: a 'valid' one, the only
+ * kind that says what moved between two reads. `lastTraffic`: a 'valid' one with bytes moved. The router reports every configured
+ * device, idle or not, so a sample alone is never traffic.
+ */
+interface CoverageSamples { lastRead: number | null; lastMeasured: number | null; lastTraffic: number | null }
+interface CoverageDevice extends CoverageSamples { mac: string; state: DeviceRow['state']; stableConfirmed: boolean }
 export interface CoverageInput {
     generatedAt: number;
     /** False when the router observation is not fresh and healthy: nothing can then be said about its rules. */
@@ -24,10 +30,12 @@ export function buildDeviceCoverage({generatedAt, routerUsable, children}: Cover
     const counted = children.map(({personId, routed, devices}) => {
         const count = (test: (d: CoverageDevice) => boolean) => devices.filter(test).length;
         const inRouterRules = routerUsable ? count(d => d.state === 'active' && routed.includes(d.mac)) : 0;
-        const countedLastDay = count(d => d.lastSample !== null && d.lastSample > generatedAt - COVERAGE_WINDOW_SECONDS);
-        for (const d of devices) if (d.lastSample !== null && (countersReadAt === null || d.lastSample > countersReadAt)) countersReadAt = d.lastSample;
+        const recent = (at: number | null) => at !== null && at > generatedAt - COVERAGE_WINDOW_SECONDS;
+        const countedLastDay = count(d => recent(d.lastTraffic));
+        for (const d of devices) if (d.lastRead !== null && (countersReadAt === null || d.lastRead > countersReadAt)) countersReadAt = d.lastRead;
         return {personId, devices: devices.length, inRouterRules, notInRouterRules: routerUsable ? devices.length - inRouterRules : 0,
             unknown: routerUsable ? 0 : devices.length, countedLastDay, noRecentCount: devices.length - countedLastDay,
+            unmeasuredLastDay: count(d => !recent(d.lastMeasured)),
             changingAddress: count(d => isPrivateAddress(d.mac) && !d.stableConfirmed)};
     });
     return {generatedAt, countersReadAt, children: counted};
@@ -39,11 +47,14 @@ export function buildDeviceCoverage({generatedAt, routerUsable, children}: Cover
 export function readDeviceCoverage(policy: IntegrationPolicy, actor: Actor): DeviceCoverageDTO {
     const {store} = policy, observed = store.observation().value;
     const stable = new Set(store.all<{mac: string}>('SELECT mac FROM inventory_decisions WHERE generation=? AND stable_confirmed=1', store.config.router.generation).map(r => r.mac));
-    const lastSample = (person: string, mac: string) => store.get<{at: number | null}>("SELECT MAX(sampled_at) AS at FROM activity_samples WHERE person_id=? AND mac=? AND delta_state='valid'", person, mac)!.at;
+    const samples = (person: string, mac: string) => store.get<CoverageSamples>(`SELECT MAX(sampled_at) AS lastRead,
+            MAX(CASE WHEN delta_state='valid' THEN sampled_at END) AS lastMeasured,
+            MAX(CASE WHEN delta_state='valid' AND delta_bytes>0 THEN sampled_at END) AS lastTraffic
+        FROM activity_samples WHERE person_id=? AND mac=?`, person, mac)!;
     return buildDeviceCoverage({generatedAt: policy.now(), routerUsable: policy.routerHealthy(),
         children: activeChildren(store).filter(child => actor.personIds.includes(child.id)).map(child => ({
             personId: child.id,
             routed: observed?.acceptedPolicy.people.find(p => p.id === child.id)?.macs ?? [],
-            devices: devicesOf(store, child.id).map(d => ({mac: d.identifier, state: d.state, lastSample: lastSample(child.id, d.identifier), stableConfirmed: stable.has(d.identifier)})),
+            devices: devicesOf(store, child.id).map(d => ({mac: d.identifier, state: d.state, ...samples(child.id, d.identifier), stableConfirmed: stable.has(d.identifier)})),
         }))});
 }

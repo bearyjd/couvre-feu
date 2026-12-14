@@ -164,7 +164,7 @@ The response contains `period: {start, end}` in Unix seconds and `counts: {reque
 
 Integration installations can opt in with `"deviceCoverage": {"enabled": true}` (strict object, `invalid_device_coverage`; absent or `false` is off). Off: `GET /coverage` is `404 route_not_found`, `GET /people` is unchanged and the page shows no panel. On: `GET /people` adds `deviceCoverage: true`, and any signed-in parent or admin may read `GET /coverage`, limited to the active children (and device groups) in their own scope. It is read-only: no router call, no database write (it does not run the activity report, which purges rows).
 
-The response is `{generatedAt, countersReadAt, children: [{personId, devices, inRouterRules, notInRouterRules, unknown, countedLastDay, noRecentCount, changingAddress}]}` with `Cache-Control: no-store`. It carries child ids and integers only: never a MAC, label, vendor, hostname or IP.
+The response is `{generatedAt, countersReadAt, children: [{personId, devices, inRouterRules, notInRouterRules, unknown, countedLastDay, noRecentCount, unmeasuredLastDay, changingAddress}]}` with `Cache-Control: no-store`. It carries child ids and integers only: never a MAC, label, vendor, hostname or IP.
 
 | Field | Meaning |
 |---|---|
@@ -172,11 +172,12 @@ The response is `{generatedAt, countersReadAt, children: [{personId, devices, in
 | `inRouterRules` | Active devices whose address is under this child in the router's accepted policy. It is what the router reports, not a test of blocking |
 | `notInRouterRules` | Every other device, including a pending add, move or removal |
 | `unknown` | All of the child's devices when the router observation is not fresh (30 seconds) and healthy: an observation error, a router-reported error, drift or an unconfirmed runtime |
-| `countedLastDay` | Devices with a valid activity counter sample for this child and address newer than 24 hours (exactly 24 hours old does not count) |
+| `countedLastDay` | Devices whose traffic counter rose over a measured interval (a `valid` sample with `delta_bytes > 0`) for this child and address newer than 24 hours (exactly 24 hours old does not count). The router reports every configured device, idle or not, so a read alone is not traffic. A counted device can still use other networks |
+| `unmeasuredLastDay` | Devices with no `valid` sample in that window, so nothing is known about their traffic. A `valid` sample needs two reads no more than 90 seconds apart with no counter reset |
 | `changingAddress` | A private (locally administered) address with no stable confirmation for the current router generation |
-| `countersReadAt` | The newest valid sample among the returned children's devices, at any age; `null` when there is none |
+| `countersReadAt` | The newest stored sample, of any `delta_state` (`baseline`, `gap` and `reset` included), among the returned children's devices, at any age; `null` when there is none |
 
-Counters are read only by an operator-permitted `activity` poll on the real integration ([activity service](activity-service.md)), so `countersReadAt` is normally `null` or old. The panel (`web/public/coverage.js`, More > Device coverage, `#more/coverage`) then says "Traffic counters have not been read" (or when they last were); it is never shown as a device fault or as no activity. It reloads with each status read, is emptied offline and on a session change, and stores nothing.
+Counters are read only by an operator-permitted `activity` poll on the real integration ([activity service](activity-service.md)), so `countersReadAt` is normally `null` or old, and reads are normally too far apart to measure anything. The panel (`web/public/coverage.js`, More > Device coverage, `#more/coverage`) then says "Traffic counters have not been read" (or when they last were), and "Traffic in the last day could not be measured" for a child with no measured device, never "0 of N"; neither is shown as a device fault or as no activity. It reloads with each status read, is emptied offline and on a session change, and stores nothing.
 
 Limits: only devices added to a child are counted. Mobile data, hotspots, guest Wi-Fi and VPNs are not covered, download counting is IPv4 only and can undercount, and nothing here detects a bypass. The `possible_bypass` alert rule is still not fed by anything.
 
