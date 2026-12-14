@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SCOPE_DISPATCH_KEEP, SCOPE_DISPATCH_RETENTION_SECONDS, ScopeApplyStore } from '../src/integration-scope-apply.ts';
 import { wireIntegration } from '../src/integration-wiring.ts';
+import { IntegrationStore } from '../src/integration-db.ts';
+import { rebindIntegration } from '../src/integration-rebind.ts';
 import { actor, integrationFixture } from './fixtures/integration.ts';
 
 const DAY = 86400;
@@ -50,6 +52,28 @@ test('nothing is removed while an old change is still queued, sent or unknown', 
         assert.equal(f.applies.prune(), 0);
         assert.equal(f.batches('scope').length, before);
     } finally { f.cleanup(); }
+});
+
+test('a change left unsettled by an earlier router generation does not stop pruning after a rebind', () => {
+    const f = fixture();
+    let reopened: IntegrationStore | undefined;
+    try {
+        const old = SCOPE_DISPATCH_RETENTION_SECONDS + DAY;
+        for (let i = 0; i < SCOPE_DISPATCH_KEEP + 2; i++) f.record('scope', old + i);
+        const sent = f.applies.queue(actor, {action: 'add', mac: '02:aa:bb:cc:dd:02', personId: 'pilot'});
+        f.applies.claim(sent.id); f.applies.settleTransport(sent.id, 'possible', 'router_timeout');
+        const waiting = f.applies.queue(actor, {action: 'add', mac: '02:aa:bb:cc:dd:01', personId: 'pilot'});
+        f.store.stopDispatch(f.now());
+        const next = {...f.config, router: {...f.config.router, generation: 'e'.repeat(64)}, manifestDigest: 'f'.repeat(64), targetDigest: '9'.repeat(64)};
+        rebindIntegration(f.store, next, f.config.manifestDigest, next.manifestDigest, f.now());
+        reopened = new IntegrationStore(next);
+        const applies = new ScopeApplyStore(reopened, f.now);
+        f.advance(old);
+        // Nothing in the new generation will ever settle these two rows.
+        applies.recoverStale(); applies.observe([]);
+        assert.deepEqual([applies.get(waiting.id)!.state, applies.get(sent.id)!.state], ['queued', 'unknown']);
+        assert.equal(applies.prune(), 2);
+    } finally { reopened?.close(); f.cleanup(); }
 });
 
 test('scope_applies rows are never pruned, and the hourly wiring prune covers the scope records', () => {
