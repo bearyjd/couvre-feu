@@ -35,6 +35,14 @@ export const DOH_PROVIDERS: readonly DohProvider[] = Object.freeze([
         ipv6: ['2a0d:2a00:1::', '2a0d:2a00:2::', '2a0d:2a00:1::1', '2a0d:2a00:2::1', '2a0d:2a00:1::2', '2a0d:2a00:2::2']}
 ].map(p => Object.freeze({...p, ipv4: Object.freeze([...p.ipv4]), ipv6: Object.freeze([...p.ipv6])})));
 
+const REVIEW_AFTER_SECONDS = 92 * 86400;
+/** The quarterly hand re-check of the list (docs/dns-hardening.md): due 92 days after the oldest `verified` date, from 00:00 UTC. `now` is epoch seconds. */
+export function dohListReview(now: number): {verifiedOn: string; dueOn: string; due: boolean} {
+    const verifiedOn = DOH_PROVIDERS.map(p => p.verified).sort()[0];
+    const due = Date.parse(`${verifiedOn}T00:00:00Z`) / 1000 + REVIEW_AFTER_SECONDS;
+    return {verifiedOn, dueOn: new Date(due * 1000).toISOString().slice(0, 10), due: now >= due};
+}
+
 export const unique = (items: readonly string[]): readonly string[] => Object.freeze([...new Set(items)].sort());
 export const DOH_IPV4: readonly string[] = unique(DOH_PROVIDERS.flatMap(p => p.ipv4));
 export const DOH_IPV6: readonly string[] = unique(DOH_PROVIDERS.flatMap(p => p.ipv6));

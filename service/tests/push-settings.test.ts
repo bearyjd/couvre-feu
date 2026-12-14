@@ -5,6 +5,7 @@ import { freePort } from './free-port.ts';
 import { integrationFixture } from './fixtures/integration.ts';
 import { Auth, issueOperatorBootstrap } from '../src/auth.ts';
 import { appServer } from '../src/http.ts';
+import type { IntegrationStore } from '../src/integration-db.ts';
 import { PushSettings, TEST_COOLDOWN_SECONDS } from '../src/push-settings.ts';
 import { NtfyPush, ntfySettings, pushText } from '../src/push-sender.ts';
 import { TestAuthenticator } from './authenticator.ts';
@@ -15,7 +16,7 @@ const utc = (...a: [number, number, number, number]) => Date.UTC(a[0], a[1] - 1,
 const DAYTIME = utc(2026, 11, 25, 17), NIGHT = utc(2026, 11, 25, 5);
 
 interface Sent { url: string; body: string; headers: Record<string, string> }
-async function world(options: {enabled?: boolean; configured?: boolean; status?: number; now?: {value: number}; failReason?: string} = {}) {
+async function world(options: {enabled?: boolean; configured?: boolean; status?: number; now?: {value: number}; failReason?: string; digestEnabled?: boolean; db?: Pick<typeof IntegrationStore.prototype, 'get'>} = {}) {
     const f = integrationFixture(), port = await freePort(), origin = `http://localhost:${port}`;
     const auth = new Auth(f.store, origin, f.now, {provenance: f.config.provenance, rpName: 'Private integration test'});
     const sent: Sent[] = [], logs: string[] = [], clock = options.now ?? {value: DAYTIME};
@@ -25,7 +26,7 @@ async function world(options: {enabled?: boolean; configured?: boolean; status?:
     }) as unknown as typeof fetch;
     const sender = options.configured === false ? null : new NtfyPush(ntfySettings({COUVRE_NTFY_URL: URL_TEXT, COUVRE_NTFY_TOPIC: TOPIC, COUVRE_NTFY_TOKEN: TOKEN}), origin, {fetch: fakeFetch, maxAttempts: 1, log: line => logs.push(String(line))});
     const stub = options.failReason === undefined ? null : {send: async () => { sent.push({url: 'stub', body: '', headers: {}}); return {ok: false, attempts: 1, reason: options.failReason as string}; }} as unknown as NtfyPush;
-    const push = options.enabled === false ? undefined : new PushSettings(stub ?? sender, () => clock.value);
+    const push = options.enabled === false ? undefined : new PushSettings(stub ?? sender, () => clock.value, {digestEnabled: options.digestEnabled, db: options.db ?? f.store});
     const server = appServer(auth, f.policy, {...f.config, port, origin, host: `localhost:${port}`}, undefined, undefined, undefined, f.worker.inventory, undefined, undefined, push);
     server.listen(port, '127.0.0.1'); await once(server, 'listening');
     async function client(account: string) {
@@ -46,7 +47,7 @@ async function world(options: {enabled?: boolean; configured?: boolean; status?:
     }
     const anonymous = (method: string, path: string, headers: Record<string, string> = {}) => fetch(origin + path, {method, headers: {Origin: origin, 'Content-Type': 'application/json', ...headers}, ...(method === 'POST' ? {body: '{}'} : {})}).then(async r => ({status: r.status, text: await r.text()}));
     const cleanup = async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); f.cleanup(); };
-    return {client, anonymous, origin, sent, logs, clock, cleanup};
+    return {client, anonymous, origin, sent, logs, clock, cleanup, store: f.store};
 }
 const noSecrets = (text: string) => { for (const s of SECRETS) assert.ok(!text.includes(s), `leaked ${s}`); assert.ok(!/delivered/i.test(text)); };
 
@@ -78,7 +79,8 @@ test('GET snapshot: fixed shape, held kinds imported, no secrets', async () => {
         const {push} = r.body;
         assert.deepEqual(push, {provider: 'ntfy', configured: true,
             quietHours: {start: '21:00', end: '07:00', zone: 'America/New_York', activeNow: false}, heldKinds: ['time_request_pending', 'repeated_blocked_attempts'],
-            digest: {audience: 'admins', day: 'sunday', time: '18:00', zone: 'America/New_York'}});
+            digest: {enabled: false, audience: 'admins', day: 'sunday', time: '18:00', zone: 'America/New_York'},
+            last: {alert: {sentAt: null, failedAt: null}, digest: {sentAt: null, failedAt: null}}});
         noSecrets(r.text);
         w.clock.value = NIGHT;
         assert.equal((await admin.get()).body.push.quietHours.activeNow, true);
@@ -88,6 +90,35 @@ test('GET snapshot: fixed shape, held kinds imported, no secrets', async () => {
 test('GET reports configured:false when ntfy settings are absent', async () => {
     const w = await world({configured: false});
     try { assert.equal((await (await w.client('operator')).get()).body.push.configured, false); } finally { await w.cleanup(); }
+});
+
+test('GET digest.enabled reports the digest flag', async () => {
+    for (const digestEnabled of [true, false]) {
+        const w = await world({digestEnabled});
+        try { assert.equal((await (await w.client('operator')).get()).body.push.digest.enabled, digestEnabled); } finally { await w.cleanup(); }
+    }
+});
+
+test('GET last: the recorded epochs only, never anything else from the table', async () => {
+    const w = await world();
+    try {
+        const admin = await w.client('operator');
+        w.store.run('CREATE TABLE notify_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT');
+        for (const [key, value] of [['alert_push_id', 7], ['last_alert_sent_at', DAYTIME], ['last_digest_failed_at', DAYTIME - 60]] as const) w.store.run('INSERT INTO notify_state(key,value) VALUES(?,?)', key, value);
+        const r = await admin.get();
+        assert.deepEqual(r.body.push.last, {alert: {sentAt: DAYTIME, failedAt: null}, digest: {sentAt: null, failedAt: DAYTIME - 60}});
+        noSecrets(r.text);
+    } finally { await w.cleanup(); }
+});
+
+test('GET last: a read error gives null, not a failed request', async () => {
+    const w = await world({db: {get: () => { throw new Error(`disk detail ${TOPIC}`); }}});
+    try {
+        const r = await (await w.client('operator')).get();
+        assert.equal(r.status, 200);
+        assert.deepEqual(r.body.push.last, {alert: {sentAt: null, failedAt: null}, digest: {sentAt: null, failedAt: null}});
+        noSecrets(r.text);
+    } finally { await w.cleanup(); }
 });
 
 test('POST needs CSRF', async () => {

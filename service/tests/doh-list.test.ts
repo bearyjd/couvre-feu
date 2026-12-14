@@ -6,8 +6,12 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createServer, isIP } from 'node:net';
 import { once } from 'node:events';
-import { DOH_IPV4, DOH_IPV6, DOH_PROVIDERS, DOH_RETIRED_IPV4, DOH_RETIRED_IPV6, mergeStaticDoh, protectedAddressesOf, reconcileStaticDoh, unique } from '../src/doh-list.ts';
+import { DOH_IPV4, DOH_IPV6, DOH_PROVIDERS, DOH_RETIRED_IPV4, DOH_RETIRED_IPV6, mergeStaticDoh, protectedAddressesOf, reconcileStaticDoh, unique, dohListReview } from '../src/doh-list.ts';
 import { integrationConfig } from '../src/integration-config.ts';
+import { Auth, issueOperatorBootstrap } from '../src/auth.ts';
+import { appServer } from '../src/http.ts';
+import { TestAuthenticator } from './authenticator.ts';
+import { freePort } from './free-port.ts';
 import { canonicalIPv6, normalizePolicy } from '../../shared/src/router-schema.ts';
 import type { RouterPolicy } from '../../shared/src/router-schema.ts';
 import { integrationFixture, testConfig } from './fixtures/integration.ts';
@@ -279,4 +283,44 @@ test('manifest dnsHardening: absent is OFF; strict {dohList: boolean}', async ()
         }
         for (const dnsHardening of [{dohList: 'true'}, {dohList: 1}, {}, {dohList: true, extra: 1}, {enabled: true}, true, null, []]) { save({...manifest, dnsHardening}); assert.throws(() => integrationConfig(path)); }
     } finally { socket.close(); rmSync(dir, {recursive: true, force: true}); }
+});
+
+const DUE = Date.UTC(2027, 0, 27) / 1000;
+
+test('quarterly review: the oldest verified date plus 92 days, due from that instant', () => {
+    assert.equal(DOH_PROVIDERS.map(p => p.verified).sort()[0], '2026-10-27', 'update the dates below with the list');
+    assert.deepEqual(dohListReview(DUE - 1), {verifiedOn: '2026-10-27', dueOn: '2027-01-27', due: false});
+    assert.deepEqual(dohListReview(DUE), {verifiedOn: '2026-10-27', dueOn: '2027-01-27', due: true});
+    assert.equal(dohListReview(DUE + 400 * 86400).due, true);
+});
+
+async function peopleAs(account: 'operator' | 'parent', dohList: boolean | undefined, at: number) {
+    const f = integrationFixture(), port = await freePort(), origin = `http://localhost:${port}`;
+    if (dohList !== undefined) f.config.dnsHardening = {dohList};
+    f.advance(at - f.now());
+    const auth = new Auth(f.store, origin, f.now, {provenance: f.config.provenance, rpName: 'Private integration test'});
+    const server = appServer(auth, f.policy, {...f.config, port, origin, host: `localhost:${port}`});
+    server.listen(port, '127.0.0.1'); await once(server, 'listening');
+    try {
+        const jar = new Map<string, string>(); let csrf = '';
+        const call = async (method: string, path: string, input?: unknown) => {
+            const response = await fetch(origin + path, {method, headers: {Origin: origin, Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; '), 'X-CSRF-Token': csrf, 'Content-Type': 'application/json'}, ...(input === undefined ? {} : {body: JSON.stringify(input)})});
+            for (const entry of response.headers.getSetCookie()) { const [k, v] = entry.split(';')[0].split('='); jar.set(k, v); }
+            const body = await response.json() as Record<string, any>;
+            if (body.csrfToken) csrf = body.csrfToken;
+            return {status: response.status, body};
+        };
+        const key = new TestAuthenticator(), reg = await call('POST', '/auth/register/options', {token: issueOperatorBootstrap(f.store, account, f.now())});
+        assert.equal((await call('POST', '/auth/register/verify', {challengeId: reg.body.challengeId, response: key.register(reg.body.options, origin)})).status, 200);
+        const people = await call('GET', '/people');
+        assert.equal(people.status, 200);
+        return people.body;
+    } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); f.cleanup(); }
+}
+
+test('GET /people carries dohListReview only for an admin, with dohList true, once due', async () => {
+    assert.deepEqual((await peopleAs('operator', true, DUE)).dohListReview, {verifiedOn: '2026-10-27', dueOn: '2027-01-27'});
+    for (const [account, flag, at] of [['parent', true, DUE], ['operator', undefined, DUE], ['operator', false, DUE], ['operator', true, DUE - 1]] as const) {
+        assert.ok(!('dohListReview' in await peopleAs(account, flag, at)), `${account} ${flag} ${at}`);
+    }
 });

@@ -1,7 +1,8 @@
 import { AppError } from '../../shared/src/errors.ts';
 import type { AuthSession } from './auth.ts';
 import { DIGEST_HOUR, DIGEST_ZONE, QUIET_END_HOUR, QUIET_START_HOUR, inQuietHours } from './digest.ts';
-import { HELD_KINDS } from './push-runtime.ts';
+import type { IntegrationStore } from './integration-db.ts';
+import { HELD_KINDS, lastOutcomes } from './push-runtime.ts';
 import type { NtfyPush } from './push-sender.ts';
 import type { Routed } from './time-requests-http.ts';
 
@@ -20,8 +21,12 @@ export class PushSettings {
     private readonly sender: NtfyPush | null;
     private readonly now: () => number;
     private readonly lastTest = new Map<string, number>();
-    /** `sender` is null when the ntfy environment is missing or invalid; `now` is epoch seconds. */
-    constructor(sender: NtfyPush | null, now: () => number = () => Math.floor(Date.now() / 1000)) { this.sender = sender; this.now = now; }
+    private readonly digestEnabled: boolean;
+    private readonly db?: Pick<IntegrationStore, 'get'>;
+    /** `sender` is null when the ntfy environment is missing or invalid; `now` is epoch seconds; `db` holds the last real send outcomes. */
+    constructor(sender: NtfyPush | null, now: () => number = () => Math.floor(Date.now() / 1000), options: {digestEnabled?: boolean; db?: Pick<IntegrationStore, 'get'>} = {}) {
+        this.sender = sender; this.now = now; this.digestEnabled = options.digestEnabled === true; this.db = options.db;
+    }
     private admin(session: AuthSession): string {
         const actor = session.dto.actor;
         if (actor.role !== 'admin') throw new AppError(403, 'admin_required');
@@ -32,7 +37,7 @@ export class PushSettings {
         this.admin(session);
         return {status: 200, body: {push: {provider: 'ntfy', configured: this.sender !== null,
             quietHours: {start: hhmm(QUIET_START_HOUR), end: hhmm(QUIET_END_HOUR), zone: DIGEST_ZONE, activeNow: inQuietHours(this.now())}, heldKinds: [...HELD_KINDS],
-            digest: {audience: 'admins', day: 'sunday', time: hhmm(DIGEST_HOUR), zone: DIGEST_ZONE}}}};
+            digest: {enabled: this.digestEnabled, audience: 'admins', day: 'sunday', time: hhmm(DIGEST_HOUR), zone: DIGEST_ZONE}, last: lastOutcomes(this.db)}}};
     }
     async post(session: AuthSession, path: string): Promise<Routed | null> {
         if (path !== '/push/test') return null;

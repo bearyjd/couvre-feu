@@ -569,3 +569,76 @@ test('a held mark that stays unwritable does not push again on every pass', {tod
         try { await failing.tick(); await failing.tick(); assert.equal(h.ntfy.seen.length, 1); } finally { await failing.stop(); }
     });
 });
+
+// Last send outcome: integer epochs in notify_state, read by the settings route. Never reason text.
+const OUTCOMES = ['last_alert_sent_at', 'last_alert_failed_at', 'last_digest_sent_at', 'last_digest_failed_at'] as const;
+const outcomes = (f: ReturnType<typeof integrationFixture>) => OUTCOMES.map(key => mark(f, key));
+async function outcomeWorld(run: (h: {f: ReturnType<typeof integrationFixture>; ntfy: Awaited<ReturnType<typeof fakeNtfy>>; logs: string[]; status: {value: number}; clock: {value: number}; boot(store?: ReturnType<typeof integrationFixture>['store']): NonNullable<ReturnType<typeof startNotifications>>}) => Promise<void>) {
+    const status = {value: 200}, clock = {value: utc(2026, 11, 1, 22, 0)}, logs: string[] = [];
+    const f = integrationFixture(), ntfy = await fakeNtfy((_s, _n, res) => { res.statusCode = status.value; res.end(); });
+    const boot = (store = f.store) => startNotifications({...f.config, push: {enabled: true}, digest: {enabled: true}}, store, {env: ntfy.env, now: () => clock.value, options: {sleep: noSleep, log: l => logs.push(String(l))}})!;
+    try { await run({f, ntfy, logs, status, clock, boot}); } finally { ntfy.close(); f.cleanup(); }
+}
+const SLOT = utc(2026, 11, 1, 23, 0);
+
+test('outcomes: nothing is recorded when nothing was sent', async () => {
+    await outcomeWorld(async h => {
+        const n = h.boot(); await n.tick(); await n.stop();
+        assert.deepEqual(outcomes(h.f), [undefined, undefined, undefined, undefined]);
+    });
+});
+
+test('outcomes: an alert failure and a later success are both recorded with their own time', async () => {
+    await outcomeWorld(async h => {
+        const n = h.boot(); alertRow(h.f, 'new_device');
+        h.status.value = 500; await n.tick();
+        const first = h.clock.value;
+        assert.deepEqual(outcomes(h.f), [undefined, first, undefined, undefined]);
+        h.status.value = 200; h.clock.value = first + 60; await n.tick(); await n.stop();
+        assert.deepEqual(outcomes(h.f), [first + 60, first, undefined, undefined]);
+    });
+});
+
+test('outcomes: a digest failure and a later success are recorded', async () => {
+    await outcomeWorld(async h => {
+        const n = h.boot(); await n.tick();
+        h.status.value = 403; h.clock.value = SLOT; await n.tick();
+        assert.deepEqual(outcomes(h.f), [undefined, undefined, undefined, SLOT]);
+        h.status.value = 200; h.clock.value = SLOT + 60; await n.tick(); await n.stop();
+        assert.deepEqual(outcomes(h.f), [undefined, undefined, SLOT + 60, SLOT]);
+    });
+});
+
+test('outcomes: a send aborted by shutdown is not recorded as a failure', async () => {
+    const f = integrationFixture(), hang = await fakeNtfy(() => undefined);
+    try {
+        const n = startNotifications({...f.config, push: {enabled: true}}, f.store, {env: hang.env, options: {sleep: noSleep, log: () => undefined}})!;
+        alertRow(f, 'new_device');
+        const pass = n.tick();
+        while (hang.seen.length === 0) await new Promise(resolve => setTimeout(resolve, 10));
+        await n.stop(); await pass;
+        assert.deepEqual(outcomes(f), [undefined, undefined, undefined, undefined]);
+    } finally { hang.close(); f.cleanup(); }
+});
+
+test('outcomes: a failing outcome write never stops or repeats a send and leaves the watermarks as they would be', async () => {
+    await outcomeWorld(async h => {
+        const store = new Proxy(h.f.store, {get: (target, key) => {
+            const value = Reflect.get(target, key, target);
+            if (key !== 'run') return typeof value === 'function' ? value.bind(target) : value;
+            return (sql: string, ...args: unknown[]) => {
+                if (String(args[0]).startsWith('last_')) throw new Error('secret disk detail');
+                return (value as (...a: unknown[]) => unknown).call(target, sql, ...args);
+            };
+        }}) as typeof h.f.store;
+        const n = h.boot(store); await n.tick();
+        alertRow(h.f, 'new_device');
+        const top = h.f.store.get<{m: number}>('SELECT MAX(id) m FROM parent_alerts')!.m;
+        h.clock.value = SLOT; await n.tick(); await n.tick(); await n.stop();
+        assert.equal(h.ntfy.seen.length, 2, 'one alert and one digest, neither repeated');
+        assert.equal(mark(h.f, 'alert_push_id'), top);
+        assert.equal(mark(h.f, 'digest_slot'), SLOT);
+        assert.ok(h.logs.includes('push_outcome_write_failed\n'));
+        assert.ok(!h.logs.join('').includes('secret'));
+    });
+});
