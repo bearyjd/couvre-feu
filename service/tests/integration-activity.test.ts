@@ -7,7 +7,9 @@ import { SSHRouter } from '../src/ssh-router.ts';
 import { RouterTransportError } from '../src/router-transport.ts';
 
 const PILOT = '02:10:20:30:40:50', STRANGER = '02:10:20:30:40:99';
-const poll = (devices: {person: string; mac: string; tx: number}[], over: Record<string, unknown> = {}) => ({version: 1, router_epoch: 1, counter_epoch: 1, offload: 'off', errors: [], ...over,
+// The real router's router_epoch is its clock at read time, so no two reads share one.
+let routerClock = 1791691200;
+const poll = (devices: {person: string; mac: string; tx: number}[], over: Record<string, unknown> = {}) => ({version: 1, router_epoch: routerClock += 30, counter_epoch: 1, offload: 'off', errors: [], ...over,
     devices: devices.map(d => ({person: d.person, mac: d.mac, ip: '192.168.1.50', neighbor: 'REACHABLE', tx_bytes: d.tx, rx_bytes: 0, tx_packets: 1, rx_packets: 1, blocked_packets: 0}))});
 const samples = (f: ReturnType<typeof integrationFixture>) => f.store.all<{mac: string; delta_state: string; delta_bytes: number | null}>('SELECT mac,delta_state,delta_bytes FROM activity_samples ORDER BY sampled_at,mac').map(r => ({...r}));
 async function permit(f: ReturnType<typeof integrationFixture>) { const plan = f.worker.prepare('activity'); await f.worker.execute(plan, plan.scriptSha256); return plan; }

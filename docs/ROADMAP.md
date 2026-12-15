@@ -254,7 +254,6 @@ Live and release:
 
 Code, fix before relying on the feature:
 
-- Activity estimates: `service/src/activity-store.ts` marks a sample `reset` when `router_epoch` changes, but `router_epoch` is the router clock at read time ([activity counters](activity-counters.md)), so consecutive real reads never give a delta. Fixtures hold it constant. Fix this before the live activity check.
 - Push panel: "The alert stays open in the app" can outlive the alert. The `digestEnabled` wiring in `service/src/integration-main.ts` has no test.
 
 Test gaps and small items:

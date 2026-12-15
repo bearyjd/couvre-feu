@@ -48,7 +48,7 @@ The epoch therefore never repeats while the installation exists, even across cha
 
 The installer and uninstaller runtime allowlists recognize the file. `remove-fw` deletes it after removing the chain, and uninstall removes the runtime directory. After a reinstall, the clock term keeps new values above earlier ones unless the clock has moved backwards.
 
-Consumers treat any epoch change as a reset. They compute deltas only between samples that have the same `counter_epoch` and no `errors`. `router_epoch` is the router clock (Unix seconds) at read time. An external `iptables -Z` that leaves the rules in place cannot be detected.
+Consumers treat any epoch change as a reset. They compute deltas only between samples that have the same `counter_epoch` and no `errors`. `router_epoch` is the router clock (Unix seconds) at read time; it differs between reads and says nothing about the counters, so consumers must not compare it. An external `iptables -Z` that leaves the rules in place cannot be detected.
 
 ## Failure behavior
 

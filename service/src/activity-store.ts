@@ -22,7 +22,7 @@ export function retentionDays(env: NodeJS.ProcessEnv = process.env): number {
     return +input;
 }
 export interface IngestResult { stored: number; dropped: number; skipped: string | null }
-interface Previous { sampled_at: number; router_epoch: number; counter_epoch: number; tx_bytes: number; rx_bytes: number; blocked_packets: number }
+interface Previous { sampled_at: number; counter_epoch: number; tx_bytes: number; rx_bytes: number; blocked_packets: number }
 
 /** Stores and evaluates router-counter samples. Callers must pass a trusted sample time; the router has no wall clock contract. */
 export class ActivityStore {
@@ -54,12 +54,14 @@ export class ActivityStore {
             let stored = 0, dropped = 0;
             for (const d of activity.devices) {
                 if (enrolled.get(d.mac) !== d.person) { dropped++; continue; }
-                const prev = this.store.get<Previous>('SELECT sampled_at,router_epoch,counter_epoch,tx_bytes,rx_bytes,blocked_packets FROM activity_samples WHERE person_id=? AND mac=? ORDER BY sampled_at DESC LIMIT 1', d.person, d.mac);
+                const prev = this.store.get<Previous>('SELECT sampled_at,counter_epoch,tx_bytes,rx_bytes,blocked_packets FROM activity_samples WHERE person_id=? AND mac=? ORDER BY sampled_at DESC LIMIT 1', d.person, d.mac);
                 if (prev && at <= prev.sampled_at) { dropped++; continue; }
                 let state: 'baseline' | 'valid' | 'reset' | 'gap' = 'baseline', interval: number | null = null, bytes: number | null = null, blocked: number | null = null;
                 const total = d.tx_bytes + d.rx_bytes;
                 if (prev) {
-                    if (prev.router_epoch !== activity.router_epoch || prev.counter_epoch !== activity.counter_epoch || d.tx_bytes < prev.tx_bytes || d.rx_bytes < prev.rx_bytes || d.blocked_packets < prev.blocked_packets) state = 'reset';
+                    // A reset is a new counter_epoch (rebuild, reboot, slot swap) or, as a backstop, a lower counter. router_epoch is only
+                    // the router's clock at read time (docs/activity-counters.md), so it differs between any two real reads.
+                    if (prev.counter_epoch !== activity.counter_epoch || d.tx_bytes < prev.tx_bytes || d.rx_bytes < prev.rx_bytes || d.blocked_packets < prev.blocked_packets) state = 'reset';
                     else if (at - prev.sampled_at > MAX_SAMPLE_INTERVAL_SECONDS) state = 'gap';
                     else { state = 'valid'; interval = at - prev.sampled_at; bytes = total - prev.tx_bytes - prev.rx_bytes; blocked = d.blocked_packets - prev.blocked_packets; }
                 }

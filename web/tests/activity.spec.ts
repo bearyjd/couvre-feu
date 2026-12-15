@@ -5,7 +5,9 @@ const ALEX = '02:00:00:00:02:01', BLAIR = '02:00:00:00:02:02';
 // A fixed mid-day UTC reference keeps day boundaries and minute counts deterministic.
 const T = Date.UTC(2026, 9, 14, 12, 0, 0) / 1000, DAY = 86400;
 type Demo = Parameters<Parameters<typeof test>[2]>[0]['demo'];
-const poll = (person: string, mac: string, tx: number, blocked: number, offload: string) => ({ version: 1, router_epoch: 1, counter_epoch: 1, offload, errors: [], devices: [{ person, mac, ip: null, neighbor: 'REACHABLE', tx_bytes: tx, rx_bytes: 0, tx_packets: 0, rx_packets: 0, blocked_packets: blocked }] });
+// The real router's router_epoch is its clock at read time, so no two reads share one.
+let routerClock = T - 5 * DAY;
+const poll = (person: string, mac: string, tx: number, blocked: number, offload: string) => ({ version: 1, router_epoch: routerClock += 30, counter_epoch: 1, offload, errors: [], devices: [{ person, mac, ip: null, neighbor: 'REACHABLE', tx_bytes: tx, rx_bytes: 0, tx_packets: 0, rx_packets: 0, blocked_packets: blocked }] });
 
 /** Synthetic counters: `polls` 30 second polls from `start`, each adding `perPoll` bytes and `blockedPerPoll` blocked packets. */
 function seed(demo: Demo) {

@@ -17,8 +17,8 @@ function addEmptyChild(f: World) {
 }
 function sample(f: World, person: string, mac: string, at: number, bytes: number | null = 500) {
   const valid = bytes !== null;
-  f.store.run("INSERT INTO activity_samples(person_id,mac,sampled_at,router_epoch,counter_epoch,offload,tx_bytes,rx_bytes,blocked_packets,delta_state,interval_seconds,delta_bytes,delta_blocked) VALUES(?,?,?,1,1,'off',1,1,0,?,?,?,?)",
-    person, mac, at, valid ? 'valid' : 'gap', valid ? 30 : null, bytes, valid ? 0 : null);
+  f.store.run("INSERT INTO activity_samples(person_id,mac,sampled_at,router_epoch,counter_epoch,offload,tx_bytes,rx_bytes,blocked_packets,delta_state,interval_seconds,delta_bytes,delta_blocked) VALUES(?,?,?,?,1,'off',1,1,0,?,?,?,?)",
+    person, mac, at, at, valid ? 'valid' : 'gap', valid ? 30 : null, bytes, valid ? 0 : null);
 }
 async function openMore(page: Page) { await page.locator('#tab-more').click(); }
 

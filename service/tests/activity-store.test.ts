@@ -12,8 +12,10 @@ import { normalizeRouterActivity } from '../../shared/src/router-activity.ts';
 const ALEX = '02:00:00:00:02:01', BLAIR = '02:00:00:00:02:02', STRANGER = '02:00:00:00:09:09';
 const DAY = Math.floor(1791691200 / 86400) * 86400, NOON = DAY + 12 * 3600;
 const bryn: Actor = {id: 'bryn', displayName: 'Bryn', role: 'parent', personIds: ['alex'], permissionVersion: '1'};
+// The real router's router_epoch is its clock at read time, so no two reads share one.
+let routerClock = NOON;
 const poll = (devices: {person: string; mac: string; tx?: number; rx?: number; blocked?: number}[], over: Record<string, unknown> = {}) => ({
-    version: 1, router_epoch: 1, counter_epoch: 1, offload: 'off', errors: [], ...over,
+    version: 1, router_epoch: routerClock += 30, counter_epoch: 1, offload: 'off', errors: [], ...over,
     devices: devices.map(d => ({person: d.person, mac: d.mac, ip: null, neighbor: 'REACHABLE', tx_bytes: d.tx ?? 0, rx_bytes: d.rx ?? 0, tx_packets: 0, rx_packets: 0, blocked_packets: d.blocked ?? 0}))});
 function fixture(retention?: number) {
     const store = new Store(':memory:'); seedAccounts(store);
@@ -31,7 +33,30 @@ test('deltas come from consecutive counters; the first sample is only a baseline
     assert.deepEqual([first.delta_state, first.delta_bytes], ['baseline', null]);
     assert.deepEqual([second.delta_state, second.interval_seconds, second.delta_bytes, second.delta_blocked], ['valid', 30, 70000, 5]);
 });
-test('counter_epoch change, router_epoch change or any decrease is a reset with no negative delta', () => {
+test('router_epoch is the router clock at read time: it advancing, repeating or stepping back is not a reset', () => {
+    const f = fixture();
+    let t = NOON;
+    for (const [router_epoch, tx] of [[NOON, 1000], [NOON + 30, 3000], [NOON + 30, 6000], [NOON - 3600, 10000]]) {
+        f.activity.ingest(poll([{person: 'alex', mac: ALEX, tx}], {router_epoch}), t += 30);
+    }
+    assert.deepEqual(samples(f.store).map(r => [r.delta_state, r.delta_bytes]), [['baseline', null], ['valid', 2000], ['valid', 3000], ['valid', 4000]]);
+});
+test('a new counter_epoch is a reset even when every counter has already passed its old value', () => {
+    const f = fixture();
+    // Reboot or ruleset rebuild, then heavy traffic before the next read: subtracting the old totals would invent a delta.
+    f.activity.ingest(poll([{person: 'alex', mac: ALEX, tx: 1000, rx: 1000, blocked: 1}]), NOON);
+    f.activity.ingest(poll([{person: 'alex', mac: ALEX, tx: 900000, rx: 900000, blocked: 50}], {counter_epoch: 2}), NOON + 30);
+    f.activity.ingest(poll([{person: 'alex', mac: ALEX, tx: 900500, rx: 900000, blocked: 51}], {counter_epoch: 2}), NOON + 60);
+    assert.deepEqual(samples(f.store).map(r => [r.delta_state, r.delta_bytes, r.delta_blocked]), [['baseline', null, null], ['reset', null, null], ['valid', 500, 1]]);
+});
+test('a stored sample that the router clock once marked reset still serves as the baseline for the next read', () => {
+    const f = fixture();
+    f.store.run(`INSERT INTO activity_samples(person_id,mac,sampled_at,router_epoch,counter_epoch,offload,tx_bytes,rx_bytes,blocked_packets,delta_state)
+        VALUES('alex',?,?,?,1,'off',1000,0,0,'reset')`, ALEX, NOON, NOON);
+    f.activity.ingest(poll([{person: 'alex', mac: ALEX, tx: 4000}]), NOON + 30);
+    assert.deepEqual(samples(f.store).map(r => [r.delta_state, r.delta_bytes]), [['reset', null], ['valid', 3000]]);
+});
+test('counter_epoch change or any decrease is a reset with no negative delta', () => {
     const f = fixture();
     let t = NOON;
     const send = (over: Record<string, unknown>, tx: number, blocked = 0) => f.activity.ingest(poll([{person: 'alex', mac: ALEX, tx, blocked}], over), t += 30);
@@ -41,13 +66,13 @@ test('counter_epoch change, router_epoch change or any decrease is a reset with 
     send({counter_epoch: 2}, 700);
     send({counter_epoch: 2}, 600);
     send({counter_epoch: 2}, 900, 0);
-    send({counter_epoch: 2, router_epoch: 2}, 1200);
-    send({counter_epoch: 2, router_epoch: 2}, 1500, 3);
-    send({counter_epoch: 2, router_epoch: 2}, 1600, 1);
+    send({counter_epoch: 2}, 1200);
+    send({counter_epoch: 2}, 1500, 3);
+    send({counter_epoch: 2}, 1600, 1);
     const rows = samples(f.store);
-    assert.deepEqual(rows.map(r => r.delta_state), ['baseline', 'valid', 'reset', 'valid', 'reset', 'valid', 'reset', 'valid', 'reset']);
+    assert.deepEqual(rows.map(r => r.delta_state), ['baseline', 'valid', 'reset', 'valid', 'reset', 'valid', 'valid', 'valid', 'reset']);
     assert.ok(rows.every(r => r.delta_bytes === null || (r.delta_bytes as number) >= 0 && (r.delta_blocked as number) >= 0));
-    assert.deepEqual(rows.filter(r => r.delta_state === 'valid').map(r => r.delta_bytes), [4000, 600, 300, 300]);
+    assert.deepEqual(rows.filter(r => r.delta_state === 'valid').map(r => r.delta_bytes), [4000, 600, 300, 300, 300]);
 });
 test('long spacing between samples is a gap, and old or duplicate sample times are dropped', () => {
     const f = fixture();

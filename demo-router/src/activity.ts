@@ -35,5 +35,6 @@ export function syntheticActivity(policy: RouterPolicy, nowSeconds: number, offl
             tx_packets: total.txPackets, rx_packets: total.rxPackets, blocked_packets: total.blocked});
         index++;
     });
-    return {version: 1, router_epoch: 1, counter_epoch: epoch, offload, devices, errors: []};
+    // As on the router: router_epoch is the clock at read time; only counter_epoch says the counters restarted.
+    return {version: 1, router_epoch: Math.floor(nowSeconds), counter_epoch: epoch, offload, devices, errors: []};
 }
