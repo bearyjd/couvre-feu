@@ -25,4 +25,6 @@ In the code: `platform_busy` in router/lib/platform-bootstrap.sh, `sendWhenFree`
 - Treating a stderr message as the signal: the service only trusts the reply on stdout.
 
 ## Watch out
+A resend is a new send. The worker checks a change's authority when it claims it, so a resend has to ask again (`resendGate` in service/src/integration-worker.ts); the independent review caught that the first version did not.
+
 The busy reply is a promise that nothing changed. A new lock or a new lock site that can refuse after a change must not use it.

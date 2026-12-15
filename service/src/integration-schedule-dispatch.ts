@@ -9,7 +9,7 @@ import type { ScopeTracker } from './integration-scope.ts';
 import { routerScopeOf } from './integration-config.ts';
 import { validateManagedPolicy } from './integration-children.ts';
 import { RouterTransportError } from './router-transport.ts';
-import type { AsyncRouter, FrozenInvocation } from './router-transport.ts';
+import type { AsyncRouter, FrozenInvocation, MayResend } from './router-transport.ts';
 import { schedulesInDatabase } from './integration-schedule-store.ts';
 import { scheduleSeam } from './integration-schedule-settle.ts';
 import type { ScheduleDecision } from './integration-schedule-settle.ts';
@@ -38,12 +38,12 @@ export function lateScheduleApply(store: IntegrationStore, o: RPCObservation): b
     if (!op || !isScheduleAction(op.action) || !['failed', 'conflict'].includes(op.state)) return false;
     try { validateManagedPolicy(o.acceptedPolicy, store.config, store); return false; } catch { return true; }
 }
-export async function runScheduleDispatch(w: ScheduleWorker, batchId: string, token: string, epoch: number, invocation: FrozenInvocation): Promise<void> {
+export async function runScheduleDispatch(w: ScheduleWorker, batchId: string, token: string, epoch: number, invocation: FrozenInvocation, mayResend: MayResend): Promise<void> {
     let o: RPCObservation | null = null, failure: RouterTransportError | null = null;
     try {
         if (w.store.db.isTransaction) throw new Error('network_inside_transaction');
         // The generation is read from the format-checked reply first: a new generation answers to its own manifest, not to the old floor.
-        const config = w.store.config, raw = normalizeObservation(await w.router.invoke(invocation), FORMAT_ONLY);
+        const config = w.store.config, raw = normalizeObservation(await w.router.invoke(invocation, mayResend), FORMAT_ONLY);
         if (raw.generation !== config.router.generation) throw new RouterTransportError('router_generation_changed');
         const seen = normalizeObservation(raw, {protectedMacs: config.protectedMacs, floor: routerScopeOf(config)});
         normalizePolicy(seen.acceptedPolicy, config.protectedMacs);

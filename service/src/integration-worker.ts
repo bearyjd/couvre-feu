@@ -17,8 +17,9 @@ import type { IntegrationConfig } from './integration-config.ts';
 import { PRE_WRITE_REJECTIONS, validateManagedPolicy } from './integration-children.ts';
 import { RouterTransportError } from './router-transport.ts';
 import { ScopeApplyStore } from './integration-scope-apply.ts';
+import type { ScopeApplyRow } from './integration-scope-apply.ts';
 import type { ScopeChange } from '../../shared/src/router-scope.ts';
-import type { AsyncRouter, DispatchKind, FrozenInvocation } from './router-transport.ts';
+import type { AsyncRouter, DispatchKind, FrozenInvocation, MayResend } from './router-transport.ts';
 import type { IntegrationOperation } from './integration-policy.ts';
 // Roadmap item 2, S2a (flag schedules.editable, off; unverified on this router): every use below is gated on the flag and adds lines only.
 import { refuseInadmissibleSchedule, scheduleAttempted, scheduleClaimRefusal } from './integration-schedule-admit.ts';
@@ -150,18 +151,7 @@ export class IntegrationWorker {
                 const id = invocation.operationId!, op = this.store.get<IntegrationOperation>('SELECT * FROM operations WHERE id=?', id);
                 const rpc = this.store.get<{phase: string; attempt_count: number}>('SELECT * FROM operation_rpc WHERE operation_id=?', id);
                 if (!op || !rpc || rpc.phase !== 'queued' || rpc.attempt_count !== 0 || op.state !== 'pending' || this.store.integrationState().active_operation_id !== id || scheduleAttempted(this.store, id)) throw new AppError(409, 'operation_dispatch_not_eligible');
-                const actor = this.store.get<{active: number; person_ids: string; permission_version: number; role: string}>('SELECT * FROM accounts WHERE id=?', op.actor_id);
-                // The actor must (still) manage EVERY child the operation names, and every one must still exist; the representative alone proves nothing.
-                // This holds for an operator-approved dispatch as much as for an automatic one: the approval covers the script, not a narrowed scope.
-                const scope: string[] = actor ? JSON.parse(actor.person_ids) : [];
-                const authorized = this.policy.affectedPeople(op).every(person => scope.includes(person) && this.store.get('SELECT id FROM people WHERE id=? AND active=1', person));
-                let allowed = Boolean(authorized);
-                if (owner) {
-                    const request = JSON.parse(op.request_json) as {permissionVersion?: string};
-                    const roleAllowed = ['enroll', 'unenroll', 'move'].includes(op.action) ? actor?.role === 'admin' : ['admin', 'parent'].includes(actor?.role ?? '');
-                    allowed = allowed && Boolean(actor?.active) && roleAllowed && String(actor!.permission_version) === request.permissionVersion;
-                }
-                if (!allowed) {
+                if (!this.applyAllowed(op, Boolean(owner))) {
                     this.updateOperation(id, 'failed', 'actor_permission_changed_before_dispatch');
                     this.store.run("UPDATE operation_rpc SET phase='resolved' WHERE operation_id=?", id);
                     this.store.run('UPDATE integration_state SET active_operation_id=NULL WHERE singleton=1');
@@ -190,13 +180,13 @@ export class IntegrationWorker {
         if (!this.store.get('SELECT id FROM dispatch_batches WHERE id=?', batchId)) return;
         if (invocation.kind === 'activity') { await this.runActivity(batchId, token, epoch, invocation); return; }
         if (invocation.kind === 'inventory') { await this.runInventory(batchId, token, epoch, invocation); return; }
-        if (invocation.kind === 'scope') { await this.runScope(batchId, token, epoch, invocation); return; }
+        if (invocation.kind === 'scope') { await this.runScope(batchId, token, epoch, invocation, this.resendGate(invocation, epoch, true)); return; }
         // S2a, flag on and a schedule operation active: the transport keeps the observation and the schedule settlement decides.
-        if (scheduleOperationActive(this.store)) { await runScheduleDispatch(this, batchId, token, epoch, invocation); return; }
+        if (scheduleOperationActive(this.store)) { await runScheduleDispatch(this, batchId, token, epoch, invocation, this.resendGate(invocation, epoch, Boolean(owner))); return; }
         // A crash here is deliberately possible delivery. Restart must not replay the operation.
         try {
             if (this.store.db.isTransaction) throw new Error('network_inside_transaction');
-            const o = normalizeObservation(await this.router.invoke(invocation), {protectedMacs: this.store.config.protectedMacs, floor: routerScopeOf(this.store.config)});
+            const o = normalizeObservation(await this.router.invoke(invocation, this.resendGate(invocation, epoch, Boolean(owner))), {protectedMacs: this.store.config.protectedMacs, floor: routerScopeOf(this.store.config)});
             if (o.generation !== this.store.config.router.generation) throw new RouterTransportError('router_generation_changed');
             if (lateScheduleApply(this.store, o)) throw new RouterTransportError('router_late_schedule_apply');
             try { validateManagedPolicy(o.acceptedPolicy, this.store.config, this.store); }
@@ -228,6 +218,37 @@ export class IntegrationWorker {
             this.store.run('UPDATE integration_state SET dispatch_stopped=1 WHERE singleton=1');
         });
     }
+    /** The actor must (still) manage EVERY child the operation names, and every one must still exist; the representative alone proves nothing.
+     * This holds for an operator-approved dispatch as much as for an automatic one: the approval covers the script, not a narrowed scope. */
+    private applyAllowed(op: IntegrationOperation, automatic: boolean): boolean {
+        const actor = this.store.get<{active: number; person_ids: string; permission_version: number; role: string}>('SELECT * FROM accounts WHERE id=?', op.actor_id);
+        const scope: string[] = actor ? JSON.parse(actor.person_ids) : [];
+        const authorized = this.policy.affectedPeople(op).every(person => scope.includes(person) && this.store.get('SELECT id FROM people WHERE id=? AND active=1', person));
+        if (!authorized || !automatic) return Boolean(authorized);
+        const request = JSON.parse(op.request_json) as {permissionVersion?: string};
+        const roleAllowed = ['enroll', 'unenroll', 'move'].includes(op.action) ? actor?.role === 'admin' : ['admin', 'parent'].includes(actor?.role ?? '');
+        return Boolean(actor?.active) && roleAllowed && String(actor!.permission_version) === request.permissionVersion;
+    }
+    private scopeAddAllowed(row: ScopeApplyRow): boolean {
+        const actor = this.store.get<{active: number; role: string; person_ids: string}>('SELECT active,role,person_ids FROM accounts WHERE id=?', row.requested_by);
+        const managed = actor && row.person_id ? (JSON.parse(actor.person_ids) as string[]).includes(row.person_id) : false;
+        const childActive = row.person_id ? Boolean(this.store.get('SELECT id FROM people WHERE id=? AND active=1', row.person_id)) : false;
+        const requestOpen = row.request_id ? this.store.get<{state: string}>('SELECT state FROM scope_requests WHERE id=?', row.request_id)?.state === 'pending' : true;
+        return Boolean(actor?.active) && actor!.role === 'admin' && managed && childActive && requestOpen;
+    }
+    /** A write the router refused as busy is sent again only while its claim's authority still holds: no stop, and the same permission checks. */
+    private resendGate(invocation: FrozenInvocation, epoch: number, automatic: boolean): MayResend {
+        return () => {
+            if (this.store.integrationState().dispatch_epoch !== epoch) return false;
+            if (invocation.kind === 'apply') {
+                const op = this.store.get<IntegrationOperation>('SELECT * FROM operations WHERE id=?', invocation.operationId!);
+                return Boolean(op) && this.applyAllowed(op!, automatic);
+            }
+            if (invocation.scope?.action !== 'add') return true;
+            const row = this.scopeApplies.get(invocation.scope.id);
+            return Boolean(row) && this.scopeAddAllowed(row!);
+        };
+    }
     /**
      * Inside the claim's transaction: the change must be the oldest queued row, still true to the fresh observation the service holds (same
      * base hash), with no operation in flight. Anything else refuses the claim and nothing is sent.
@@ -244,13 +265,7 @@ export class IntegrationWorker {
         // A widening is authorized again at the moment it is sent, as an apply is: the admin who asked must still be an active admin who manages
         // this child, the child must still exist and the request must still be waiting. Otherwise the change is cancelled and nothing is sent.
         // (A removal only narrows the scope and needs no one's continued approval.)
-        if (change.action === 'add') {
-            const actor = this.store.get<{active: number; role: string; person_ids: string}>('SELECT active,role,person_ids FROM accounts WHERE id=?', row.requested_by);
-            const managed = actor && row.person_id ? (JSON.parse(actor.person_ids) as string[]).includes(row.person_id) : false;
-            const childActive = row.person_id ? Boolean(this.store.get('SELECT id FROM people WHERE id=? AND active=1', row.person_id)) : false;
-            const requestOpen = row.request_id ? this.store.get<{state: string}>('SELECT state FROM scope_requests WHERE id=?', row.request_id)?.state === 'pending' : true;
-            if (!actor?.active || actor.role !== 'admin' || !managed || !childActive || !requestOpen) { applies.cancel(change.id, 'scope_apply_not_authorized'); return false; }
-        }
+        if (change.action === 'add' && !this.scopeAddAllowed(row)) { applies.cancel(change.id, 'scope_apply_not_authorized'); return false; }
         applies.claim(change.id);
         return true;
     }
@@ -260,12 +275,12 @@ export class IntegrationWorker {
      * scope_applies row, which only a later clean observation of the router's scope can settle. A late reply is still the router's own answer
      * and is applied. The dispatch fence is not touched.
      */
-    private async runScope(batchId: string, token: string, epoch: number, invocation: FrozenInvocation): Promise<void> {
+    private async runScope(batchId: string, token: string, epoch: number, invocation: FrozenInvocation, mayResend: MayResend): Promise<void> {
         const change = invocation.scope!;
         let reply: Awaited<ReturnType<AsyncRouter['invokeScope']>> | null = null, failure: RouterTransportError | null = null;
         try {
             if (this.store.db.isTransaction) throw new Error('network_inside_transaction');
-            reply = await this.router.invokeScope(invocation);
+            reply = await this.router.invokeScope(invocation, mayResend);
         } catch (error) { failure = error instanceof RouterTransportError ? error : new RouterTransportError('invalid_router_response'); }
         this.store.transaction(() => {
             const s = this.store.integrationState(), step = this.store.get<{claim_token: string; state: string}>('SELECT claim_token,state FROM dispatch_steps WHERE batch_id=? AND ordinal=1', batchId);

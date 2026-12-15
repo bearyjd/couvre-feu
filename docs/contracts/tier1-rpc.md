@@ -482,7 +482,9 @@ command changed no policy or firewall state: every lock is taken before the firs
 refusals stay `platform_admission_refused`.
 
 The service sends the same command again on that exact reply only, at most 3 sends, 4 s apart, all inside the invocation's original
-deadline (`sendWhenFree`, `service/src/ssh-router.ts`). If the router is still busy it reports `router_busy` as `not_delivered`, so an
+deadline (`sendWhenFree`, `service/src/ssh-router.ts`). A write is resent only if its claim's authority still holds after the pause: dispatch
+not stopped and, for an apply or a scope add, the same permission checks as at the claim. The inventory read's 8 s deadline leaves no room for a
+second send. A `platform_busy` that never clears means a stale platform lock (`cfctl recover-platform-lock`). If the router is still busy it reports `router_busy` as `not_delivered`, so an
 action is recorded as failed, or a scope change is requeued, instead of being left in an unknown state. The wait is in the service,
 not the router, because admission has a 13 s deadline before the first write. The operator-reviewed dispatcher
 (`integration-dispatch.ts`) keeps its one attempt and only reports `router_busy`. A router that predates this reply answers

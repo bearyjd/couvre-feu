@@ -12,7 +12,7 @@ import type { RouterInventory } from '../../shared/src/router-inventory.ts';
 import { checkScopeChange, parseScopeReply } from '../../shared/src/router-scope.ts';
 import type { ScopeChange, ScopeReply } from '../../shared/src/router-scope.ts';
 import { RouterTransportError } from './router-transport.ts';
-import type { AsyncRouter, DispatchKind, FrozenInvocation } from './router-transport.ts';
+import type { AsyncRouter, DispatchKind, FrozenInvocation, MayResend } from './router-transport.ts';
 
 /** Inventory is polled on its own short budget; the claim lease and the dispatch_steps CHECK (1000..30000 ms) both accept it. */
 export const INVENTORY_DEADLINE_MS = 8000;
@@ -67,9 +67,9 @@ export class SSHRouter implements AsyncRouter {
         }
         return {executable: '/usr/bin/ssh', argv, stdin, deadlineMs: kind === 'inventory' ? INVENTORY_DEADLINE_MS : 15000, kind, operationId: op, requestDigest: digest, ...(checked ? {scope: checked} : {})};
     }
-    async invoke(invocation: FrozenInvocation): Promise<RPCObservation> {
+    async invoke(invocation: FrozenInvocation, mayResend?: MayResend): Promise<RPCObservation> {
         if (invocation.kind === 'activity' || invocation.kind === 'inventory' || invocation.kind === 'scope') throw new RouterTransportError('invalid_dispatch_kind', 'not_delivered');
-        const text = await this.run(invocation);
+        const text = await this.run(invocation, mayResend);
         try { return parseObservation(text, FORMAT_ONLY); } catch { throw new RouterTransportError('invalid_router_response'); }
     }
     async invokeActivity(invocation: FrozenInvocation): Promise<RouterActivity> {
@@ -83,20 +83,20 @@ export class SSHRouter implements AsyncRouter {
         try { text = await this.run(invocation); } catch (error) { throw inventoryFailure(error); }
         return inventoryFromReply(text, this.config);
     }
-    async invokeScope(invocation: FrozenInvocation): Promise<ScopeReply> {
+    async invokeScope(invocation: FrozenInvocation, mayResend?: MayResend): Promise<ScopeReply> {
         if (invocation.kind !== 'scope' || !invocation.scope) throw new RouterTransportError('invalid_dispatch_kind', 'not_delivered');
-        const change = invocation.scope, text = await this.run(invocation);
+        const change = invocation.scope, text = await this.run(invocation, mayResend);
         // Once spawned, a reply that does not parse says nothing about whether the router committed: delivery stays `possible`.
         try { return parseScopeReply(text, change); } catch { throw new RouterTransportError('invalid_router_response'); }
     }
-    private async run(invocation: FrozenInvocation): Promise<string> {
+    private async run(invocation: FrozenInvocation, mayResend?: MayResend): Promise<string> {
         const expected = invocation.kind === 'apply'
             ? this.invocation('apply', JSON.parse(invocation.stdin))
             : this.invocation(invocation.kind, undefined, invocation.operationId ?? undefined, invocation.scope);
         if (JSON.stringify(invocation) !== JSON.stringify(expected)) throw new RouterTransportError('invocation_changed', 'not_delivered');
         try { validateTransportFiles(this.config); } catch { throw new RouterTransportError('private_transport_configuration_unavailable', 'not_delivered'); }
         return sendWhenFree(deadlineMs => boundedChild(invocation.executable, invocation.argv, invocation.stdin, deadlineMs,
-            {PATH: '/usr/bin:/bin', LANG: 'C', LC_ALL: 'C', SSH_AUTH_SOCK: this.config.router.agentSocket}, true), invocation.deadlineMs, undefined, this.busySends);
+            {PATH: '/usr/bin:/bin', LANG: 'C', LC_ALL: 'C', SSH_AUTH_SOCK: this.config.router.agentSocket}, true), invocation.deadlineMs, {maxSends: this.busySends, mayResend});
     }
 }
 /**
@@ -106,17 +106,19 @@ export class SSHRouter implements AsyncRouter {
  */
 export const BUSY_REPLY = '{"ok":false,"errors":["platform_busy"]}';
 const BUSY_SENDS = 3, BUSY_PAUSE_MS = 4000, BUSY_MIN_SEND_MS = 5000;
-/** Sends again while the router answers that it is busy, all within one deadline. Any other reply or failure is returned as it is. */
-export async function sendWhenFree(send: (deadlineMs: number) => Promise<string>, deadlineMs: number,
-    time: {now: () => number; pause: (ms: number) => Promise<unknown>} = {now: () => performance.now(), pause: ms => sleep(ms)},
-    maxSends = BUSY_SENDS): Promise<string> {
-    const end = time.now() + deadlineMs;
+/** Sends again while the router answers that it is busy and the caller still wants it, all within one deadline. Anything else is returned. */
+export async function sendWhenFree(send: (deadlineMs: number) => Promise<string>, deadlineMs: number, options: {
+    time?: {now: () => number; pause: (ms: number) => Promise<unknown>}; maxSends?: number; mayResend?: MayResend;
+} = {}): Promise<string> {
+    const {time = {now: () => performance.now(), pause: (ms: number) => sleep(ms)}, maxSends = BUSY_SENDS, mayResend = () => true} = options;
+    const end = time.now() + deadlineMs, busy = () => new RouterTransportError('router_busy', 'not_delivered');
     for (let sends = 1, budget = deadlineMs; ; sends++) {
         const reply = await send(budget);
         if (reply.trim() !== BUSY_REPLY) return reply;
         budget = Math.floor(end - time.now()) - BUSY_PAUSE_MS;
-        if (sends >= maxSends || budget < BUSY_MIN_SEND_MS) throw new RouterTransportError('router_busy', 'not_delivered');
+        if (sends >= maxSends || budget < BUSY_MIN_SEND_MS) throw busy();
         await time.pause(BUSY_PAUSE_MS);
+        if (!mayResend()) throw busy();
     }
 }
 /** No shell, secret-bearing inherited environment, unbounded capture, or retry of its own (see sendWhenFree). */

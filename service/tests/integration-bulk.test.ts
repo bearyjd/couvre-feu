@@ -578,6 +578,21 @@ test('M1: pause_all never shortens an existing pause: indefinite stays indefinit
     } finally { f.cleanup(); }
 });
 
+test('a resend of an apply is withdrawn when the actor loses a named child or dispatch is stopped', async () => {
+    for (const [name, change] of [['child dropped', (f: ReturnType<typeof world>) => f.setScope('parent', ['kid2'])],
+        ['dispatch stopped', (f: ReturnType<typeof world>) => f.store.stopDispatch()]] as const) {
+        const f = world({automatic: true}), automatic = new AutomaticDispatch(f.worker);
+        try {
+            const parent = await f.signIn('parent'); await automatic.tick();
+            await f.block(parent, 'pause_all');
+            const answers: boolean[] = [];
+            f.router.duringSend = mayResend => { answers.push(mayResend()); change(f); answers.push(mayResend()); };
+            await automatic.tick();
+            assert.deepEqual(answers, [true, false], name);
+        } finally { void automatic.stop(); f.cleanup(); }
+    }
+});
+
 test('L1: the operator dispatch path also re-checks every operation_people row; a narrowed scope refuses the dispatch', async () => {
     const f = world();
     try {
