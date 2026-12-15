@@ -22,7 +22,10 @@ import { withFixedErrorCodes } from './integration-router-codes.ts';
  * The transport keeps the normalized observation even when ownership fails; settlement decides from digest-bound fields only; the
  * observation is published only if main's full ownership check passes against the committed rows (after any promotion).
  */
-export interface ScheduleWorker { store: IntegrationStore; router: AsyncRouter; now: () => number; activity: ActivityStore; scope: ScopeTracker }
+export interface ScheduleWorker {
+    store: IntegrationStore; router: AsyncRouter; now: () => number; activity: ActivityStore; scope: ScopeTracker;
+    ownsNeverSent(token: string, epoch: number, invocation: FrozenInvocation, failure: RouterTransportError | null): boolean;
+}
 const STALE_SECONDS = 30;
 
 /** Flag on and the active operation is a schedule operation. Flag off: false without reading the operation. */
@@ -87,7 +90,14 @@ export function finishSchedule(w: ScheduleWorker, batchId: string, token: string
     store.transaction(() => {
         try {
             const s = store.integrationState(), step = store.get<{claim_token: string; state: string; lease_until: number}>('SELECT claim_token,state,lease_until FROM dispatch_steps WHERE batch_id=? AND ordinal=1', batchId);
-            if (!step || step.claim_token !== token || step.state !== 'consumed' || s.dispatch_epoch !== epoch || s.generation !== store.config.router.generation || s.dispatch_stopped || step.lease_until < w.now()) return;
+            if (!step || step.claim_token !== token || step.state !== 'consumed' || s.dispatch_epoch !== epoch || s.generation !== store.config.router.generation || s.dispatch_stopped || step.lease_until < w.now()) {
+                // A fenced claim still records that its apply never ran (IntegrationWorker.settleNeverSent); a schedule settles by its own table.
+                if (w.ownsNeverSent(token, epoch, invocation, failure)) {
+                    settle(w, invocation, null, failure);
+                    store.run("UPDATE dispatch_steps SET state='resolved' WHERE claim_token=?", token);
+                }
+                return;
+            }
             // Only a failed WRITE leaves its step uncertain. A read has no remote effect: its step is resolved and the failure stays in
             // observation_error, so a lingering read step never blocks a rebind that a later confirmation allows.
             store.run('UPDATE dispatch_steps SET state=? WHERE batch_id=? AND ordinal=1 AND claim_token=?', failure && invocation.kind === 'apply' ? 'uncertain' : 'resolved', batchId, token);

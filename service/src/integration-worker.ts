@@ -345,7 +345,7 @@ export class IntegrationWorker {
         this.store.transaction(() => {
             try {
                 const s = this.store.integrationState(), step = this.store.get<{claim_token: string; state: string; lease_until: number}>('SELECT claim_token,state,lease_until FROM dispatch_steps WHERE batch_id=? AND ordinal=1', batchId);
-                if (!step || step.claim_token !== token || step.state !== 'consumed' || s.dispatch_epoch !== epoch || s.generation !== this.store.config.router.generation || s.dispatch_stopped || step.lease_until < this.now()) return;
+                if (!step || step.claim_token !== token || step.state !== 'consumed' || s.dispatch_epoch !== epoch || s.generation !== this.store.config.router.generation || s.dispatch_stopped || step.lease_until < this.now()) { this.settleNeverSent(token, epoch, invocation, error); return; }
                 // S2a, flag on (the code exists only then): a read that reports a late schedule apply has no remote effect, so its step is
                 // resolved and the code stays in observation_error; otherwise that step would block every later rebind. A failed apply, and
                 // every other failed read (main's flag-on parity), stays uncertain.
@@ -427,6 +427,24 @@ export class IntegrationWorker {
     private refusedBeforeWrite(o: RPCObservation, e: ReturnType<IntegrationPolicy['envelope']>): boolean {
         return o.receipt === null && o.currentOperationId !== e.operation_id && o.generation === e.generation && o.acceptedPolicy.revision === e.expected_revision &&
             o.policyDigest === e.expected_digest && o.errors.length > 0 && o.errors.every(code => PRE_WRITE_REJECTIONS.has(code));
+    }
+    /** Whether a stopped or otherwise fenced claim can still be told that its apply never ran, and is the one that owns the operation. */
+    ownsNeverSent(token: string, epoch: number, invocation: FrozenInvocation, failure: RouterTransportError | null): boolean {
+        const id = invocation.operationId;
+        return invocation.kind === 'apply' && failure?.delivery === 'not_delivered' && this.store.integrationState().active_operation_id === id
+            && Boolean(this.store.get('SELECT operation_id FROM operation_rpc WHERE operation_id=? AND claim_token=? AND claim_epoch=?', id!, token, epoch));
+    }
+    /**
+     * A stop fences a claim while it is still sending and records the outcome as unknown. If that send then reports that nothing ran, keep
+     * that one fact: no receipt could ever arrive, so the operation would stay unknown and every later change would be refused.
+     */
+    private settleNeverSent(token: string, epoch: number, invocation: FrozenInvocation, failure: RouterTransportError | null): void {
+        if (!this.ownsNeverSent(token, epoch, invocation, failure)) return;
+        const id = invocation.operationId!;
+        this.store.run("UPDATE operation_rpc SET phase='resolved',delivery='not_delivered' WHERE operation_id=?", id);
+        this.updateOperation(id, 'failed', failure!.code);
+        this.store.run('UPDATE integration_state SET active_operation_id=NULL WHERE singleton=1');
+        this.store.run("UPDATE dispatch_steps SET state='resolved' WHERE claim_token=?", token);
     }
     private updateOperation(id: string, state: 'confirmed' | 'unknown' | 'failed' | 'conflict', error: string | null, confirmedAt: number | null = null): void {
         const op = this.store.get<IntegrationOperation>('SELECT * FROM operations WHERE id=?', id)!;

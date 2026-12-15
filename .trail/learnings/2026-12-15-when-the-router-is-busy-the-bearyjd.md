@@ -27,4 +27,6 @@ In the code: `platform_busy` in router/lib/platform-bootstrap.sh, `sendWhenFree`
 ## Watch out
 A resend is a new send. The worker checks a change's authority when it claims it, so a resend has to ask again (`resendGate` in service/src/integration-worker.ts); the independent review caught that the first version did not.
 
+Withholding a resend is not enough after a stop: the stop has already written `unknown`, and nothing that only reads can ever settle a command that never ran. The claim has to record "not delivered" itself (`settleNeverSent`). Tests of this must check the stored records, not only what the resend check answers.
+
 The busy reply is a promise that nothing changed. A new lock or a new lock site that can refuse after a change must not use it.
