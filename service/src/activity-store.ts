@@ -1,6 +1,6 @@
 import { AppError } from '../../shared/src/errors.ts';
 import { provenance } from '../../shared/src/contracts.ts';
-import type { Actor, ActivityDTO, Provenance } from '../../shared/src/contracts.ts';
+import type { Actor, ActivityDTO, ActivityDayDTO, Provenance } from '../../shared/src/contracts.ts';
 import { normalizePolicy } from '../../shared/src/router-schema.ts';
 import type { RouterPolicy } from '../../shared/src/router-schema.ts';
 import { normalizeRouterActivity } from '../../shared/src/router-activity.ts';
@@ -93,11 +93,21 @@ export class ActivityStore {
         this.purgeUnenrolled();
         const person = this.policy().people.find(p => p.id === personId);
         if (!person || !actor.personIds.includes(personId)) throw new AppError(404, 'person_not_found');
-        const at = this.now(), today = Math.floor(at / 86400) * 86400, from = today - 7 * 86400;
+        const at = this.now();
+        return {...this.source, personId, generatedAt: at, scope: 'estimated-network-activity', disclaimer: ACTIVITY_DISCLAIMER,
+            thresholdBytesPerMinute: ACTIVE_MINUTE_THRESHOLD_BYTES, retentionDays: this.retentionDays, days: this.dailyEstimates(personId, at)!};
+    }
+    /**
+     * The last REPORT_DAYS UTC days for one child, from the stored samples. Read-only (it never purges, unlike report()). Null when the
+     * current policy does not hold the child: nothing is known then.
+     */
+    dailyEstimates(personId: string, at: number = this.now()): ActivityDayDTO[] | null {
+        const person = this.policy().people.find(p => p.id === personId);
+        if (!person) return null;
+        const today = Math.floor(at / 86400) * 86400, from = today - 7 * 86400;
         const rows = person.macs.length === 0 ? [] : this.store.all<SampleRow>(`SELECT sampled_at AS t, mac, interval_seconds AS interval, delta_bytes AS bytes, delta_blocked AS blocked,
                 CASE offload WHEN 'on' THEN 2 WHEN 'unknown' THEN 1 ELSE 0 END AS offload_rank
             FROM activity_samples WHERE person_id=? AND delta_state='valid' AND sampled_at>? AND sampled_at<=?`, personId, Math.max(from, at - this.retentionDays * 86400), today + 86400);
-        return {...this.source, personId, generatedAt: at, scope: 'estimated-network-activity', disclaimer: ACTIVITY_DISCLAIMER,
-            thresholdBytesPerMinute: ACTIVE_MINUTE_THRESHOLD_BYTES, retentionDays: this.retentionDays, days: buildDays(rows, person.macs, at, this.retentionDays)};
+        return buildDays(rows, person.macs, at, this.retentionDays);
     }
 }
