@@ -4,7 +4,7 @@ Operational reference for people running Couvre-feu. It links to the detailed ru
 
 ## Live rehearsal and pilot
 
-As of 2026-12-14 an uninstall/restoration rehearsal and then a permanent install have passed on the household router. No children are enrolled; scope acceptance and packet checks are pending ([ROADMAP live proof](ROADMAP.md#live-proof)).
+As of 2026-12-14 an uninstall/restoration rehearsal and then a permanent install have passed on the household router. No children are enrolled; scope acceptance and packet checks are pending ([ROADMAP live proof](ROADMAP.md#live-proof)). The installed release is older than `main` (release id changed in PR #245 and #249); upgrading means uninstall, fresh install, then scope acceptance from step 1. Only scope acceptance steps 1-3 and two key confinement probes passed on the installed release.
 
 | Task | Where |
 |---|---|
