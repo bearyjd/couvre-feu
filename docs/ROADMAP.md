@@ -252,10 +252,6 @@ Live and release:
 - The next appliance release deploy needs Node 26.15.0 installed there first ([deploy runbook](runbooks/deploy.md)).
 - PR #241 (router guest profile) waits for scope acceptance.
 
-Code, fix before relying on the feature:
-
-- Push panel: "The alert stays open in the app" can outlive the alert. The `digestEnabled` wiring in `service/src/integration-main.ts` has no test.
-
 Test gaps and small items:
 
 - Scope dispatch prune: the age condition and old `sent`/`unknown` rows are not pinned by a test; interrupted batches are never pruned.

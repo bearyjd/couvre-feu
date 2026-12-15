@@ -350,11 +350,11 @@ test('the newer outcome wins: a sent alert carries the caveat, a failed digest s
   await expect(panel(page)).not.toContainText(/delivered|seen/i);
 });
 
-test('a failed alert leaves the alert open; with the digest off no retry is promised', async ({ page, integration: f }) => {
+test('a failed alert push says open alerts stay in the app; with the digest off no retry is promised', async ({ page, integration: f }) => {
   const body = withLast({ alert: { sentAt: null, failedAt: T }, digest: { sentAt: null, failedAt: T } }, { digest: { ...SETTINGS.push.digest, enabled: false } });
   await page.route('**/push/settings', (route) => route.fulfill(json(body)));
   await open(page, f);
-  await expect(lastLine(page, 'alert')).toHaveText(`Push failed ${WHEN}. The alert stays open in the app.`);
+  await expect(lastLine(page, 'alert')).toHaveText(`Push failed ${WHEN}. Open alerts stay in the app.`);
   await expect(lastLine(page, 'digest')).toHaveText(`Push failed ${WHEN}.`);
   await expect(panel(page).locator('[data-sent-note]')).toBeHidden();
 });
