@@ -26,7 +26,8 @@ App use, websites, DNS, content, screen time, whether a person is present or att
 ## Deltas, resets and coverage
 
 - First sample of a device: baseline only. No delta.
-- `counter_epoch` or `router_epoch` change, or any decrease of tx, rx or blocked: **reset**. No delta is derived (never negative); the next sample after a reset yields a delta again.
+- `counter_epoch` change, or any decrease of tx, rx or blocked: **reset**. No delta is derived (never negative); the next sample after a reset yields a delta again. The router issues a new `counter_epoch` when it creates or rebuilds its counter rules (including after a reboot) and when the enforcement generation changes slot ([counter epoch](activity-counters.md#counter-epoch)).
+- `router_epoch` is the router's clock at read time. It is stored but never compared, so it is not a reset signal. Earlier releases did compare it and stored consecutive real reads as `reset` with no delta. Those rows are left as they are: they stay unmeasured (not zero) until they age out of retention, and the next read is compared with them by `counter_epoch` and counters like any other row.
 - More than 90 s since the previous sample: **gap**. The interval cannot be attributed to minutes and is unknown. Samples at or before the previous sample time are dropped.
 - Each valid interval is split across the minutes it overlaps. A device covers a minute when at least 30 s of valid intervals overlap it; a child's minute is covered only if **every** currently assigned device covers it. All other minutes (service down, router unreachable, reset, no sample, retention) are **unknown**, never zero. A day with no covered minute reports `null` figures and the UI says "No data". Today is evaluated up to the last completed minute.
 - A poll that reports router `errors` is not stored.
