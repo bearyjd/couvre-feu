@@ -219,6 +219,20 @@ test('the response holds integers and child ids only, and reading writes nothing
     } finally { f.cleanup(); }
 });
 
+// Activity polls fill the table for the whole retention period, so the counter scan must not grow with it.
+test('the counter scan is an index range over the window; only the newest read time is looked up at any age', async (t) => {
+    const f = integrationFixture();
+    try {
+        await household(f);
+        const get = t.mock.method(f.store, 'get');
+        readDeviceCoverage(f.policy, {...actor, personIds: ['pilot']});
+        const [call, ...more] = get.mock.calls.map(c => c.arguments as [string, ...number[]]).filter(([sql]) => sql.includes('activity_samples'));
+        assert.equal(more.length, 0, 'one statement per device');
+        const plan = f.store.all<{detail: string}>(`EXPLAIN QUERY PLAN ${call[0]}`, ...call.slice(1)).map(row => row.detail).filter(d => d.includes('activity_samples'));
+        assert.deepEqual(plan.map(d => d.slice(d.indexOf('('))).sort(), ['(person_id=? AND mac=? AND sampled_at>?)', '(person_id=? AND mac=?)']);
+    } finally { f.cleanup(); }
+});
+
 async function signIn(f: Fixture, origin: string, account: string) {
     const cookies = new Map<string, string>();
     async function send(path: string, body?: unknown) {

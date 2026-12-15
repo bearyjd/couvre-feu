@@ -33,6 +33,20 @@ test('flag off: no request, no panel, no jump link', async ({ page, integration:
   expect((await page.request.get(`${f.origin}/coverage`)).status()).toBe(404);
 });
 
+test('flag off: the once-a-second tick leaves the hidden panel alone', async ({ page, integration: f }) => {
+  await page.clock.install();
+  await signIn(page, f, 'operator');
+  await openMore(page);
+  // The tabs observe `hidden`, and writing an unchanged value still queues a record.
+  await panel(page).evaluate((root) => {
+    const seen = window as unknown as { writes: number };
+    seen.writes = 0;
+    new MutationObserver((records) => { seen.writes += records.length; }).observe(root, { attributes: true, childList: true });
+  });
+  await page.clock.runFor(5000);
+  expect(await page.evaluate(() => (window as unknown as { writes: number }).writes)).toBe(0);
+});
+
 test('admin sees each child as counts, with no addresses and no horizontal scroll', async ({ page, integration: f }) => {
   f.config.deviceCoverage = { enabled: true };
   addEmptyChild(f);
@@ -126,8 +140,12 @@ test('once the status goes stale the router rules read unknown, until a new read
   const note = panel(page).locator('[data-stale]');
   await expect(rows(page, 'pilot')).toHaveText(fresh);
   await expect(note).toHaveCount(0);
-  // No newer observation arrives, so the status on screen passes 30 seconds and polling stops: only tick() still runs.
-  await page.clock.runFor(35000);
+  // Only tick() may redraw while the status passes 30 seconds. A poll answered late would redraw the panel through render() and
+  // hide a missing tick(), so none is answered, and the paused clock never reaches the request's own timeout.
+  let answer = () => {};
+  const unanswered = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route('**/auth/session', async (route) => { await unanswered; await route.continue(); });
+  await page.clock.pauseAt(Date.now() + 35000);
   await expect(rows(page, 'pilot')).toHaveText(unknown);
   await expect(rows(page, 'kid2')).toHaveText(unknown);
   await expect(note).toContainText('Out of date');
@@ -137,6 +155,7 @@ test('once the status goes stale the router rules read unknown, until a new read
   const held = new Promise<void>((resolve) => { release = resolve; });
   await page.route('**/coverage', async (route) => { await held; await route.continue(); });
   f.advance(35); await f.observe();
+  answer();
   const asked = page.waitForRequest((r) => new URL(r.url()).pathname === '/coverage');
   await page.locator('[data-refresh]:visible').click();
   await asked;
@@ -144,4 +163,25 @@ test('once the status goes stale the router rules read unknown, until a new read
   release();
   await expect(rows(page, 'pilot')).toHaveText(fresh);
   await expect(note).toHaveCount(0);
+});
+
+// The version the panel compares is the status on screen, to the second: a status that comes back within it looks unchanged.
+test('a status that is current again gets its own read, even with an unchanged version', async ({ page, integration: f }) => {
+  f.config.deviceCoverage = { enabled: true };
+  await page.clock.install();
+  await signIn(page, f, 'operator');
+  await openMore(page);
+  await expect(rows(page, 'pilot')).toContainText(["In the router's rules: 1 of 1"]);
+  await page.clock.pauseAt(Date.now() + 1000);
+  const refresh = page.locator('[data-refresh]:visible');
+  const read = page.waitForResponse((r) => new URL(r.url()).pathname === '/coverage');
+  await refresh.click();
+  await read;
+  await page.route('**/people', (route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'revision_conflict' } }) }));
+  await refresh.click();
+  await expect(rows(page, 'pilot')).toContainText(['Router status unknown: 1']);
+  await page.unroute('**/people');
+  await refresh.click();
+  await expect(rows(page, 'pilot')).toContainText(["In the router's rules: 1 of 1"]);
+  await expect(panel(page).locator('[data-stale]')).toHaveCount(0);
 });

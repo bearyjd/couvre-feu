@@ -100,7 +100,9 @@ export function createCoverage({ session, people, offline, version, stale }) {
   function update() {
     const next = sessionKey();
     if (next !== key) { key = next; reset(); }
-    if (!offered()) { reset(); return; }
+    // tick() calls this every second: with nothing asked for there is nothing to forget, and writing `hidden` again would wake the
+    // tabs' observer each time.
+    if (!offered()) { if (loading || asked !== null) reset(); return; }
     // A status that is current again always gets its own read, even when its version matches the last one asked for.
     if (wasStale && !stale()) asked = null;
     wasStale = stale();
