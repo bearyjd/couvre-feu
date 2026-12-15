@@ -23,6 +23,7 @@ from harness import KID, OTHER_KID, PROTECTED, REPO, RouterFixture, policy, run_
 from pinned_helper import fixture_source
 
 TEST_ROUTER = fixture_source(REPO) / "router"
+UNRELATED = "02:00:00:00:00:bb"
 
 
 def run_fixture_process(command, *, env, raw=None, timeout=60, started=None):
@@ -1710,6 +1711,22 @@ class CoreTests(unittest.TestCase):
 
     def assert_cached_ipv6_transition_change_refuses(self, change):
         address = "2001:db8::20"
+
+        def apply(neighbors):
+            if change == "absent":
+                return [row for row in neighbors if row["ip"] != address]
+            for row in neighbors:
+                if row["ip"] == address:
+                    if change == "remap":
+                        row["mac"] = OTHER_KID
+                    else:
+                        row["state"] = "FAILED"
+            return neighbors
+
+        self.assert_transition_change_refuses(apply)
+
+    def assert_transition_change_refuses(self, apply):
+        address = "2001:db8::20"
         neighbors = [dict(row, state="STALE") if row["ip"] == address else row
                      for row in self.fixture.backend()["neighbors"]]
         self.fixture.update_backend(neighbors=neighbors)
@@ -1720,17 +1737,7 @@ class CoreTests(unittest.TestCase):
             intent = self.fixture.root / "etc/couvrefeu/runtime/firewall.intent"
             frozen = [line for line in intent.read_text().splitlines() if line.startswith("ADDRESS ")]
             self.assertIn(f"ADDRESS {address}\t{KID}", frozen)
-            neighbors = self.fixture.backend()["neighbors"]
-            if change == "absent":
-                neighbors = [row for row in neighbors if row["ip"] != address]
-            else:
-                for row in neighbors:
-                    if row["ip"] == address:
-                        if change == "remap":
-                            row["mac"] = OTHER_KID
-                        else:
-                            row["state"] = "FAILED"
-            self.fixture.update_backend(neighbors=neighbors)
+            self.fixture.update_backend(neighbors=apply(self.fixture.backend()["neighbors"]))
             process.send_signal(signal.SIGCONT)
             stdout, stderr = process.communicate(timeout=90)
             self.assertNotEqual(process.returncode, 0, stdout + stderr)
@@ -1771,6 +1778,108 @@ class CoreTests(unittest.TestCase):
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.communicate(timeout=10)
+
+    # Unrelated devices (neither enrolled nor protected) never affect an owned
+    # rule, so their bindings must not count as drift or block a transition.
+    def with_unrelated(self, baseline, v4="192.168.1.50", v6="2001:db8::50", state="STALE"):
+        return baseline + [{"ip": v4, "mac": UNRELATED, "state": "REACHABLE"},
+                           {"ip": v6, "mac": UNRELATED, "state": state}]
+
+    def test_unrelated_device_churn_is_not_drift(self):
+        document = policy()
+        document["pauses"] = [{"person": "alice", "until": 0}]
+        self.sync(document)
+        baseline = self.fixture.backend()["neighbors"]
+        joined = self.with_unrelated(baseline)
+        changes = {
+            "join": joined,
+            "ipv6_rotation": self.with_unrelated(baseline, v6="2001:db8::51"),
+            "state_without_lease": [dict(row, state="STALE") if row["ip"] == "192.168.1.50" else row
+                                    for row in joined],
+            "leave": baseline,
+        }
+        for change, neighbors in changes.items():
+            with self.subTest(change=change):
+                self.fixture.update_backend(neighbors=neighbors)
+                status = self.success(self.fixture.run("status", "--json"))
+                self.assertIs(status["drift"], False, status)
+
+    def test_enrolled_or_protected_address_changes_are_still_drift(self):
+        # No pause: an unblocked child's address is in no rule, yet still counts.
+        self.sync()
+        baseline = self.fixture.backend()["neighbors"]
+
+        def moved(old, new):
+            return [dict(row, ip=new) if row["ip"] == old else row for row in baseline]
+
+        changes = {
+            "child_address": moved("2001:db8::20", "2001:db8::30"),
+            "protected_address": moved("2001:db8::10", "2001:db8::31"),
+            "unrelated_claims_child_ip": baseline + [{"ip": "2001:db8::20", "mac": UNRELATED}],
+            "unrelated_claims_protected_ip": baseline + [{"ip": "2001:db8::10", "mac": UNRELATED}],
+            "child_claims_protected_ip": baseline + [{"ip": "2001:db8::10", "mac": KID}],
+        }
+        for change, neighbors in changes.items():
+            with self.subTest(change=change):
+                self.fixture.update_backend(neighbors=neighbors)
+                result = self.fixture.run("status", "--json")
+                status = json.loads(result.stdout)
+                self.assertIs(status["ok"], False, status)
+                self.assertIs(status["drift"], True, status)
+                self.fixture.update_backend(neighbors=baseline)
+                self.success(self.fixture.run("status", "--json"))
+
+    def assert_unrelated_change_during_transition_succeeds(self, before, during):
+        baseline = self.fixture.backend()["neighbors"]
+        self.fixture.update_backend(neighbors=before(baseline))
+        document = policy()
+        document["pauses"] = [{"person": "alice", "until": 0}]
+        process = self.stopped_sync("transition_native", document)
+        try:
+            self.fixture.update_backend(neighbors=during(baseline))
+            process.send_signal(signal.SIGCONT)
+            stdout, stderr = process.communicate(timeout=90)
+            self.success(subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr))
+            self.assertFalse((self.fixture.root / "etc/couvrefeu/runtime/firewall.intent").exists())
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.communicate(timeout=10)
+
+    def test_unrelated_device_joining_during_active_transition_succeeds(self):
+        self.assert_unrelated_change_during_transition_succeeds(lambda rows: rows, self.with_unrelated)
+
+    def test_unrelated_device_leaving_during_active_transition_succeeds(self):
+        self.assert_unrelated_change_during_transition_succeeds(self.with_unrelated, lambda rows: rows)
+
+    def test_retained_journal_with_unrelated_rows_recovers(self):
+        # The journal keeps every binding (the format older releases wrote), so
+        # one retained with unrelated rows must not stay stuck when they change.
+        baseline = self.fixture.backend()["neighbors"]
+        self.fixture.update_backend(neighbors=self.with_unrelated(baseline))
+        document = policy()
+        document["pauses"] = [{"person": "alice", "until": 0}]
+        process = self.stopped_sync("transition_native", document)
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate(timeout=10)
+        intent = self.fixture.root / "etc/couvrefeu/runtime/firewall.intent"
+        self.assertIn(f"ADDRESS 2001:db8::50\t{UNRELATED}", intent.read_text().splitlines())
+        self.fixture.update_backend(neighbors=self.with_unrelated(baseline, v4="192.168.1.51", v6="2001:db8::51"))
+        status = self.success(self.fixture.run("expire"))
+        self.assertIs(status["drift"], False, status)
+        self.assertFalse(intent.exists())
+
+    def test_unrelated_claim_of_child_ip_during_active_transition_refuses(self):
+        self.assert_transition_change_refuses(
+            lambda rows: rows + [{"ip": "2001:db8::20", "mac": UNRELATED}])
+
+    def test_unrelated_claim_of_protected_ip_during_active_transition_refuses(self):
+        self.assert_transition_change_refuses(
+            lambda rows: rows + [{"ip": "2001:db8::10", "mac": UNRELATED}])
+
+    def test_protected_address_change_during_active_transition_refuses(self):
+        self.assert_transition_change_refuses(
+            lambda rows: [dict(row, ip="2001:db8::31") if row["ip"] == "2001:db8::10" else row for row in rows])
 
     def test_wholly_absent_interrupted_initial_staging_recovers_old_policy(self):
         state = (self.fixture.root / "etc/couvrefeu/state").read_bytes()
