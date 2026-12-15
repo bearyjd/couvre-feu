@@ -252,6 +252,8 @@ export function integrationConfig(path: string): IntegrationConfig {
         guest = {enabled: settings.enabled as boolean};
         // The guest list is the parents' inventory decisions: without triage nobody could take a device off it again.
         if (guest.enabled && !inventoryUi?.triage) bad('guest_requires_inventory_triage');
+        // The label-only "Keep as guest" chip tells the parent the device is not limited; with the router profile on that is false.
+        if (guest.enabled && inventoryUi?.guest) bad('guest_enabled_conflicts_with_label_only_guest');
     }
     const ownerAccountId = m.ownerAccountId === undefined ? undefined : id(m.ownerAccountId);
     if (ownerAccountId !== undefined && !accounts.some(a => a.id === ownerAccountId)) bad('invalid_owner_account');

@@ -115,7 +115,12 @@ test('manifest guest: absent is off; strict {enabled: boolean}; on needs invento
         assert.equal(on.targetDigest, base.targetDigest, 'the flag does not change the router target digest');
         save({...manifest, guest: {enabled: true}});
         assert.throws(() => integrationConfig(path), {message: 'guest_requires_inventory_triage'});
-        for (const guest of [{enabled: 'true'}, {}, {enabled: true, extra: 1}, true, null, []]) { save({...manifest, ...triage, guest}); assert.throws(() => integrationConfig(path)); }
+        // The "Keep as guest" chip says it does not limit the device (inventoryUi.guest), which is false once the router restricts guests.
+        save({...manifest, inventoryUi: {triage: true, guest: true}, guest: {enabled: true}});
+        assert.throws(() => integrationConfig(path), {message: 'guest_enabled_conflicts_with_label_only_guest'});
+        save({...manifest, inventoryUi: {triage: true, guest: true}, guest: {enabled: false}});
+        assert.equal(integrationConfig(path).inventoryUi?.guest, true, 'the label-only chip stays valid while the profile is off');
+        for (const guest of [{enabled: 'true'}, {},{enabled: true, extra: 1}, true, null, []]) { save({...manifest, ...triage, guest}); assert.throws(() => integrationConfig(path)); }
     } finally { socket.close(); rmSync(dir, {recursive: true, force: true}); }
 });
 
