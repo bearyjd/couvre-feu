@@ -170,6 +170,27 @@ export interface PeopleDTO extends Provenance {
     errors: string[];
     packetAcceptance?: 'unmeasured';
 }
+/** One child's device coverage counts (GET /coverage). Integers only; inRouterRules + notInRouterRules + unknown = devices. */
+export interface DeviceCoverageChildDTO {
+    personId: string;
+    devices: number;
+    inRouterRules: number;
+    notInRouterRules: number;
+    unknown: number;
+    /** Devices whose traffic counter rose between two reads in the last 24 hours (same counter_epoch), or over a measured interval; the rest are noRecentCount. */
+    countedLastDay: number;
+    noRecentCount: number;
+    /** Uncounted devices with no measured interval, or with a gap or reset, in the last 24 hours: they cannot be called quiet. Included in noRecentCount. */
+    unmeasuredLastDay: number;
+    /** Private (locally administered) address that no one confirmed as stable. */
+    changingAddress: number;
+}
+export interface DeviceCoverageDTO {
+    generatedAt: number;
+    /** Newest stored counter sample, of any delta_state, among the returned children's devices, at any age; null when there is none. */
+    countersReadAt: number | null;
+    children: DeviceCoverageChildDTO[];
+}
 export interface OperationResult extends Provenance {
     operation: OperationDTO;
     operationUrl: string;

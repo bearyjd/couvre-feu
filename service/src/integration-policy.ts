@@ -14,7 +14,7 @@ import { activeScheduleEnd, integrationScheduleState } from './integration-sched
 import { recurringFocusEnabled, scheduleWindows, scheduleWindowsForDTO, schedulesInDatabase } from './integration-schedule-store.ts';
 import { planWindowKinds, saveScheduleKindIntent } from './integration-schedule-kind.ts';
 import { allowanceView, scheduleWithAllowance } from './integration-allowance.ts';
-import { CLIENT_KEY, TOKEN, activeChildren, childrenSeam, configuredMacs, devicesOf, staticDoh, withGuests, validateManagedPolicy } from './integration-children.ts';
+import { CLIENT_KEY, TOKEN, activeChildren, childrenSeam, configuredMacs, devicesOf, staticDoh, withGuests, withoutProtectedGuests, validateManagedPolicy } from './integration-children.ts';
 import type { ChildRow, ScheduleOverlay } from './integration-children.ts';
 import { scheduleBuild, scheduleRequestWindows } from './integration-schedule-request.ts';
 import { isScheduleAction } from './integration-schedule-admit.ts';
@@ -48,6 +48,11 @@ export class IntegrationPolicy {
     fresh(): boolean {
         const o = this.store.observation(), time = this.now();
         return !this.store.integrationState().observation_error && o.value !== null && o.observedAt !== null && o.observedAt <= time + 1 && time - o.observedAt <= OBSERVATION_FRESH_SECONDS && o.value.routerTime <= time + 1 && time - o.value.routerTime <= OBSERVATION_FRESH_SECONDS;
+    }
+    /** A fresh observation with no router error and a confirmed runtime: what people() and the coverage counts require before claiming anything about the router's rules. */
+    routerHealthy(): boolean {
+        const o = this.store.observation().value;
+        return this.fresh() && o !== null && o.errors.length === 0 && healthyConfirmation(o.status, o.acceptedPolicy, o.routerTime);
     }
     /** Only an active database child inside the actor's scope; anything else is indistinguishable from a missing one. */
     authorized(actor: Actor, person: string): ChildRow {
@@ -179,7 +184,8 @@ export class IntegrationPolicy {
         if (o.generation !== this.store.config.router.generation || o.errors.length || !healthyConfirmation(o.status, o.acceptedPolicy, o.routerTime)) throw new AppError(503, 'router_runtime_unconfirmed');
         validateManagedPolicy(o.acceptedPolicy, this.store.config, this.store, false);
         // Schedule edits and schedule allowances each copy DoH from the accepted base.
-        const built = build(o.acceptedPolicy), preserve = isScheduleAction(action) || options?.preserveDoh;
+        const base = withoutProtectedGuests(o.acceptedPolicy, this.store.config.protectedMacs);
+        const built = build(base), preserve = isScheduleAction(action) || options?.preserveDoh;
         // A change that copies DoH from the accepted base copies the guest list from it too (schedule admission rebuilds it that way).
         const doh = preserve ? {policy: built, tag: null} : staticDoh(built, this.store.config);
         const guests = preserve ? {policy: doh.policy, tag: null} : withGuests(doh.policy, this.store.config, this.store);
@@ -242,7 +248,7 @@ export class IntegrationPolicy {
     }
     people(actor: Actor): PeopleDTO {
         const state = this.state(), info = this.store.integrationState(), cached = this.store.observation(), o = cached.value, config = this.store.config;
-        const routerHealthy = this.fresh() && o !== null && o.errors.length === 0 && healthyConfirmation(o.status, o.acceptedPolicy, o.routerTime);
+        const routerHealthy = o !== null && this.routerHealthy();
         const editable = schedulesInDatabase(config), now = this.now(), clockDeadline = config.scheduleClock?.conformance?.validUntil;
         const paused = editable && routerHealthy ? new Set(effectivePauses(o.acceptedPolicy, o.routerTime).map(p => p.person)) : null;
         const children = activeChildren(this.store).filter(child => actor.personIds.includes(child.id));

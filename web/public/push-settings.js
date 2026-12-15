@@ -28,8 +28,25 @@ const usable = (body) => {
   return Boolean(push) && push.provider === 'ntfy' && typeof push.configured === 'boolean'
     && clock(push.quietHours?.start) !== null && clock(push.quietHours?.end) !== null && push.quietHours.zone === ZONE && typeof push.quietHours.activeNow === 'boolean'
     && Array.isArray(push.heldKinds) && push.heldKinds.length <= 20 && push.heldKinds.every((kind) => typeof kind === 'string')
-    && push.digest?.audience === 'admins' && push.digest.day === 'sunday' && clock(push.digest.time) !== null && push.digest.zone === ZONE;
+    && typeof push.digest?.enabled === 'boolean' && push.digest.audience === 'admins' && push.digest.day === 'sunday' && clock(push.digest.time) !== null && push.digest.zone === ZONE;
 };
+const LAST_LABELS = { alert: 'Last alert push', digest: 'Last digest push' };
+const epochSeconds = (value) => Number.isSafeInteger(value) && value > 0 && value < 1e11 ? value : null;
+const moment = (value) => `${new Date(value * 1000).toLocaleString('en-US', { timeZone: ZONE, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} (New York time)`;
+// The newer of the two recorded times; a tie reads as failed. Only "sent to push service" is ever claimed.
+function outcome(record) {
+  const sentAt = epochSeconds(record?.sentAt), failedAt = epochSeconds(record?.failedAt);
+  if (sentAt !== null && (failedAt === null || sentAt > failedAt)) return { at: sentAt, sent: true };
+  return failedAt === null ? null : { at: failedAt, sent: false };
+}
+// A retry is promised only where one will happen: push set up, and for the digest, the digest still on.
+function outcomeText(kind, last, retrying) {
+  if (!last) return 'None recorded yet';
+  if (last.sent) return `Sent to push service ${moment(last.at)}`;
+  const after = kind === 'alert' ? ' The alert stays open in the app.' : retrying ? ' It will be retried.' : '';
+  return `Push failed ${moment(last.at)}.${after}`;
+}
+
 // Only these answers are ever shown; the failure tag is a short code from the service, never free text.
 function testMessage(result) {
   if (result === 'sent_to_push_service') return 'Sent to push service';
@@ -40,7 +57,7 @@ function testMessage(result) {
 
 export function createPushSettings({ session, offline }) {
   const root = document.querySelector('#push-settings-panel');
-  let key = '', epoch = 0, loading = false, loaded = false, failed = false, settings = null, refocus = false, testing = false, testStatus = '', sent = false;
+  let key = '', epoch = 0, loading = false, loaded = false, failed = false, settings = null, refocus = false, testing = false, testStatus = '', sent = false, lastSent = false;
   const sessionKey = () => { const current = session(); return current ? `${current.actor.id}:${current.csrfToken}` : ''; };
   function sync() {
     const next = sessionKey();
@@ -61,7 +78,7 @@ export function createPushSettings({ session, offline }) {
     // Write only on change: rewriting identical text replaces the text node and can make a screen reader repeat it.
     const text = settings ? testStatus : (failed ? 'Notification settings unavailable' : '');
     if (node && node.textContent !== text) node.textContent = text;
-    if (note) note.hidden = !(settings && sent);
+    if (note) note.hidden = !(settings && (sent || lastSent));
     // aria-disabled, not disabled: a disabled button drops keyboard focus; sendTest() already ignores clicks while testing.
     if (button) button.setAttribute('aria-disabled', String(testing));
   }
@@ -83,13 +100,17 @@ export function createPushSettings({ session, offline }) {
     const view = [];
     if (settings) {
       const { provider, configured, quietHours, heldKinds, digest } = settings;
+      const outcomes = Object.keys(LAST_LABELS).map((kind) => [kind, outcome(settings.last?.[kind])]);
+      lastSent = outcomes.some(([, last]) => last?.sent);
       const known = (kind) => Object.hasOwn(KIND_LABELS, kind) ? KIND_LABELS[kind] : OTHER_KIND;
       view.push(el('p', { class: 'fine-print', 'data-unverified': '', textContent: 'Read only. Built but unverified on this router/phone: nothing here confirms a push has ever reached a phone.' }),
         el('dl', {},
           el('div', {}, el('dt', { textContent: 'Push service' }), el('dd', { 'data-provider': '', textContent: `${provider}: ${configured ? 'set up' : 'not set up'}` })),
           el('div', {}, el('dt', { textContent: 'Quiet hours' }), el('dd', { 'data-quiet': '', textContent: `${clock(quietHours.start)} to ${clock(quietHours.end)} (New York time). ${quietHours.activeNow ? 'Quiet right now.' : 'Not quiet right now.'}` })),
           el('div', {}, el('dt', { textContent: 'Held until morning' }), el('dd', {}, el('ul', { 'data-held': '' }, ...heldKinds.map((kind) => el('li', { textContent: known(kind) }))))),
-          el('div', {}, el('dt', { textContent: 'Weekly digest' }), el('dd', { 'data-digest': '', textContent: `Sundays at ${clock(digest.time)} (New York time), to admins` }))),
+          el('div', {}, el('dt', { textContent: 'Weekly digest' }), el('dd', { 'data-digest': '', textContent: digest.enabled ? `Sundays at ${clock(digest.time)} (New York time), to admins` : 'Off' })),
+          ...outcomes.map(([kind, last]) => el('div', {}, el('dt', { textContent: LAST_LABELS[kind] }),
+            el('dd', { 'data-last': kind, textContent: outcomeText(kind, last, configured && digest.enabled) })))),
         el('p', { class: 'fine-print', textContent: 'Other alerts are sent at any hour.' }),
         el('button', { class: 'button secondary', type: 'button', 'data-action': 'test', textContent: 'Send test push' }));
     } else if (failed) {

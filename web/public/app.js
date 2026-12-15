@@ -10,6 +10,7 @@ import { createAuditLog } from './audit.js';
 import { createContentFilter } from './content-filter.js';
 import { createInstallReadiness } from './install-readiness.js';
 import { createDigestPreview } from './digest-preview.js';
+import { createCoverage } from './coverage.js';
 import { createPushSettings } from './push-settings.js';
 import { createAccounts } from './accounts.js';
 import { createTabs } from './tabs.js';
@@ -37,6 +38,8 @@ const contentFilter = createContentFilter({ session: () => state.session, people
 const auditLog = createAuditLog({ session: () => state.session, people: () => state.people });
 const installReadiness = createInstallReadiness({ session: () => state.session, people: () => state.people, offline: () => state.offline });
 const digestPreview = createDigestPreview({ session: () => state.session, offline: () => state.offline });
+const coverage = createCoverage({ session: () => state.session, people: () => state.people, offline: () => state.offline, version: () => `${state.savedAt}:${state.people?.observedAt}:${state.people?.serviceDesiredRevision}`,
+  stale: () => state.needsRefresh || age() > FRESH_SECONDS });
 const pushSettings = createPushSettings({ session: () => state.session, offline: () => state.offline });
 const accounts = createAccounts({ session: () => state.session, people: () => state.people?.people ?? [] });
 const updatePrompt = createUpdatePrompt({ banner: $('#update-banner'), reloadButton: $('#update-reload') });
@@ -552,6 +555,7 @@ function render() {
     state.renderKey = '';
     scheduleEditor.render();
   }
+  renderDohReview(hasStatus);
   tabs.update({ signedIn: hasStatus, infrastructure: hasStatus && isReal() && account.role === 'admin' });
   renderAuthControls();
   renderAlerts();
@@ -564,8 +568,18 @@ function render() {
   contentFilter.update();
   auditLog.update();
   installReadiness.update();
+  coverage.update();
   digestPreview.update();
   pushSettings.update();
+}
+
+// The service sends dohListReview only to an admin once the hand re-check is due, and the status cache never keeps it.
+function renderDohReview(hasStatus) {
+  const review = hasStatus && actor().role === 'admin' ? state.people.dohListReview : null, date = /^\d{4}-\d{2}-\d{2}$/;
+  const shown = Boolean(review) && date.test(review.verifiedOn) && date.test(review.dueOn);
+  const panel = $('#doh-review-panel');
+  panel.querySelector('p').textContent = shown ? `The DNS resolver block list was last checked on ${review.verifiedOn}. A quarterly re-check is due. See docs/dns-hardening.md.` : '';
+  panel.hidden = !shown;
 }
 
 function tick() {
@@ -589,6 +603,7 @@ function tick() {
     label.textContent = remaining > 0 ? `${duration(remaining)} until the expiry time; router observation remains authoritative.` : 'Expiry time reached. Waiting for a fresh router observation; this countdown cannot confirm expiry.';
   }
   if (state.people && currentAge > FRESH_SECONDS && !state.needsRefresh) { state.needsRefresh = true; renderConnection(); }
+  coverage.update(); // a status that ages out stops the poll, so render() may not run again
   sessionGrace.update(state.session);
   if (state.session && state.session.expiresAt <= now()) { resetView(); announce('Your session expired. Sign in again; local status was cleared.', true); }
   if (state.snapshotExpiresAt && state.snapshotExpiresAt <= now()) { resetView(); announce('The cached session expired. Local status was cleared; reconnect and sign in again.', true); }

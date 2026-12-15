@@ -110,6 +110,20 @@ class RpcTests(RpcCommon, unittest.TestCase):
         records = 'V\t1\nR\t1\nGUEST\t{}\t0\nP\talice\t{}\n'.format(OTHER_KID, KID)
         self.assertEqual(result['policyDigest'], hashlib.sha256(records.encode()).hexdigest())
 
+    def test_guest_that_becomes_protected_stays_observable_and_the_next_request_removes_it(self):
+        document = scoped_policy()
+        document['guests'] = [{'mac': OTHER_KID, 'until': 0}]
+        self.accept(self.request(document=document))
+        protected = Path(self.f.root) / 'etc/couvrefeu/protected'
+        protected.write_text(protected.read_text() + OTHER_KID + '\n')
+        seen = self.observe()
+        self.assertEqual(seen['errors'], [])
+        self.assertNotIn('protected_mac_overlap', seen['status']['errors'])
+        # A request that still lists the protected guest is refused; one without it is accepted and clears it.
+        self.reject(self.request('op_2', base=seen, document=dict(document, revision=seen['acceptedPolicy']['revision'] + 1)), error='protected_mac_overlap')
+        result = self.accept(self.request('op_3', base=seen, document=scoped_policy(seen['acceptedPolicy']['revision'] + 1)))
+        self.assertNotIn('guests', result['acceptedPolicy'])
+
     def test_same_id_changed_request_conflicts_before_writes(self):
         request = self.request()
         self.accept(request)

@@ -28,4 +28,6 @@ export interface InventoryDTO {
     newCount?: number; hiddenCount?: number;
     /** Present (true) only while inventoryUi.wizard and triage are on: the page shows the "Find a kid's device" button. */
     wizard?: true;
+    /** Present (true) only while inventoryUi.guest and triage are on: the page offers "Keep as guest". A label only; the router treats the device as before. */
+    guest?: true;
 }

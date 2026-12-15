@@ -29,6 +29,17 @@
   border-radius:var(--radius);
   background:var(--surface)
 }
+.coverage-child {
+  margin:20px 0 0;
+  overflow-wrap:anywhere
+}
+.coverage-child h3 {
+  margin:0 0 6px;
+  font-size:1.15rem
+}
+.coverage-child p {
+  margin:6px 0
+}
 .alert-preference {
   display:flex;
   align-items:center;

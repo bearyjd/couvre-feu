@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { actor, integrationFixture, testConfig } from './fixtures/integration.ts';
 import { integrationConfig } from '../src/integration-config.ts';
-import { withDevice, withDevices, withGuests } from '../src/integration-children.ts';
+import { validateManagedPolicy, withDevice, withDevices, withGuests, withoutProtectedGuests } from '../src/integration-children.ts';
 import { MAX_GUESTS, normalizePolicy } from '../../shared/src/router-schema.ts';
 import { canonicalPolicyRecords } from '../../shared/src/router-rpc.ts';
 import type { RouterPolicy } from '../../shared/src/router-schema.ts';
@@ -118,3 +118,21 @@ test('manifest guest: absent is off; strict {enabled: boolean}; on needs invento
         for (const guest of [{enabled: 'true'}, {}, {enabled: true, extra: 1}, true, null, []]) { save({...manifest, ...triage, guest}); assert.throws(() => integrationConfig(path)); }
     } finally { socket.close(); rmSync(dir, {recursive: true, force: true}); }
 });
+
+test('a guest MAC added to protectedMacs while the router holds it: observations stay valid, pause and resume work, and the guest is dropped', async () => {
+    const w = world({enabled: true});
+    try {
+        w.f.router.policy = policy({guests: [{mac: G1, until: 0}]});
+        w.f.config.protectedMacs = [...w.f.config.protectedMacs, G1];
+        assert.ok(!('guests' in await w.pausePayload()), 'protection wins: the next policy no longer lists the protected guest');
+        assert.equal(validateManagedPolicyOf(w.f), undefined, 'the held guest does not invalidate the observation');
+        assert.equal(withoutProtectedGuests(policy({guests: [{mac: G1, until: 0}, {mac: G2, until: 0}]}), [G1]).guests?.map(g => g.mac).join(), G2);
+        assert.equal(withoutProtectedGuests(policy({guests: [{mac: G1, until: 0}]}), [G1]).guests, undefined);
+        // The accepted policy is not rewritten when nothing is protected: same object, so digests are untouched.
+        const same = policy({guests: [{mac: G2, until: 0}]});
+        assert.equal(withoutProtectedGuests(same, [G1]), same);
+    } finally { w.f.cleanup(); }
+});
+function validateManagedPolicyOf(f: ReturnType<typeof world>['f']): void {
+    validateManagedPolicy(f.store.observation().value!.acceptedPolicy, f.config, f.store);
+}

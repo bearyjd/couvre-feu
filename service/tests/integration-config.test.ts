@@ -83,6 +83,12 @@ test('private manifest validates explicit real bindings, pinned public keys and 
         assert.equal(c.digestPreview, undefined);
         for (const enabled of [true, false]) { save({...manifest, digestPreview: {enabled}}); assert.deepEqual(integrationConfig(path).digestPreview, {enabled}); }
         for (const digestPreview of [{enabled: 'true'}, {enabled: 1}, {}, {enabled: true, day: 1}, true, null, []]) { save({...manifest, digestPreview}); assert.throws(() => integrationConfig(path)); }
+        // deviceCoverage (ROADMAP item 13): absent is OFF; strict {enabled: boolean}.
+        assert.equal(c.deviceCoverage, undefined);
+        for (const enabled of [true, false]) { save({...manifest, deviceCoverage: {enabled}}); assert.deepEqual(integrationConfig(path).deviceCoverage, {enabled}); }
+        for (const deviceCoverage of [{enabled: 'true'}, {enabled: 1}, {}, true, null, []]) { save({...manifest, deviceCoverage}); assert.throws(() => integrationConfig(path)); }
+        save({...manifest, deviceCoverage: {enabled: 'yes'}}); assert.throws(() => integrationConfig(path), /invalid_device_coverage/);
+        save({...manifest, deviceCoverage: {enabled: true, extra: 1}}); assert.throws(() => integrationConfig(path));
         // rewardTime (F4): absent is OFF; strict {enabled: boolean}.
         assert.equal(c.rewardTime, undefined, 'reward time is off unless explicitly enabled');
         for (const enabled of [true, false]) { save({...manifest, rewardTime: {enabled}}); assert.deepEqual(integrationConfig(path).rewardTime, {enabled}); }

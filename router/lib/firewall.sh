@@ -31,12 +31,13 @@ cf_schedule_rows() {
     $1=="S"{s=secs($5);e=secs($6);n=split(mac[$2],a," ");for(i=1;i<=n;i++)if(a[i]!=""){if(s<e)emit($2,a[i],$4,s,e-1);else{emit($2,a[i],$4,s,86399);if(e>0)emit($2,a[i],rotate($4),0,e-1)}}}'
 }
 # Guest profile: unassigned devices the policy names get internet only. Matched by source MAC, so no address attribution is
-# needed; protected MACs never appear here (cf_policy_safe refuses such a policy). Only traffic the router itself routes or
+# needed; protected MACs never appear here (cf_policy_safe refuses a new policy that lists one, and cf_guest_macs leaves one out of a stored policy). Only traffic the router itself routes or
 # receives is filtered: frames switched between two br-lan devices never reach iptables.
 CF_PRIVATE4='10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16'
 CF_PRIVATE6='fc00::/7 fe80::/10'
 cf_guest_macs() {
-    printf '%s\n' "$CF_POLICY" | awk -F '\t' -v now="${CF_PREPARED_EPOCH:-$CF_EXPIRY_NOW}" '$1=="GUEST"&&($3==0||$3+0>now+0){print $2}' | sort -u
+    # A protected MAC is never a guest, even when an old stored policy still lists it: protection wins.
+    printf '%s\n' "$CF_POLICY" | awk -F '\t' -v now="${CF_PREPARED_EPOCH:-$CF_EXPIRY_NOW}" 'NR==FNR{protected[$1]=1;next}$1=="GUEST"&&!protected[$2]&&($3==0||$3+0>now+0){print $2}' "$CF_PROTECTED" - | sort -u
 }
 cf_guest_plan() {
     cf_gu_family=$1
@@ -109,10 +110,16 @@ cf_kids() { printf '%s\n' "$CF_POLICY" | awk -F '\t' '$1=="P"&&$3!="-"{print $3}
 cf_desired_set() {
     case $1 in cf_kids)cf_kids;;cf_paused)cf_effective_macs;;cf_doh)printf '%s\n' "$CF_POLICY" | awk -F '\t' '$1=="D4"{print $2}' | sort -u;;cf_doh6)printf '%s\n' "$CF_POLICY" | awk -F '\t' '$1=="D6"{print $2}' | sort -u;;*)return 1;;esac
 }
+# Filter address rows to the ones compared over time: bindings of the children
+# (MAC list $1) and protected devices, plus every PROTECTED/UNCERTAIN marker.
+# Other LAN devices come and go without touching an owned rule.
+cf_owned_bindings() {
+    awk -F '\t' -v kids="$1" -v protected="$(awk '{print}' "$CF_PROTECTED")" 'BEGIN{n=split(kids "\n" protected,a,"\n");for(i=1;i<=n;i++)if(a[i]!="")own[a[i]]=1}$1=="PROTECTED"||$1=="UNCERTAIN"||NF==2&&($2 in own)'
+}
 cf_effective_digest() {
     # Fresh address/protection evidence also invalidates unchanged reconciliation.
     # cf_guest_macs prints nothing without guests, so their absence leaves the digest as before.
-    { printf '%s\n' "$CF_DIGEST";cf_boot_id;cf_effective_macs;cf_guest_macs;printf '%s\n' "$CF_EXPECTED" "$CF_ADDRESS_DATA";sha256sum "$CF_PROTECTED"; } | sha256sum | awk '{print $1}'
+    { printf '%s\n' "$CF_DIGEST";cf_boot_id;cf_effective_macs;cf_guest_macs;printf '%s\n' "$CF_EXPECTED";printf '%s\n' "$CF_ADDRESS_DATA" | cf_owned_bindings "$(cf_kids)";sha256sum "$CF_PROTECTED"; } | sha256sum | awk '{print $1}'
 }
 cf_table() {
     cf_t_family=$1;shift
@@ -642,7 +649,10 @@ cf_transition_fresh() {
     cf_tf_observed=$(cf_addresses) || { CF_POLICY=$cf_tf_saved;return 1; }
     CF_POLICY=$cf_tf_saved
     cf_tf_recorded=$(printf '%s\n' "$CF_TRANSITION" | awk '/^ADDRESS /{sub(/^ADDRESS /,"");print}')
-    if [ "$cf_tf_observed" != "$cf_tf_recorded" ];then
+    # Both sides are filtered, so a journal that recorded unrelated devices
+    # (every release writes the full list) is not held hostage by them.
+    cf_tf_now=$(printf '%s\n' "$cf_tf_observed" | cf_owned_bindings "$CF_UNION") && cf_tf_then=$(printf '%s\n' "$cf_tf_recorded" | cf_owned_bindings "$CF_UNION") || { cf_fail transition_address_changed;return 1; }
+    if [ "$cf_tf_now" != "$cf_tf_then" ];then
         [ -z "$(cf_effective_blocked_macs)" ] && [ "${CF_CONSERVATIVE_RECOVERY:-0}" != 1 ] || { cf_fail transition_address_changed;return 1; }
         # Status only observes: never record repair evidence or delete selectors.
         [ "${CF_STATUS_READ_ONLY:-0}" != 1 ] || { cf_fail transition_address_changed;return 1; }
@@ -712,26 +722,57 @@ cf_stale_repair() {
 $(printf '%s\n' "$cf_sr_before" | awk 'NF{print "REPAIR_BEFORE " $0}')
 $(printf '%s\n' "$cf_sr_after" | awk 'NF{print "REPAIRED " $0}')"
             cf_durable_record firewall.intent "$CF_TRANSITION" || return 1
-            # REPAIR rows hold the normalised (sorted) body, which iptables -D
-            # rejects (--comment before -m comment). Delete with the live -S
-            # form of the rule whose normalised identity is exact.
-            cf_sr_raw=$(cf_table "$cf_sr_f" -t "$cf_sr_t" -S "$cf_sr_c") || { cf_fail stale_selector_repair_failed;return 1; }
-            cf_sr_norm=$(printf '%s\n' "$cf_sr_raw" | cf_normal_rules)
-            cf_sr_args=$(printf '%s\n' "$cf_sr_raw" = "$cf_sr_norm" | awk -v exact="$cf_sr_exact" -v head="-A $cf_sr_c " '
-            !listed{if($0=="=")listed=1;else r[++n]=$0;next}
-            {m[++count]=$0}
-            END{
-                if(count!=n)exit 1
-                for(i=1;i<=n;i++)if(m[i]==exact){s=r[i];gsub(/--comment "cf:v2"/,"--comment cf:v2",s)
-                    if(index(s,head)!=1)exit 1;s=substr(s,length(head)+1)
-                    if(s!~/^[a-zA-Z0-9_:.,! \/-]+$/)exit 1;print s;exit 0}
-                exit 1}') || { cf_fail stale_selector_repair_failed;return 1; }
-            set -- $cf_sr_args
-            cf_table "$cf_sr_f" -t "$cf_sr_t" -D "$cf_sr_c" "$@" || { cf_fail stale_selector_repair_failed;return 1; }
+            cf_delete_exact_rule "$cf_sr_f" "$cf_sr_t" "$cf_sr_c" "$cf_sr_exact" || return 1
         fi
     done <<EOR
 $cf_sr_plan
 EOR
+}
+# Delete one owned rule given its normalised identity $4. Normalised (sorted)
+# bodies are rejected by iptables -D (--comment before -m comment), so delete
+# with the live -S form of the rule whose identity is exact.
+cf_delete_exact_rule() {
+    cf_de_raw=$(cf_table "$1" -t "$2" -S "$3") || { cf_fail stale_selector_repair_failed;return 1; }
+    cf_de_norm=$(printf '%s\n' "$cf_de_raw" | cf_normal_rules)
+    cf_de_args=$(awk -v raw="$cf_de_raw" -v norm="$cf_de_norm" -v exact="$4" -v head="-A $3 " 'BEGIN{
+        n=split(raw,r,"\n");if(split(norm,m,"\n")!=n)exit 1
+        for(i=1;i<=n;i++)if(m[i]==exact){s=r[i];gsub(/--comment "cf:v2"/,"--comment cf:v2",s)
+            if(index(s,head)!=1)exit 1;s=substr(s,length(head)+1)
+            if(s!~/^[a-zA-Z0-9_:.,! \/-]+$/)exit 1;print s;exit 0}
+        exit 1}') || { cf_fail stale_selector_repair_failed;return 1; }
+    cf_de_f=$1;cf_de_t=$2;cf_de_c=$3
+    set -- $cf_de_args
+    cf_table "$cf_de_f" -t "$cf_de_t" -D "$cf_de_c" "$@" || { cf_fail stale_selector_repair_failed;return 1; }
+}
+# A blocked child with no address at all refuses the rebuild and keeps the
+# installed rules, including an inbound reject for an address another device
+# may since have taken. Delete only the rejects whose address is positively
+# held by someone else: a protected device's claim, or an IPv4 address with one
+# usable owner that is neither a child nor protected. The child's MAC rules and
+# every other address stay; nothing is added or confirmed. The snapshot is
+# rewritten after the kernel, so an interrupted run repeats harmlessly.
+cf_release_reassigned() {
+    [ ! -e "$CF_RUNTIME/firewall.intent" ] && [ ! -L "$CF_RUNTIME/firewall.intent" ] && [ ! -e "$CF_RUNTIME/firewall.cleanup" ] && [ ! -L "$CF_RUNTIME/firewall.cleanup" ] || return 0
+    cf_ownership_valid && cf_safe_file "$CF_RUNTIME/firewall.snapshot" || return 0
+    cf_rl_saved=$(cf_snapshot_canon "$CF_RUNTIME/firewall.snapshot") || { cf_fail stale_selector_repair_failed;return 1; }
+    cf_rl_stale=$(printf '%s\n' "$cf_rl_saved" | awk -v data="$CF_UNION_ADDRESSES" -v kids="$CF_UNION" -v protected="$(awk '{print}' "$CF_PROTECTED")" -v chain="cf2_${CF_SLOT}_f" '
+    BEGIN{n=split(kids "\n" protected,a,"\n");for(i=1;i<=n;i++)if(a[i]!="")own[a[i]]=1
+        n=split(data,a,"\n");for(i=1;i<=n;i++){m=split(a[i],b,"\t");if(m==3&&b[1]=="PROTECTED")gone[b[2]]=1;else if(m==2&&!index(b[1],":")&&!(b[2] in own))gone[b[1]]=1}}
+    $1=="RULE"&&$4==chain&&$5=="-A"{ip="";reverse=0;reject=0;for(i=7;i<NF;i++){if($i=="-d")ip=$(i+1);if($i=="-o"&&$(i+1)=="br-lan")reverse=1;if($i=="-j"&&$(i+1)=="REJECT")reject=1}if(reverse&&reject&&(ip in gone))print}')
+    [ -n "$cf_rl_stale" ] || return 0
+    platform_initial_write
+    while read -r cf_rl_kind cf_rl_f cf_rl_t cf_rl_c cf_rl_flag cf_rl_head cf_rl_rule;do
+        cf_rl_exact=$(printf '%s\n' "-A $cf_rl_c $cf_rl_rule" | cf_normal_rules)
+        while :;do
+            cf_rl_rows=$(cf_dispatch_rules "$cf_rl_f" "$cf_rl_t" "$cf_rl_c") || { cf_fail stale_selector_repair_failed;return 1; }
+            printf '%s\n' "$cf_rl_rows" | awk -v exact="$cf_rl_exact" '$0==exact{yes=1}END{exit !yes}' || break
+            cf_delete_exact_rule "$cf_rl_f" "$cf_rl_t" "$cf_rl_c" "$cf_rl_exact" || return 1
+        done
+    done <<EOR
+$cf_rl_stale
+EOR
+    cf_rl_next=$(printf '%s\n' "$cf_rl_saved" | awk -v stale="$cf_rl_stale" 'BEGIN{n=split(stale,a,"\n");for(i=1;i<=n;i++)drop[a[i]]=1}!drop[$0]')
+    cf_durable_record firewall.snapshot "$cf_rl_next"
 }
 cf_guard_plan() {
     for cf_gp_f in 4 6;do
@@ -798,7 +839,13 @@ cf_transition_prepare() {
         # A complete absent kernel is degraded restoration, never continuity evidence.
         [ "$cf_tp_now" = "$cf_tp_old" ] || printf '%s\n' "$cf_tp_old" = "$cf_tp_now" | awk '!listed{if($0=="=")listed=1;else ok[$0]=1;next}NF&&!ok[$0]{exit 1}' || { cf_fail owned_rule_drift;return 1; }
     fi
-    cf_transition_identity || return 1
+    if ! cf_transition_identity;then
+        # Scheduled reconciliation only; the refusal itself stands either way.
+        if [ "$CF_ERROR" = incomplete_transition_address_coverage ];then
+            case ${cf_action-} in expire|apply-fw)cf_release_reassigned || return 1;CF_ERROR=incomplete_transition_address_coverage;; esac
+        fi
+        return 1
+    fi
     cf_tp_owned=
     if cf_ownership_valid;then cf_tp_owned=$CF_SLOT;if [ "$CF_SLOT" = a ];then CF_SLOT=b;else CF_SLOT=a;fi;fi
     CF_ADDRESS_DATA=$CF_UNION_ADDRESSES

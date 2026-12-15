@@ -7,7 +7,7 @@ const MAC_PATTERN = /[0-9a-f]{2}(:[0-9a-f]{2}){5}/i;
 const panel = (page: Page) => page.locator('#push-settings-panel');
 const json = (body: unknown, status = 200) => ({ status, contentType: 'application/json', headers: { 'Cache-Control': 'no-store' }, body: JSON.stringify(body) });
 const SETTINGS = { push: { provider: 'ntfy', configured: true, quietHours: { start: '21:00', end: '07:00', zone: 'America/New_York', activeNow: false },
-    heldKinds: ['time_request_pending', 'repeated_blocked_attempts'], digest: { audience: 'admins', day: 'sunday', time: '18:00', zone: 'America/New_York' } } };
+    heldKinds: ['time_request_pending', 'repeated_blocked_attempts'], digest: { enabled: true, audience: 'admins', day: 'sunday', time: '18:00', zone: 'America/New_York' } } };
 const open = async (page: Page, f: Parameters<typeof signIn>[1], account: 'operator' | 'parent' = 'operator') => {
   await signIn(page, f, account);
   await page.locator('#tab-more').click();
@@ -312,4 +312,57 @@ test('a settings answer that arrives while offline does not redraw the cleared p
   await expect(panel(page)).toBeHidden();
   await context.setOffline(false);
   await expect(panel(page).locator('[data-held] li').first()).toBeVisible();
+});
+
+const T = Date.UTC(2026, 11, 13, 23, 0) / 1000, WHEN = 'Dec 13, 6:00 PM (New York time)';
+const none = { sentAt: null, failedAt: null };
+const withLast = (last: unknown, push: Record<string, unknown> = {}) => ({ push: { ...SETTINGS.push, ...push, last } });
+const lastLine = (page: Page, kind: 'alert' | 'digest') => panel(page).locator(`[data-last="${kind}"]`);
+
+test('digest off is shown as Off, never as a schedule', async ({ page, integration: f }) => {
+  await page.route('**/push/settings', (route) => route.fulfill(json({ push: { ...SETTINGS.push, digest: { ...SETTINGS.push.digest, enabled: false } } })));
+  await open(page, f);
+  await expect(panel(page).locator('[data-digest]')).toHaveText('Off');
+  await expect(panel(page)).not.toContainText('Sundays');
+});
+
+test('a body without the digest enabled flag is refused rather than guessed', async ({ page, integration: f }) => {
+  const { enabled: _enabled, ...digest } = SETTINGS.push.digest;
+  await page.route('**/push/settings', (route) => route.fulfill(json({ push: { ...SETTINGS.push, digest } })));
+  await open(page, f);
+  await expect(panel(page).getByRole('status')).toContainText('Notification settings unavailable');
+});
+
+test('nothing recorded says so for both kinds, with no sent caveat', async ({ page, integration: f }) => {
+  await page.route('**/push/settings', (route) => route.fulfill(json(withLast({ alert: none, digest: none }))));
+  await open(page, f);
+  await expect(lastLine(page, 'alert')).toHaveText('None recorded yet');
+  await expect(lastLine(page, 'digest')).toHaveText('None recorded yet');
+  await expect(panel(page).locator('[data-sent-note]')).toBeHidden();
+});
+
+test('the newer outcome wins: a sent alert carries the caveat, a failed digest says it will be retried', async ({ page, integration: f }) => {
+  await page.route('**/push/settings', (route) => route.fulfill(json(withLast({ alert: { sentAt: T, failedAt: T - 3600 }, digest: { sentAt: T - 3600, failedAt: T } }))));
+  await open(page, f);
+  await expect(lastLine(page, 'alert')).toHaveText(`Sent to push service ${WHEN}`);
+  await expect(lastLine(page, 'digest')).toHaveText(`Push failed ${WHEN}. It will be retried.`);
+  await expect(panel(page).locator('[data-sent-note]')).toBeVisible();
+  await expect(panel(page)).not.toContainText(/delivered|seen/i);
+});
+
+test('a failed alert leaves the alert open; with the digest off no retry is promised', async ({ page, integration: f }) => {
+  const body = withLast({ alert: { sentAt: null, failedAt: T }, digest: { sentAt: null, failedAt: T } }, { digest: { ...SETTINGS.push.digest, enabled: false } });
+  await page.route('**/push/settings', (route) => route.fulfill(json(body)));
+  await open(page, f);
+  await expect(lastLine(page, 'alert')).toHaveText(`Push failed ${WHEN}. The alert stays open in the app.`);
+  await expect(lastLine(page, 'digest')).toHaveText(`Push failed ${WHEN}.`);
+  await expect(panel(page).locator('[data-sent-note]')).toBeHidden();
+});
+
+test('hostile outcome values are never drawn', async ({ page, integration: f }) => {
+  await page.route('**/push/settings', (route) => route.fulfill(json(withLast({ alert: { sentAt: '<img src=x>', failedAt: -1 }, digest: { sentAt: 1e30, failedAt: 'secret-topic' } }))));
+  await open(page, f);
+  await expect(lastLine(page, 'alert')).toHaveText('None recorded yet');
+  await expect(lastLine(page, 'digest')).toHaveText('None recorded yet');
+  await expect(panel(page).locator('img')).toHaveCount(0);
 });

@@ -56,7 +56,8 @@ export const configuredMacs = (store: Store, person: string, heldByRouter: reado
 /** S2a (flag schedules.editable on): one child's planned windows, checked in place of its committed rows (queue()'s second validation only). */
 export interface ScheduleOverlay { person: string; windows: readonly Schedule[] }
 export function validateManagedPolicy(policy: RouterPolicy, config: Pick<IntegrationManifest, 'protectedMacs' | 'enrollment' | 'scheduleClock' | 'schedules'>, store: Store, allowEmpty = true, overlay?: ScheduleOverlay): void {
-    normalizePolicy(policy, config.protectedMacs);
+    // A guest the router already holds that became protected afterwards must not invalidate the router's own policy: the next change drops it.
+    normalizePolicy(withoutProtectedGuests(policy, config.protectedMacs), config.protectedMacs);
     if (allowEmpty && policy.people.length === 0 && policy.pauses.length === 0 && policy.schedules.length === 0) return;
     // A moving device is admitted under both its source and its target child, so a policy on either side of the change validates.
     const known = new Set(store.all<{person_id: string; identifier: string; move_to: string | null}>("SELECT person_id,identifier,move_to FROM devices WHERE identifier_kind='mac'")
@@ -75,6 +76,15 @@ export function validateManagedPolicy(policy: RouterPolicy, config: Pick<Integra
 export function ownedSchedules(config: Pick<IntegrationManifest, 'enrollment' | 'schedules'>, store: Store, present: ReadonlySet<string>): Schedule[] {
     if (!schedulesInDatabase(config)) return normalizePolicy(config.enrollment).schedules.filter(s => present.has(s.person));
     return scheduleWindows(store).filter(s => present.has(s.person));
+}
+/**
+ * Protection wins over the guest list. A MAC added to protectedMacs after the router took it as a guest is still in the router's
+ * accepted policy; it is left out here (same object when nothing is protected) so the policy stays valid and the next change removes it.
+ */
+export function withoutProtectedGuests(policy: RouterPolicy, protectedMacs: readonly string[]): RouterPolicy {
+    if (!policy.guests?.some(g => protectedMacs.includes(g.mac))) return policy;
+    const {guests, ...rest} = policy, kept = guests.filter(g => !protectedMacs.includes(g.mac));
+    return kept.length > 0 ? {...rest, guests: kept} : rest;
 }
 /** A device given to a child leaves the guest list in the same step: the router refuses a MAC that is in both. */
 function unguested(base: RouterPolicy, macs: readonly string[]): RouterPolicy {

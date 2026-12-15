@@ -226,9 +226,13 @@ cf_state_load() {
     cf_rpc_binding
 }
 
+# Protection wins over every other list. A protected MAC in a person's devices always refuses. A protected MAC in the
+# guest list refuses a policy someone is about to accept, but not the policy already stored ("stored"): the firewall
+# leaves a protected guest out (cf_guest_macs), and the sync that removes the guest must be able to run, so recovery needs
+# no manual file surgery.
 cf_policy_safe() {
     cf_scope_safe || return 1
-    printf '%s\n' "$CF_POLICY" | awk -F '\t' 'NR==FNR{protected[$1]=1;next}$1=="P"&&protected[$3]{exit 1}$1=="GUEST"&&protected[$2]{exit 1}' "$CF_PROTECTED" - || { cf_fail protected_mac_overlap; return 1; }
+    printf '%s\n' "$CF_POLICY" | awk -F '\t' -v stored="${1-}" 'NR==FNR{protected[$1]=1;next}$1=="P"&&protected[$3]{exit 1}stored!="stored"&&$1=="GUEST"&&protected[$2]{exit 1}' "$CF_PROTECTED" - || { cf_fail protected_mac_overlap; return 1; }
 }
 cf_runtime_prepare() {
     if [ ! -e "$CF_RUNTIME" ]; then platform_initial_write; mkdir -m 700 "$CF_RUNTIME" || { cf_fail runtime_create_failed; return 1; }; fi
@@ -589,7 +593,7 @@ cf_scope_refuse() { cf_scope_say '{"ok":false,"errors":["%s"]}\n' "${CF_ERROR:-s
 cf_scope_load() {
     cf_install_gate "$CF_SCOPE_ACTION" && cf_control_dirs && cf_protected_valid && cf_state_load && cf_clock || return 1
     [ -n "$CF_GENERATION" ] && [ -n "$CF_SCOPE" ] || { cf_fail scope_unscoped_install;return 1; }
-    cf_policy_safe
+    cf_policy_safe stored
 }
 cf_scope_preview() {
     cf_scope_evidence || return 1
@@ -953,7 +957,7 @@ cf_status() {
     cf_state_load || cf_ok=false
     cf_clock || { cf_ok=false;CF_EXPIRY_NOW=;unset CF_PREPARED_EPOCH; }
     cf_protected_valid || cf_ok=false
-    [ "$cf_ok" = false ] || cf_policy_safe || cf_ok=false
+    [ "$cf_ok" = false ] || cf_policy_safe stored || cf_ok=false
     cf_kids_json='[]';cf_paused_json='[]'
     if [ "$cf_ok" = true ]; then
         cf_slot_load
@@ -1013,14 +1017,14 @@ cf_main() {
     if [ "$cf_action" = apply-fw ] && cf_reentrant_include; then return 0;fi
     if ! cf_control_dirs || ! cf_protected_valid || ! cf_state_load || ! cf_clock; then cf_status;return 1;fi
     # remove-fw skips cf_policy_safe so uninstall still works in an inconsistent policy state.
-    if [ "$cf_action" != remove-fw ] && ! cf_policy_safe;then cf_status;return 1;fi
+    if [ "$cf_action" != remove-fw ] && ! cf_policy_safe stored;then cf_status;return 1;fi
     if [ "$cf_action" = sync ] && ! cf_sync_stage 0;then cf_status;return 1;fi
     if ! cf_lock;then cf_busy_result;return 1;fi
     if ! cf_install_gate "$cf_action";then cf_busy_result;return 1;fi
     # A different operation may have committed between the first read and mkdir.
     if ! cf_control_dirs || ! cf_protected_valid || ! cf_state_load || ! cf_clock;then cf_status;return 1;fi
     # remove-fw skips cf_policy_safe (see above).
-    if [ "$cf_action" != remove-fw ] && ! cf_policy_safe;then cf_status;return 1;fi
+    if [ "$cf_action" != remove-fw ] && ! cf_policy_safe stored;then cf_status;return 1;fi
     CF_OLD_POLICY=$CF_POLICY
     CF_OLD_DIGEST=$CF_DIGEST
     case $cf_action in
@@ -1033,8 +1037,9 @@ cf_main() {
     # Only policy-changing actions face the SSH-client guard: apply-fw and expire
     # re-enforce the existing policy and must work from any admin device.
     case $cf_action in
-        sync|pause|resume) cf_policy_safe && cf_ssh_guard || { cf_status;return 1; };;
-        apply-fw|expire) cf_policy_safe || { cf_status;return 1; };;
+        sync) cf_policy_safe && cf_ssh_guard || { cf_status;return 1; };;
+        pause|resume) cf_policy_safe stored && cf_ssh_guard || { cf_status;return 1; };;
+        apply-fw|expire) cf_policy_safe stored || { cf_status;return 1; };;
     esac
     if [ "$cf_action" = remove-fw ];then
         cf_remove_fw || { cf_error_record;cf_status;return 1; }
