@@ -81,9 +81,15 @@ cf_kids() { printf '%s\n' "$CF_POLICY" | awk -F '\t' '$1=="P"&&$3!="-"{print $3}
 cf_desired_set() {
     case $1 in cf_kids)cf_kids;;cf_paused)cf_effective_macs;;cf_doh)printf '%s\n' "$CF_POLICY" | awk -F '\t' '$1=="D4"{print $2}' | sort -u;;cf_doh6)printf '%s\n' "$CF_POLICY" | awk -F '\t' '$1=="D6"{print $2}' | sort -u;;*)return 1;;esac
 }
+# Filter address rows to the ones compared over time: bindings of the children
+# (MAC list $1) and protected devices, plus every PROTECTED/UNCERTAIN marker.
+# Other LAN devices come and go without touching an owned rule.
+cf_owned_bindings() {
+    awk -F '\t' -v kids="$1" -v protected="$(awk '{print}' "$CF_PROTECTED")" 'BEGIN{n=split(kids "\n" protected,a,"\n");for(i=1;i<=n;i++)if(a[i]!="")own[a[i]]=1}$1=="PROTECTED"||$1=="UNCERTAIN"||NF==2&&($2 in own)'
+}
 cf_effective_digest() {
     # Fresh address/protection evidence also invalidates unchanged reconciliation.
-    { printf '%s\n' "$CF_DIGEST";cf_boot_id;cf_effective_macs;printf '%s\n' "$CF_EXPECTED" "$CF_ADDRESS_DATA";sha256sum "$CF_PROTECTED"; } | sha256sum | awk '{print $1}'
+    { printf '%s\n' "$CF_DIGEST";cf_boot_id;cf_effective_macs;printf '%s\n' "$CF_EXPECTED";printf '%s\n' "$CF_ADDRESS_DATA" | cf_owned_bindings "$(cf_kids)";sha256sum "$CF_PROTECTED"; } | sha256sum | awk '{print $1}'
 }
 cf_table() {
     cf_t_family=$1;shift
@@ -611,7 +617,10 @@ cf_transition_fresh() {
     cf_tf_observed=$(cf_addresses) || { CF_POLICY=$cf_tf_saved;return 1; }
     CF_POLICY=$cf_tf_saved
     cf_tf_recorded=$(printf '%s\n' "$CF_TRANSITION" | awk '/^ADDRESS /{sub(/^ADDRESS /,"");print}')
-    if [ "$cf_tf_observed" != "$cf_tf_recorded" ];then
+    # Both sides are filtered, so a journal that recorded unrelated devices
+    # (every release writes the full list) is not held hostage by them.
+    cf_tf_now=$(printf '%s\n' "$cf_tf_observed" | cf_owned_bindings "$CF_UNION") && cf_tf_then=$(printf '%s\n' "$cf_tf_recorded" | cf_owned_bindings "$CF_UNION") || { cf_fail transition_address_changed;return 1; }
+    if [ "$cf_tf_now" != "$cf_tf_then" ];then
         [ -z "$(cf_effective_blocked_macs)" ] && [ "${CF_CONSERVATIVE_RECOVERY:-0}" != 1 ] || { cf_fail transition_address_changed;return 1; }
         # Status only observes: never record repair evidence or delete selectors.
         [ "${CF_STATUS_READ_ONLY:-0}" != 1 ] || { cf_fail transition_address_changed;return 1; }
