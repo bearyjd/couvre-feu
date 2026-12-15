@@ -1,6 +1,7 @@
 import type { Auth } from './auth.ts';
 import { pruneBatches } from './admin-children-batch.ts';
 import { ActivityStore, retentionDays } from './activity-store.ts';
+import { pruneOnlineTime, rollupOnlineTime } from './online-time.ts';
 import { appServer } from './http.ts';
 import type { DemoConfig } from './config.ts';
 import type { IntegrationConfig } from './integration-config.ts';
@@ -25,7 +26,10 @@ export function wireIntegration(config: IntegrationConfig, store: IntegrationSto
     const worker = new IntegrationWorker(store, router, undefined, inventoryRetentionDays(env));
     const activity = new ActivityStore(store, {retentionDays: retentionDays(env), provenance: config.provenance});
     const prune = () => {
+        // The daily totals are kept before the samples they come from age out; retention of the totals holds even with the flag off.
+        if (config.quota?.enabled === true) { try { rollupOnlineTime(store, activity); } catch { process.stderr.write('online_time_rollup_failed\n'); } }
         try { activity.prune(); } catch { process.stderr.write('activity_prune_failed\n'); }
+        try { pruneOnlineTime(store, activity.now()); } catch { process.stderr.write('online_time_prune_failed\n'); }
         // Inventory retention holds even while automatic dispatch is off.
         try { worker.inventory.prune(); } catch { process.stderr.write('inventory_prune_failed\n'); }
         // Audit rows age out after 90 days whether or not the log is still on; this runs at startup and hourly (a bounded delete).
