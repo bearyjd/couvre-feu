@@ -254,7 +254,6 @@ Live and release:
 
 Code, fix before relying on the feature:
 
-- Device coverage: the query in `service/src/device-coverage.ts` scans every stored sample per device; bound it before activity polls become automatic. `web/public/coverage.js` `reset()` rewrites `hidden` every second while not offered, and the stale-status browser test passes without the fix it covers.
 - Push panel: "The alert stays open in the app" can outlive the alert. The `digestEnabled` wiring in `service/src/integration-main.ts` has no test.
 
 Test gaps and small items:
