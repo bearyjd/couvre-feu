@@ -187,3 +187,16 @@ test('HTTP: flag absent or false is 404 with no /people field; on, each parent r
         f.cleanup();
     }
 });
+
+test('flag off leaves no online_time_days table; prune and read tolerate its absence; the first rollup creates it', () => {
+    const f = integrationFixture();
+    const has = () => f.store.all("SELECT 1 FROM sqlite_master WHERE name='online_time_days'").length;
+    try {
+        assert.equal(has(), 0);
+        assert.equal(pruneOnlineTime(f.store, f.now()), 0);
+        dayOf(f, 1);
+        assert.equal(has(), 0);
+        rollupOnlineTime(f.store, f.worker.activity);
+        assert.equal(has(), 1);
+    } finally { f.cleanup(); }
+});
