@@ -3,7 +3,7 @@ import type { IntegrationStore } from './integration-db.ts';
 import { digestTick, inQuietHours, latestDigestSlot } from './digest.ts';
 import type { DigestStateStore } from './digest.ts';
 import { NtfyPush, ntfySettings, safeLog } from './push-sender.ts';
-import type { DigestCounts, PushEnv, PushOptions } from './push-sender.ts';
+import type { DigestCounts, PushEnv, PushOptions, PushResult } from './push-sender.ts';
 import type { BlockedWeek } from './digest-blocked.ts';
 
 export const NOTIFY_POLL_MS = 60000;
@@ -16,12 +16,26 @@ export const HELD_KINDS = ['time_request_pending', 'repeated_blocked_attempts'] 
 const HELD_SQL = HELD_KINDS.map(k => `'${k}'`).join(',');
 const IS_HELD = `kind IN (${HELD_SQL})`;
 type Db = Pick<IntegrationStore, 'run' | 'get'>;
+const UPSERT = 'INSERT INTO notify_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value';
+
+/** When each real send last succeeded and last failed (epoch seconds), kept in notify_state. Numbers only: never a reason, URL or topic. */
+const OUTCOME_KEYS = {alert: {sentAt: 'last_alert_sent_at', failedAt: 'last_alert_failed_at'}, digest: {sentAt: 'last_digest_sent_at', failedAt: 'last_digest_failed_at'}} as const;
+export interface LastOutcome { sentAt: number | null; failedAt: number | null }
+export interface LastOutcomes { alert: LastOutcome; digest: LastOutcome }
+/** A missing table (nothing ever ran) or a read error is null, never a failed request. */
+export function lastOutcomes(db?: Pick<IntegrationStore, 'get'>): LastOutcomes {
+    const read = (key: string): number | null => {
+        try { return db?.get<{value: number}>('SELECT value FROM notify_state WHERE key=?', key)?.value ?? null; } catch { return null; }
+    };
+    const of = (keys: {sentAt: string; failedAt: string}): LastOutcome => ({sentAt: read(keys.sentAt), failedAt: read(keys.failedAt)});
+    return {alert: of(OUTCOME_KEYS.alert), digest: of(OUTCOME_KEYS.digest)};
+}
 
 /** Created only when push is on, so a flag-off service does no extra database work. */
 function stateStore(db: Db, key: string): DigestStateStore & {exists(): boolean} {
     db.run('CREATE TABLE IF NOT EXISTS notify_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT');
     const read = () => db.get<{value: number}>('SELECT value FROM notify_state WHERE key=?', key)?.value;
-    return {exists: () => read() !== undefined, read: () => read() ?? 0, write: value => { db.run('INSERT INTO notify_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, value); }};
+    return {exists: () => read() !== undefined, read: () => read() ?? 0, write: value => { db.run(UPSERT, key, value); }};
 }
 
 /** Numbers only: requests made, grants approved and pause operations in the window. No ids, names or text are selected. */
@@ -73,6 +87,13 @@ function begin(config: IntegrationConfig, store: Db, deps: NotificationDeps, log
     if (digest && !digest.exists()) digest.write(slotOf(now()));
     const top = (last: number, held: boolean) => store.get<{m: number | null}>(`SELECT MAX(id) m FROM parent_alerts WHERE id > ? AND state='open' AND ${held ? '' : 'NOT '}${IS_HELD}`, last)!.m;
     const heldLogged = {top: 0};
+    // Display only, so a failure here is logged and swallowed: it must never stop or repeat a send or touch a mark. A send cut off by shutdown is not a failure.
+    const record = (kind: keyof LastOutcomes, result: PushResult): PushResult => {
+        if (result.ok || (result.reason !== 'aborted' && result.reason !== 'not_sent')) {
+            try { store.run(UPSERT, OUTCOME_KEYS[kind][result.ok ? 'sentAt' : 'failedAt'], now()); } catch { log('push_outcome_write_failed\n'); }
+        }
+        return result;
+    };
     // Two marks over disjoint kind sets, so neither can pass an alert it has not pushed. Held kinds are looked at only outside quiet hours; one push covers whatever is pending.
     const alertPass = async () => {
         const urgentTop = top(alerts.read(), false);
@@ -85,7 +106,7 @@ function begin(config: IntegrationConfig, store: Db, deps: NotificationDeps, log
             if (quiet && heldTop !== null && heldLogged.top !== heldTop) { heldLogged.top = heldTop; log('push_alert_held quiet_hours\n'); }
         } catch { log('push_held_pass_failed\n'); }
         if (urgentTop === null && releasable === null) return;
-        if (!(await push.send({kind: 'alert'}, shutdown.signal)).ok) return;
+        if (!record('alert', await push.send({kind: 'alert'}, shutdown.signal)).ok) return;
         if (urgentTop !== null) alerts.write(urgentTop);
         if (releasable !== null) held.write(releasable);
     };
@@ -94,7 +115,7 @@ function begin(config: IntegrationConfig, store: Db, deps: NotificationDeps, log
     const shutdown = new AbortController();
     const pass = async () => {
         try { await alertPass(); } catch { log('push_alert_pass_failed\n'); }
-        try { if (digest && !shutdown.signal.aborted) await digestTick({now, slot: slotOf, counts: (from, to) => weeklyCounts(store, from, to, blockedOn ? deps.blocked : undefined, log), send: m => push.send(m, shutdown.signal), state: digest, log, deferralLogged}); } catch { log('digest_pass_failed\n'); }
+        try { if (digest && !shutdown.signal.aborted) await digestTick({now, slot: slotOf, counts: (from, to) => weeklyCounts(store, from, to, blockedOn ? deps.blocked : undefined, log), send: async m => record('digest', await push.send(m, shutdown.signal)), state: digest, log, deferralLogged}); } catch { log('digest_pass_failed\n'); }
     };
     const tick = (): Promise<void> => {
         if (flight) return flight;

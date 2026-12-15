@@ -59,7 +59,7 @@ export const test = base.extend<{ walk: Walkthrough }>({
     const env = { COUVRE_NTFY_URL: ntfy.url, COUVRE_NTFY_TOPIC: NTFY_TOPIC, COUVRE_NTFY_TOKEN: NTFY_TOKEN };
     const logs: string[] = [], log = (line: string) => { logs.push(line); };
     const auth = new Auth(f.store, origin, f.now, { provenance: f.config.provenance, rpName: 'Private integration test' });
-    const push = new PushSettings(new NtfyPush(ntfySettings(env), origin, { maxAttempts: 1, log }));
+    const push = new PushSettings(new NtfyPush(ntfySettings(env), origin, { maxAttempts: 1, log }), undefined, { db: f.store });
     const server = appServer(
       auth, // auth
       f.policy, // policy (real IntegrationPolicy on the fixture clock)

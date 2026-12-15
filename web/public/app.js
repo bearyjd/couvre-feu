@@ -555,6 +555,7 @@ function render() {
     state.renderKey = '';
     scheduleEditor.render();
   }
+  renderDohReview(hasStatus);
   tabs.update({ signedIn: hasStatus, infrastructure: hasStatus && isReal() && account.role === 'admin' });
   renderAuthControls();
   renderAlerts();
@@ -570,6 +571,15 @@ function render() {
   coverage.update();
   digestPreview.update();
   pushSettings.update();
+}
+
+// The service sends dohListReview only to an admin once the hand re-check is due, and the status cache never keeps it.
+function renderDohReview(hasStatus) {
+  const review = hasStatus && actor().role === 'admin' ? state.people.dohListReview : null, date = /^\d{4}-\d{2}-\d{2}$/;
+  const shown = Boolean(review) && date.test(review.verifiedOn) && date.test(review.dueOn);
+  const panel = $('#doh-review-panel');
+  panel.querySelector('p').textContent = shown ? `The DNS resolver block list was last checked on ${review.verifiedOn}. A quarterly re-check is due. See docs/dns-hardening.md.` : '';
+  panel.hidden = !shown;
 }
 
 function tick() {

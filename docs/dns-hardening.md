@@ -38,6 +38,17 @@ Dropped, not included:
 
 The twelve Mullvad resolver addresses (194.242.2.{2,3,4,5,6,9} and 2a07:e340::{2,3,4,5,6,9}) moved from `DOH_PROVIDERS` to `DOH_RETIRED_IPV4/IPV6` on 2026-11-03, after the announced 2026-11-02 shutdown. Sources, verified 2026-10-28: [resolver documentation](https://mullvad.net/en/help/dns-over-https-and-dns-over-tls) and [shutdown announcement](https://mullvad.net/en/blog/shutting-down-our-public-encrypted-dns-servers-and-sponsoring-quad9-instead) (2026-09-03). These addresses are no longer added to policies. With `dnsHardening.dohList` explicitly `true` or `false`, the next policy operation strips all twelve; with the key absent, existing `doh` entries remain untouched. This avoids continuing to block addresses that might later be reused; reuse is a risk assumption, not a statement from Mullvad.
 
+## Quarterly refresh
+
+The list is re-checked by hand every quarter. When the oldest `verified` date is 92 days old (2027-01-27 for today's list, from 00:00 UTC), and only while `dnsHardening.dohList` is `true`, `GET /people` gives an admin `dohListReview: {verifiedOn, dueOn}` and the Alerts tab shows that a re-check is due. With the flag off or absent nothing is shown. The reminder cannot be dismissed, sends no push and fails no build; it clears only when a code change updates the dates. It reads only the dates in the code: it does not check whether any address changed. Unverified on this router.
+
+1. Re-read each provider's source (table above) and compare the addresses.
+2. Update `verified` in `service/src/doh-list.ts` for every provider you re-read, and the table above.
+3. Move every dropped address from `DOH_PROVIDERS` to `DOH_RETIRED_IPV4` / `DOH_RETIRED_IPV6`.
+4. Run `node --test service/tests/doh-list.test.ts` (it pins today's dates; update them with the list).
+
+A change to the list alone needs no router release: the list reaches the router in the policy `doh` field.
+
 ## Turn on, turn off, rollback
 
 On: set `"dnsHardening": {"dohList": true}` in the private manifest and restart the service. The list reaches the router with the next accepted operation (any pause, resume, allowance, device change). The key is strict: only `{dohList: boolean}`; anything else makes the manifest invalid. Absent means off.

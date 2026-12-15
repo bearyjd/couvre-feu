@@ -4,6 +4,7 @@ import { ChildAdmin, childrenGet, childrenPost } from './admin-children.ts';
 import { BulkOps, bulkPost } from './integration-bulk.ts';
 import { ScheduleStepUp, scheduleStepUpPost } from './integration-schedule-stepup.ts';
 import { IntegrationPolicy } from './integration-policy.ts';
+import { dohListReview } from './doh-list.ts';
 import { IntegrationGrants } from './integration-allowance.ts';
 import { scheduleAllowance } from './integration-schedule-allowance.ts';
 import { createServer } from 'node:http';
@@ -143,6 +144,12 @@ export function appServer(auth: Auth, policy: PolicyAPI, config: DemoConfig, ale
     // The one gate for the audit routes and for the per-viewer auditLog signal on GET /people.
     const auditOn = () => audit?.enabled === true;
     // Device coverage counts: real-router integration only, and only when the manifest turns it on (read per request).
+    // Present only for an admin once the hand re-check of the DoH list is due, and only while the list is on; otherwise the response is unchanged.
+    const dohReview = (actor: SessionDTO['actor']) => {
+        if (actor.role !== 'admin' || !(policy instanceof IntegrationPolicy) || policy.store.config.dnsHardening?.dohList !== true) return {};
+        const {verifiedOn, dueOn, due} = dohListReview(clock());
+        return due ? {dohListReview: {verifiedOn, dueOn}} : {};
+    };
     const coverageOn = () => policy instanceof IntegrationPolicy && policy.store.config.deviceCoverage?.enabled === true;
     const automatic = (config as DemoConfig & {dispatch?: {enabled: boolean}}).dispatch?.enabled === true;
     // The bytes of index.html and the manifest as served (rewritten for the integration variant).
@@ -404,7 +411,7 @@ export function appServer(auth: Auth, policy: PolicyAPI, config: DemoConfig, ale
             }
             if (path === '/people') {
                 // rewardTime: one viewer-level boolean, present only when the reward route would answer for this viewer (never per child).
-                send(response, 200, {...await policy.people(session.dto.actor), ...(rewardOn(session.dto.actor) ? {rewardTime: true} : {}), ...(focusOn(session.dto.actor) ? {focusWindow: true} : {}), ...(auditOn() ? {auditLog: true} : {}), ...(coverageOn() ? {deviceCoverage: true} : {}), ...(installReadiness && session.dto.actor.role === 'admin' ? {installReadiness: true} : {})});
+                send(response, 200, {...await policy.people(session.dto.actor), ...(rewardOn(session.dto.actor) ? {rewardTime: true} : {}), ...(focusOn(session.dto.actor) ? {focusWindow: true} : {}), ...(auditOn() ? {auditLog: true} : {}), ...(coverageOn() ? {deviceCoverage: true} : {}), ...(installReadiness && session.dto.actor.role === 'admin' ? {installReadiness: true} : {}), ...dohReview(session.dto.actor)});
                 return;
             }
             if (path === '/coverage') {
