@@ -252,13 +252,7 @@ Live and release:
 - The next appliance release deploy needs Node 26.15.0 installed there first ([deploy runbook](runbooks/deploy.md)).
 - PR #241 (router guest profile) waits for scope acceptance.
 
-Test gaps and small items:
-
-- Scope dispatch prune: the age condition and old `sent`/`unknown` rows are not pinned by a test; interrupted batches are never pruned.
-- The stale-response, flag-off and session-reset guards for quiet guests in `web/public/children.js` are untested.
-- `tests/fixtures/partition.py` does not recognise the attached `-kPATTERN` form and runs unfiltered.
-- `demo:all`: Ctrl-C during enrollment-token creation exits 1 with a misleading message.
-- `docs/CODEMAPS` does not list `GET /coverage`.
+Test gaps and small items: closed. Scope dispatch prune now pins the age condition and old `sent`/`unknown` rows; interrupted batches (not spent, or step not resolved) are kept on purpose as evidence and a test pins that. The quiet-guest stale-response, flag-off and new-session guards in `web/public/children.js` have browser scenarios. `tests/fixtures/partition.py` honours `-kPATTERN`. `demo:all` treats Ctrl-C during token creation as a stop. `docs/CODEMAPS/backend.md` lists `GET /coverage`.
 
 ## Live proof
 
