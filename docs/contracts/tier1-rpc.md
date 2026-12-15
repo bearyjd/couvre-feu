@@ -474,6 +474,20 @@ leave IXON off for the session; (c) Ctrl-Z / Ctrl-S during `scope-preview` and d
 (d) every `/sys/class/net/*/address` on the GL device is readable and one line (a tunnel or cellular interface that is not
 would make every scope-add refuse with `scope_router_interfaces_unreadable`, fail closed).
 
+## Lock contention: `platform_busy`
+
+The router's two locks never wait. When either is held (usually by the every-minute cron `expire`), `cfctl` refuses with exit 2,
+`{"ok":false,"errors":["platform_busy"]}` on stdout and `platform transaction_contention` on stderr. The reply is a promise that the
+command changed no policy or firewall state: every lock is taken before the first change and held to the end. All other admission
+refusals stay `platform_admission_refused`.
+
+The service sends the same command again on that exact reply only, at most 3 sends, 4 s apart, all inside the invocation's original
+deadline (`sendWhenFree`, `service/src/ssh-router.ts`). If the router is still busy it reports `router_busy` as `not_delivered`, so an
+action is recorded as failed, or a scope change is requeued, instead of being left in an unknown state. The wait is in the service,
+not the router, because admission has a 13 s deadline before the first write. The operator-reviewed dispatcher
+(`integration-dispatch.ts`) keeps its one attempt and only reports `router_busy`. A router that predates this reply answers
+`platform_admission_refused`, which the service does not retry.
+
 ## Administrator install recovery boundary
 
 `cfctl recover-install-lock` is administrator-only and rejects service forced-command

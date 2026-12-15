@@ -10,7 +10,7 @@ CF_PLATFORM_LOCKED=0
 CF_PLATFORM_NESTED=0
 CF_PLATFORM_OWNER=0:0
 CF_PLATFORM_LIB=
-CF_RELEASE_ID=10e23913ce96c78816be27266fd235108e18efce95bbe1dd07f973172067f7f9
+CF_RELEASE_ID=aa0b901473319d4517f6fb4e556031b1206666126e4d47accc7b9fdf82a634b8
 CF_VENDOR_PROFILE=gl-xe3000-4.8.3-logd-011-v1
 CF_OS_TRUST_PROFILE=gl-xe3000-4.8.3-os-trust-v1
 CF_PLATFORM_INITIAL_WRITE=0
@@ -21,7 +21,7 @@ CF_RELEASE_MODULES='core.sh:371829268c27e54a80087e39beb09df444e5ce2cab3ca9b36cd3
 
 platform_fail() {
     printf 'couvre-feu: platform %s\n' "$*" >&2
-    case "$0" in */cfctl) printf '%s\n' '{"ok":false,"errors":["platform_admission_refused"]}';; esac
+    case "$0:$*" in */cfctl:transaction_contention) printf '%s\n' '{"ok":false,"errors":["platform_busy"]}';; */cfctl:*) printf '%s\n' '{"ok":false,"errors":["platform_admission_refused"]}';; esac # contention: nothing changed yet, safe to resend
     exit 2
 }
 platform_vendor_selected() {

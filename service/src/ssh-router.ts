@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { validateTransportFiles } from './integration-config.ts';
@@ -33,7 +34,8 @@ export function inventoryFromReply(text: string, config: IntegrationConfig): Rou
 }
 export class SSHRouter implements AsyncRouter {
     readonly config: IntegrationConfig;
-    constructor(config: IntegrationConfig) { this.config = config; }
+    readonly busySends: number;
+    constructor(config: IntegrationConfig, busySends = BUSY_SENDS) { this.config = config; this.busySends = busySends; }
     invocation(kind: DispatchKind, envelope?: RPCEnvelope, operationId?: string, scope?: ScopeChange): FrozenInvocation {
         const r = this.config.router;
         const argv = ['-F', '/dev/null', '-T', '-p', String(r.port), '-i', r.publicIdentity,
@@ -93,11 +95,31 @@ export class SSHRouter implements AsyncRouter {
             : this.invocation(invocation.kind, undefined, invocation.operationId ?? undefined, invocation.scope);
         if (JSON.stringify(invocation) !== JSON.stringify(expected)) throw new RouterTransportError('invocation_changed', 'not_delivered');
         try { validateTransportFiles(this.config); } catch { throw new RouterTransportError('private_transport_configuration_unavailable', 'not_delivered'); }
-        return boundedChild(invocation.executable, invocation.argv, invocation.stdin, invocation.deadlineMs,
-            {PATH: '/usr/bin:/bin', LANG: 'C', LC_ALL: 'C', SSH_AUTH_SOCK: this.config.router.agentSocket}, true);
+        return sendWhenFree(deadlineMs => boundedChild(invocation.executable, invocation.argv, invocation.stdin, deadlineMs,
+            {PATH: '/usr/bin:/bin', LANG: 'C', LC_ALL: 'C', SSH_AUTH_SOCK: this.config.router.agentSocket}, true), invocation.deadlineMs, undefined, this.busySends);
     }
 }
-/** No shell, secret-bearing inherited environment, unbounded capture, or remote retry. */
+/**
+ * The router's whole reply when another command holds one of its locks (router/lib/platform-bootstrap.sh). It is printed only there, before
+ * the command reads or writes anything, so sending the same command again cannot apply it twice. The router's own once-a-minute `expire`
+ * holds the locks for a few seconds, and nothing on the router waits for them.
+ */
+export const BUSY_REPLY = '{"ok":false,"errors":["platform_busy"]}';
+const BUSY_SENDS = 3, BUSY_PAUSE_MS = 4000, BUSY_MIN_SEND_MS = 5000;
+/** Sends again while the router answers that it is busy, all within one deadline. Any other reply or failure is returned as it is. */
+export async function sendWhenFree(send: (deadlineMs: number) => Promise<string>, deadlineMs: number,
+    time: {now: () => number; pause: (ms: number) => Promise<unknown>} = {now: () => performance.now(), pause: ms => sleep(ms)},
+    maxSends = BUSY_SENDS): Promise<string> {
+    const end = time.now() + deadlineMs;
+    for (let sends = 1, budget = deadlineMs; ; sends++) {
+        const reply = await send(budget);
+        if (reply.trim() !== BUSY_REPLY) return reply;
+        budget = Math.floor(end - time.now()) - BUSY_PAUSE_MS;
+        if (sends >= maxSends || budget < BUSY_MIN_SEND_MS) throw new RouterTransportError('router_busy', 'not_delivered');
+        await time.pause(BUSY_PAUSE_MS);
+    }
+}
+/** No shell, secret-bearing inherited environment, unbounded capture, or retry of its own (see sendWhenFree). */
 export async function boundedChild(executable: string, argv: readonly string[], input: string, deadlineMs: number, env: NodeJS.ProcessEnv, allowNonzeroOutput = false): Promise<string> {
     if (Buffer.byteLength(input) > 65536 || deadlineMs < 1 || deadlineMs > 30000) throw new RouterTransportError('invalid_transport_bounds', 'not_delivered');
     return new Promise((resolve, reject) => {
