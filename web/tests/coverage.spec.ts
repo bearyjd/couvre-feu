@@ -185,3 +185,36 @@ test('a status that is current again gets its own read, even with an unchanged v
   await expect(rows(page, 'pilot')).toContainText(["In the router's rules: 1 of 1"]);
   await expect(panel(page).locator('[data-stale]')).toHaveCount(0);
 });
+
+// A status that becomes current while a read is in flight leaves nothing marked as asked once that read answers, so the reset on
+// going offline cannot go by the requests alone: what is on screen has to be forgotten too.
+test('a panel drawn by a read that outlived a stale status is still emptied offline', async ({ page, context, integration: f }) => {
+  f.config.deviceCoverage = { enabled: true };
+  await page.clock.install();
+  await signIn(page, f, 'operator');
+  await openMore(page);
+  const fresh = "In the router's rules: 1 of 1";
+  await expect(rows(page, 'pilot')).toContainText([fresh]);
+  // No tick() may run after the held read answers: the next one would ask again and hide the case.
+  await page.clock.pauseAt(Date.now() + 1000);
+  const refresh = page.locator('[data-refresh]:visible');
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/coverage', async (route) => { await held; await route.continue(); });
+  const asked = page.waitForRequest((r) => new URL(r.url()).pathname === '/coverage');
+  await refresh.click();
+  await asked;
+  await page.route('**/people', (route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'revision_conflict' } }) }));
+  await refresh.click();
+  await expect(rows(page, 'pilot')).toContainText(['Router status unknown: 1']);
+  await page.unroute('**/people');
+  await refresh.click();
+  await expect(page.locator('#connection')).toContainText('Connected');
+  await expect(page.locator('#connection')).not.toHaveClass(/stale|offline/);
+  release();
+  await expect(rows(page, 'pilot')).toContainText([fresh]);
+  await context.setOffline(true);
+  await page.clock.runFor(5000);
+  await expect(panel(page)).toBeHidden();
+  await expect(panel(page)).toBeEmpty();
+});
