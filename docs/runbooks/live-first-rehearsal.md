@@ -4,7 +4,7 @@ This runbook covers the one-session rehearsal that must succeed before any one-d
 
 Everything runs in one SSH invocation, so the identity and prerequisite evidence is from the same session as the mutation. The tool never retries.
 
-Before any rehearsal, complete the M4b gate and separately approved read-only pinned-helper prerequisite inspection in the [v2 pilot runbook](live-penn-pilot-v2.md#before-the-rehearsal). A successful empty-policy rehearsal precedes that pilot. The hash-pinned static helper ships inside the reviewed release payload; this is not a package-manager install. PREREQ verifies the helper before executing its status-7 `setsid` probe, before mutation (`helper_missing`, `helper_hash`, `helper_setsid_forks` are fixed refusal codes). Uninstall removes the installed helper or exactly restores its prior bytes and metadata.
+Before any rehearsal, complete the separately approved read-only pinned-helper prerequisite inspection in the [v2 pilot runbook](live-penn-pilot-v2.md#before-the-rehearsal). A successful empty-policy rehearsal precedes that pilot. The hash-pinned static helper ships inside the reviewed release payload; this is not a package-manager install. PREREQ verifies the helper before executing its status-7 `setsid` probe, before mutation (`helper_missing`, `helper_hash`, `helper_setsid_forks` are fixed refusal codes). Uninstall removes the installed helper or exactly restores its prior bytes and metadata.
 
 ## 1. Prepare the private configuration
 
@@ -94,8 +94,7 @@ The remote script refuses to begin INSTALL if more than 300 s have passed since 
 
 `remoteTimeoutSeconds` (default 1800 s) is a generous last-resort router-side `timeout -s KILL`. BusyBox `timeout` kills only its direct child, the rehearsal shell, so installer or uninstaller processes could keep running after it. Size the timeout well above the expected few-minute runtime so the script bounds itself first.
 
-<!-- TODO(M4b merge): drop this blocker note once M4b is merged and its receipt is signed -->
-INSTALL remains deliberately unbounded: a hung installer can outlive the remote timeout and leave an empty-policy installation; nothing is enrolled or paused then. The accepted M5 code-merge residual (2026-10-23) remains until a separately reviewed INSTALL supervisor proves whole-transaction drain and updates both live tools and budgets. The new recovery path does not itself bound INSTALL or authorize a watchdog. **M4b still blocks first live rehearsal and permanent installation:** final release identity, independent adversarial review, repository gates and separately approved target prerequisite inspection remain required. M4b code is merged, but its receipt is not yet signed and the live rehearsal has not run.
+INSTALL remains deliberately unbounded: a hung installer can outlive the remote timeout and leave an empty-policy installation; nothing is enrolled or paused then. The accepted M5 code-merge residual (2026-10-23) remains until a separately reviewed INSTALL supervisor proves whole-transaction drain and updates both live tools and budgets. The new recovery path does not itself bound INSTALL or authorize a watchdog. The earlier M4b blocker is closed: the owner waived the unsigned receipt for the reviewed rollout on 2026-11-08, and a rehearsal and a permanent install passed on 2026-12-14 ([live proof](../ROADMAP.md#live-proof)). A new release identity still needs independent adversarial review, green repository gates and separately approved target prerequisite inspection.
 
 ### Stale install lock recovery
 

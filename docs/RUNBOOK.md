@@ -4,6 +4,8 @@ Operational reference for people running Couvre-feu. It links to the detailed ru
 
 ## Live rehearsal and pilot
 
+As of 2026-12-14 an uninstall/restoration rehearsal and then a permanent install have passed on the household router. No children are enrolled; scope acceptance and packet checks are pending ([ROADMAP live proof](ROADMAP.md#live-proof)).
+
 | Task | Where |
 |---|---|
 | First empty install, verify, exact uninstall, restoration proof | [live-first-rehearsal](runbooks/live-first-rehearsal.md), tool `tools/live/first-rehearsal.py` |
@@ -11,6 +13,7 @@ Operational reference for people running Couvre-feu. It links to the detailed ru
 | Ordered live gates and integration manifest | [integration-004](integration-004.md) |
 | SSH agent for the operator | [operator-ssh-agent](runbooks/operator-ssh-agent.md) |
 | Vendor platform admission | [vendor-platform-admission](runbooks/vendor-platform-admission.md) |
+| Service scope verbs acceptance (not yet run) | [live-scope-service-verbs](runbooks/live-scope-service-verbs.md) |
 
 Both tools run only as `python3 -I`, first `plan` (local, disclosed), then `execute ... --expect-plan-sha256 <HEX>` once. Keep the configuration, evidence and authorization record in a private directory outside the repository.
 
@@ -91,6 +94,7 @@ Optional features ship off: time requests, Reward Time, focus windows, editable 
 Couvre-feu enforces at the router. These cases are outside what a router can do:
 
 - Mobile data and hotspots: a device that leaves the home network is not enforced.
+- Guest Wi-Fi: an explicitly unmanaged zone. Pause, schedules and allowances do not apply there, so keep it off or give it a password the children do not have ([details](runbooks/router-admission-facts.md#guest-wi-fi-is-an-unmanaged-zone-glinet-profile-only)).
 - VPN and IP-direct traffic: traffic that avoids DNS or tunnels past the router is not reliably blocked. There is no VPN/Tor list and none is planned (owner decision 2026-10-28; reasons in [ROADMAP.md](ROADMAP.md#do-not-build)). A router cannot reliably stop Tor or a VPN; on-device controls (Screen Time, Family Link) are the real answer. The DoT/DoH/853 and port-53 enforcement is unchanged.
 - Encrypted DNS: kids' port 853 and UDP 784/8853 are blocked, but DoH is blocked only for addresses in the policy `doh` arrays (at most 256 per family; supplied by hand, or from the built-in list when the manifest sets [`dnsHardening.dohList`](dns-hardening.md), off by default), so any DoH resolver not listed still works. Unverified on a live router.
 - A skilled kid: a determined child with technical knowledge may find a way around router-level controls.
