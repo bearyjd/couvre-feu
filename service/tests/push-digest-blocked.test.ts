@@ -209,7 +209,10 @@ test('the exact payload that leaves the host: fixed headers, one integer line, n
         const headers = Object.fromEntries(Object.entries(seen!.headers).filter(([k]) => !['host', 'connection', 'content-length', 'accept', 'accept-language', 'sec-fetch-mode', 'user-agent', 'accept-encoding'].includes(k)));
         assert.deepEqual(headers, {title: 'Couvre-feu weekly summary', click: 'http://localhost:4273/', 'content-type': 'text/plain; charset=utf-8', authorization: `Bearer ${TOKEN}`});
         assert.ok(!('tags' in seen!.headers) && !('priority' in seen!.headers));
-        const wire = JSON.stringify({headers: seen!.headers, body: seen!.body, url: seen!.url}).toLowerCase();
+        // Host is the fake server's own random port, not something the service chose to send; every other header is searched.
+        assert.match(seen!.headers.host ?? '', /^127\.0\.0\.1:\d+$/);
+        const {host: _host, ...sent} = seen!.headers;
+        const wire = JSON.stringify({headers: sent, body: seen!.body, url: seen!.url}).toLowerCase();
         for (const forbidden of [HOSTILE_A, HOSTILE_B, 'zed', 'bobby', 'quinn', 'hostile', 'pilot', 'phone', 'abcd0001', 'abcd0002', 'abcd1234', ...CLASS_CODES, '9999', '28', '14 ']) {
             assert.ok(!wire.includes(forbidden), `wire contains ${forbidden}`);
         }
