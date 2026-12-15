@@ -1829,6 +1829,60 @@ class CoreTests(unittest.TestCase):
                 self.fixture.update_backend(neighbors=baseline)
                 self.success(self.fixture.run("status", "--json"))
 
+    # Each marker clause of cf_owned_bindings is pinned by a change that moves
+    # only that marker: no child or protected plain row changes with it.
+    def assert_drift_then_recovers(self, baseline, changed):
+        self.fixture.update_backend(neighbors=changed)
+        status = json.loads(self.fixture.run("status", "--json").stdout)
+        self.assertIs(status["ok"], False, status)
+        self.assertIs(status["drift"], True, status)
+        self.fixture.update_backend(neighbors=baseline)
+        self.assertIs(self.success(self.fixture.run("status", "--json"))["drift"], False)
+
+    def test_protected_marker_alone_refuses_active_transition(self):
+        # A new address shared by a protected and an unrelated device has no
+        # plain row (ambiguous), only a PROTECTED marker. Status would still
+        # see the changed plan, so the journal comparison is what pins it.
+        self.assert_transition_change_refuses(lambda rows: rows + [
+            {"ip": "2001:db8::11", "mac": PROTECTED, "state": "STALE"},
+            {"ip": "2001:db8::11", "mac": UNRELATED, "state": "STALE"}])
+
+    def test_uncertain_marker_alone_is_drift(self):
+        # A new child IPv4 neighbour that is STALE without a lease is not a
+        # usable binding: it adds no plain row, only an UNCERTAIN marker.
+        self.sync()
+        baseline = self.fixture.backend()["neighbors"]
+        self.assert_drift_then_recovers(baseline, baseline + [
+            {"ip": "192.168.1.30", "mac": KID, "state": "STALE"}])
+
+    def test_confirmation_written_before_unrelated_filtering_upgrades_once(self):
+        # Releases before the filtered digest confirmed a digest over every
+        # binding. That record can never match again: one verification pass
+        # must rebuild and re-confirm, while a child stays paused.
+        document = policy()
+        document["pauses"] = [{"person": "alice", "until": 0}]
+        self.sync(document)
+        confirmed = self.fixture.root / "etc/couvrefeu/runtime/confirmed"
+        revision, digest, _ = confirmed.read_text().split()
+        old = self.fixture.root / "etc/couvrefeu/runtime/old-confirmed"
+        old.write_text(f"{revision} {digest} {'0' * 64}\n")
+        os.replace(old, confirmed)
+        before = self.paused()
+        status = json.loads(self.fixture.run("status", "--json").stdout)
+        self.assertIs(status["drift"], True, status)
+        status = self.success(self.fixture.run("expire"))
+        self.assertIs(status["drift"], False, status)
+        self.assertEqual(confirmed.read_text().split()[:2], [revision, digest])
+        self.assertNotEqual(confirmed.read_text().split()[2], "0" * 64)
+        self.assertCountEqual(self.paused(), before)
+        self.assertFalse((self.fixture.root / "etc/couvrefeu/runtime/firewall.intent").exists())
+        # Settled: unrelated churn is no longer drift and the next pass is a no-op.
+        self.fixture.update_backend(neighbors=self.with_unrelated(self.fixture.backend()["neighbors"]))
+        self.assertIs(self.success(self.fixture.run("status", "--json"))["drift"], False)
+        offset = len(self.fixture.mutation_calls())
+        self.success(self.fixture.run("expire"))
+        self.assertEqual([c for c in self.fixture.mutation_calls()[offset:] if c["command"] != "conntrack"], [])
+
     def assert_unrelated_change_during_transition_succeeds(self, before, during):
         baseline = self.fixture.backend()["neighbors"]
         self.fixture.update_backend(neighbors=before(baseline))
