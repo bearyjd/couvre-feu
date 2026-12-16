@@ -18,7 +18,8 @@ try {
     } else {
         if (!planPath || !isAbsolute(planPath) || resolve(planPath) !== planPath) throw new Error('absolute_private_permit_path_required');
         requirePrivatePath(dirname(planPath), 'directory');
-        const worker = new IntegrationWorker(store, new SSHRouter(config));
+        // The reviewed permit promises exactly one attempt, so a busy router is reported, not asked again.
+        const worker = new IntegrationWorker(store, new SSHRouter(config, 1));
         if (command === 'prepare') {
             if (!['observe', 'apply', 'receipt', 'activity'].includes(argument) || process.argv.length !== (argument === 'observe' || argument === 'activity' ? 6 : 7)) throw new Error('usage_prepare_manifest_permit_kind_operation');
             const plan = worker.prepare(argument as DispatchKind, operationId);

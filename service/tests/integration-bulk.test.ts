@@ -1,3 +1,4 @@
+import { RouterTransportError } from '../src/router-transport.ts';
 import test from 'node:test';
 import { freePort } from './free-port.ts';
 import assert from 'node:assert/strict';
@@ -576,6 +577,47 @@ test('M1: pause_all never shortens an existing pause: indefinite stays indefinit
         await f.dispatch(again.body.operation.id);
         assert.deepEqual(Object.fromEntries(f.router.policy.pauses.map(p => [p.person, p.until])), {kid2: 0, kid3: 0, pilot: 0});
     } finally { f.cleanup(); }
+});
+
+test('a resend of an apply is withdrawn when the actor loses a named child or dispatch is stopped', async () => {
+    for (const [name, change] of [['child dropped', (f: ReturnType<typeof world>) => f.setScope('parent', ['kid2'])],
+        ['dispatch stopped', (f: ReturnType<typeof world>) => f.store.stopDispatch()]] as const) {
+        const f = world({automatic: true}), automatic = new AutomaticDispatch(f.worker);
+        try {
+            const parent = await f.signIn('parent'); await automatic.tick();
+            await f.block(parent, 'pause_all');
+            const answers: boolean[] = [];
+            f.router.duringSend = mayResend => { answers.push(mayResend()); change(f); answers.push(mayResend()); };
+            await automatic.tick();
+            assert.deepEqual(answers, [true, false], name);
+        } finally { void automatic.stop(); f.cleanup(); }
+    }
+});
+
+test('a withheld resend is recorded as never delivered, even when a stop or shutdown fenced the claim during the pause', async () => {
+    const stops: [string, (f: ReturnType<typeof world>, automatic: AutomaticDispatch) => void][] = [
+        ['operator stop', f => f.store.stopDispatch()], ['service shutdown', (_f, automatic) => { void automatic.stop(); }],
+    ];
+    for (const [name, stop] of stops) {
+        const f = world({automatic: true}), automatic = new AutomaticDispatch(f.worker);
+        let after: AutomaticDispatch | null = null;
+        try {
+            const parent = await f.signIn('parent'); await automatic.tick();
+            const id = (await f.block(parent, 'pause_all')).body.operation.id;
+            f.router.duringSend = mayResend => { stop(f, automatic); if (!mayResend()) f.router.failure = new RouterTransportError('router_busy', 'not_delivered'); };
+            await automatic.tick();
+            f.router.duringSend = null; f.router.failure = null;
+            const op = f.policy.operation({...actor, personIds: ALL}, id);
+            assert.deepEqual([op.state, op.error], ['failed', 'router_busy'], name);
+            assert.equal(f.store.get<{delivery: string}>('SELECT delivery FROM operation_rpc WHERE operation_id=?', id)!.delivery, 'not_delivered', name);
+            assert.equal(f.store.integrationState().active_operation_id, null, `${name}: nothing blocks the next change`);
+            assert.equal(f.store.get<{n: number}>("SELECT count(*) n FROM dispatch_steps WHERE state<>'resolved' AND kind='apply'")!.n, 0, `${name}: nothing blocks a rebind`);
+            assert.equal(f.store.integrationState().dispatch_stopped, 1, `${name}: the stop itself stands`);
+            after = new AutomaticDispatch(f.worker); await after.tick();
+            const next = (await f.block(parent, 'pause_all')).body.operation.id; await after.tick(); await after.tick();
+            assert.equal(f.policy.operation({...actor, personIds: ALL}, next).state, 'confirmed', `${name}: the next change goes through`);
+        } finally { void automatic.stop(); void after?.stop(); f.cleanup(); }
+    }
 });
 
 test('L1: the operator dispatch path also re-checks every operation_people row; a narrowed scope refuses the dispatch', async () => {

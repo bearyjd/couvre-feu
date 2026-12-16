@@ -789,7 +789,7 @@ class RpcTests(RpcCommon, unittest.TestCase):
             result = self.f.run('rpc-sync', document=self.request('competitor'))
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertEqual(json.loads(result.stdout), {'ok': False, 'errors': ['platform_admission_refused']})
+            self.assertEqual(json.loads(result.stdout), {'ok': False, 'errors': ['platform_busy']})
             self.assertIn('platform transaction_contention', result.stderr)
             self.assertEqual(raw_snapshot(), held_raw)
             self.assertEqual(self.f.durable_snapshot(), before)

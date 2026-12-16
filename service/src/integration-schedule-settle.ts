@@ -87,7 +87,7 @@ function transportStep(input: ScheduleEvidence, t: NonNullable<ScheduleEvidence[
     if (t.code === 'router_generation_changed') return decision('conflict', input.attemptCount > 0 ? 'router_generation_changed_after_dispatch' : 'router_generation_changed_before_dispatch', true);
     // S6 during an outage: a failed read cannot show a dispatch, and the local witness says there was none.
     if (!input.ownApply) return expired(input) ? decision('failed', 'schedule_not_dispatched', true) : null;
-    // S1: not_delivered is constructed before any spawn (ssh-router.ts); anything else may have reached the router.
+    // S1: not_delivered means nothing ran: no spawn, or the router's platform_busy refusal (ssh-router.ts). Anything else may have run.
     return t.delivery === 'not_delivered' ? decision('failed', 'router_apply_not_delivered', true, {delivery: 'not_delivered'})
         : decision('unknown', 'router_outcome_unknown', false, {delivery: 'possible'});
 }

@@ -264,3 +264,25 @@ test('a reply that arrives after the installation generation changed is not appl
         assert.deepEqual([f.applies.get(id)!.state, f.applies.get(id)!.error], ['unknown', 'scope_apply_interrupted']);
     } finally { f.cleanup(); }
 });
+
+test('a resend of an add needs the same authority as the first send; a removal only needs dispatch not to be stopped', async () => {
+    const cases: [string, 'add' | 'remove', (f: ReturnType<typeof fixture>) => void, boolean][] = [
+        ['admin disabled', 'add', f => f.store.run("UPDATE accounts SET active=0 WHERE id='operator'"), false],
+        ['request no longer pending', 'add', f => f.store.run("UPDATE scope_requests SET state='cancelled'"), false],
+        ['dispatch stopped', 'add', f => f.store.stopDispatch(), false],
+        ['dispatch stopped, removal', 'remove', f => f.store.stopDispatch(), false],
+        ['admin disabled, removal', 'remove', f => f.store.run("UPDATE accounts SET active=0 WHERE id='operator'"), true],
+    ];
+    for (const [name, action, change, after] of cases) {
+        const f = fixture();
+        try {
+            if (action === 'remove') f.router.scope.push(NEW);
+            await f.tick(); f.ask(action);
+            const answers: boolean[] = [];
+            f.router.duringSend = mayResend => { answers.push(mayResend()); change(f); answers.push(mayResend()); };
+            await f.tick();
+            assert.deepEqual(answers, [true, after], name);
+        } finally { f.cleanup(); }
+    }
+});
+
