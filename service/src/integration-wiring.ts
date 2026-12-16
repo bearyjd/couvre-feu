@@ -41,7 +41,7 @@ export function wireIntegration(config: IntegrationConfig, store: IntegrationSto
     const filter = wireContentFilter(config, store, env);
     const app = (auth: Auth, serverConfig: DemoConfig, pushSettings?: PushSettings): ReturnType<typeof appServer> => {
         const policy = new IntegrationPolicy(store);
-        return appServer(auth, policy, serverConfig, new ParentAlerts(store, null), activity, undefined, worker.inventory, filter?.routes(auth, policy), config.installReadiness?.enabled ? new InstallReadiness(auth, worker.inventory) : undefined, pushSettings);
+        return appServer(auth, policy, serverConfig, new ParentAlerts(store, null, undefined, config.bypassDetection?.enabled === true), activity, undefined, worker.inventory, filter?.routes(auth, policy), config.installReadiness?.enabled ? new InstallReadiness(auth, worker.inventory) : undefined, pushSettings);
     };
     // Hourly read-only check of each child's NextDNS profile (PRP-006 A5); nothing exists unless content filtering is on.
     const watch = filter ? new ContentFilterWatch(filter.reconciler, new ParentAlerts(store, null)) : null;

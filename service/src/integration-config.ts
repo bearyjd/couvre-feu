@@ -43,6 +43,7 @@ export interface IntegrationManifest {
     deviceCoverage?: {enabled: boolean};
     /** Hand-recorded OS-control matrix per child (GET/PUT /coverage/os-controls); absent is off. */
     osControls?: {enabled: boolean};
+    bypassDetection?: {enabled: boolean};
     /** Per-child daily online-time estimate (GET /online-time and the panel under More); estimate only, no limits and no enforcement; absent is off. */
     quota?: {enabled: boolean};
     /** Reward time (F4): extra minutes added to a grant, capped with it at MAX_GRANT_MINUTES; absent is off. */
@@ -131,7 +132,7 @@ export function integrationConfig(path: string): IntegrationConfig {
     const sourceTree = fileURLToPath(new URL('../../', import.meta.url)).replace(/\/$/, '');
     if (path.startsWith(sourceTree + '/')) bad('private_manifest_must_be_outside_source_tree');
     requirePrivatePath(path, 'file'); requirePrivatePath(dirname(path), 'directory');
-    const raw = readFileSync(path, 'utf8'), m = object(parseJSON(raw), ['version', 'mode', 'port', 'dataDir', 'router', 'person', 'protectedMacs', 'accounts', 'enrollment'], ['origin', 'dispatch', 'timeRequests', 'auditLog', 'push', 'digest', 'digestPreview', 'deviceCoverage', 'osControls', 'quota', 'rewardTime', 'focus', 'scopeApply', 'dnsHardening', 'contentFilter', 'inventoryUi', 'installReadiness', 'schedules', 'ownerAccountId', 'scheduleClock', 'tls', 'listen', 'publicOrigin', 'trustedProxies', 'routerScope']);
+    const raw = readFileSync(path, 'utf8'), m = object(parseJSON(raw), ['version', 'mode', 'port', 'dataDir', 'router', 'person', 'protectedMacs', 'accounts', 'enrollment'], ['origin', 'dispatch', 'timeRequests', 'auditLog', 'push', 'digest', 'digestPreview', 'deviceCoverage', 'osControls', 'bypassDetection', 'quota', 'rewardTime', 'focus', 'scopeApply', 'dnsHardening', 'contentFilter', 'inventoryUi', 'installReadiness', 'schedules', 'ownerAccountId', 'scheduleClock', 'tls', 'listen', 'publicOrigin', 'trustedProxies', 'routerScope']);
     if (m.version !== 1 || m.mode !== 'integration' || integer(m.port) < 1024 || (m.port as number) > 65535) bad();
     const dataDir = safePath(m.dataDir); requirePrivatePath(dataDir, 'directory');
     if (dataDir === sourceTree || dataDir.startsWith(sourceTree + '/')) bad('private_database_must_be_outside_source_tree');
@@ -225,6 +226,12 @@ export function integrationConfig(path: string): IntegrationConfig {
         if (typeof settings.enabled !== 'boolean') bad('invalid_os_controls');
         osControls = {enabled: settings.enabled as boolean};
     }
+    let bypassDetection: IntegrationManifest['bypassDetection'];
+    if (m.bypassDetection !== undefined) {
+        const settings = object(m.bypassDetection, ['enabled']);
+        if (typeof settings.enabled !== 'boolean') bad('invalid_bypass_detection');
+        bypassDetection = {enabled: settings.enabled as boolean};
+    }
     let quota: IntegrationManifest['quota'];
     if (m.quota !== undefined) {
         const settings = object(m.quota, ['enabled']);
@@ -263,7 +270,7 @@ export function integrationConfig(path: string): IntegrationConfig {
     if (ownerAccountId !== undefined && !accounts.some(a => a.id === ownerAccountId)) bad('invalid_owner_account');
     if ((timeRequests?.mode === 'owner' || contentFilter?.mode === 'owner') && ownerAccountId === undefined) bad('owner_account_required');
     const scheduleClock = m.scheduleClock === undefined ? undefined : normalizeScheduleClock(m.scheduleClock);
-    const manifest: IntegrationManifest = {version: 1, mode: 'integration', port: m.port as number, dataDir, router, person, protectedMacs, accounts, enrollment, ...(dispatch ? {dispatch} : {}), ...(timeRequests ? {timeRequests} : {}), ...(auditLog ? {auditLog} : {}), ...(push ? {push} : {}), ...(digest ? {digest} : {}), ...(digestPreview ? {digestPreview} : {}), ...(deviceCoverage ? {deviceCoverage} : {}), ...(osControls ? {osControls} : {}), ...(quota ? {quota} : {}), ...(rewardTime ? {rewardTime} : {}), ...(focus ? {focus} : {}), ...(scopeApply ? {scopeApply} : {}), ...(dnsHardening ? {dnsHardening} : {}), ...(contentFilter ? {contentFilter} : {}), ...(inventoryUi ? {inventoryUi} : {}), ...(installReadiness ? {installReadiness} : {}), ...(schedules ? {schedules} : {}), ...(ownerAccountId ? {ownerAccountId} : {}), ...(lan ?? {}), ...(scheduleClock ? {scheduleClock} : {}), ...(routerScope ? {routerScope} : {})};
+    const manifest: IntegrationManifest = {version: 1, mode: 'integration', port: m.port as number, dataDir, router, person, protectedMacs, accounts, enrollment, ...(dispatch ? {dispatch} : {}), ...(timeRequests ? {timeRequests} : {}), ...(auditLog ? {auditLog} : {}), ...(push ? {push} : {}), ...(digest ? {digest} : {}), ...(digestPreview ? {digestPreview} : {}), ...(deviceCoverage ? {deviceCoverage} : {}), ...(osControls ? {osControls} : {}), ...(bypassDetection ? {bypassDetection} : {}), ...(quota ? {quota} : {}), ...(rewardTime ? {rewardTime} : {}), ...(focus ? {focus} : {}), ...(scopeApply ? {scopeApply} : {}), ...(dnsHardening ? {dnsHardening} : {}), ...(contentFilter ? {contentFilter} : {}), ...(inventoryUi ? {inventoryUi} : {}), ...(installReadiness ? {installReadiness} : {}), ...(schedules ? {schedules} : {}), ...(ownerAccountId ? {ownerAccountId} : {}), ...(lan ?? {}), ...(scheduleClock ? {scheduleClock} : {}), ...(routerScope ? {routerScope} : {})};
     validatePilotPolicy(enrollment, manifest, false);
     validateTransportFiles(manifest);
     const targetDigest = sha256(JSON.stringify({host: router.host, user: router.user, port: router.port, hostFingerprint: router.hostFingerprint, publicKeyFingerprint: router.publicKeyFingerprint, generation: router.generation, allowedMac: person.device.mac, protectedMacs: [...protectedMacs].sort(), ...(routerScope ? {routerScope} : {})}));
