@@ -63,6 +63,7 @@ Rows: `id`, `person_id` (null for system), `kind`, `severity` (`info`/`warning`/
 | `sync_failed` | warning | Latest operation is `failed`/`conflict` and under 24 h old | Latest operation changes state |
 | `apply_pending_too_long` | warning | Latest operation `pending`/`unknown` for more than 120 s | Operation confirms or fails |
 | `possible_bypass` | critical | Sum of `txBytes + rxBytes` over deltas with `enforcementActive` exceeds 1 MiB for a person in one evaluation batch | A later batch for that person is clean, or 30 min pass without a breach |
+| `possible_bypass` (C5 signals) | warning or info, never lowers an existing critical | Only with `"bypassDetection": {"enabled": true}` (strict object, `invalid_bypass_detection`; absent or false is off) and a source that supplies `BypassWindow` counts: bytes with near-zero DNS queries (warning; suppressed when offload is on or no DNS counter exists), one flow carrying at least 80% of the bytes for 30 min (info), at least 5 attributed DNS-reject hits (info). Shares the one row per child; details are integers and booleans only. Thresholds are placeholders pending the C0 measurement. Unverified; no live producer exists | As above |
 | `repeated_blocked_attempts` | info | Sum of `blockedPackets` is at least 100 | As above |
 | `time_request_pending` | info | Any pending request for the person | No pending request remains |
 

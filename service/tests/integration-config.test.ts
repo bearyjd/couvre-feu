@@ -89,6 +89,10 @@ test('private manifest validates explicit real bindings, pinned public keys and 
         for (const deviceCoverage of [{enabled: 'true'}, {enabled: 1}, {}, true, null, []]) { save({...manifest, deviceCoverage}); assert.throws(() => integrationConfig(path)); }
         save({...manifest, deviceCoverage: {enabled: 'yes'}}); assert.throws(() => integrationConfig(path), /invalid_device_coverage/);
         save({...manifest, deviceCoverage: {enabled: true, extra: 1}}); assert.throws(() => integrationConfig(path));
+        // bypassDetection (PRP-006 C5): absent is OFF; strict {enabled: boolean}.
+        assert.equal(c.bypassDetection, undefined);
+        for (const enabled of [true, false]) { save({...manifest, bypassDetection: {enabled}}); assert.deepEqual(integrationConfig(path).bypassDetection, {enabled}); }
+        for (const bypassDetection of [{enabled: 'true'}, {enabled: 1}, {}, true, null, [], {enabled: true, extra: 1}]) { save({...manifest, bypassDetection}); assert.throws(() => integrationConfig(path), /invalid_bypass_detection|invalid/); }
         // osControls (ROADMAP item 13): absent is OFF; strict {enabled: boolean}.
         assert.equal(c.osControls, undefined);
         for (const enabled of [true, false]) { save({...manifest, osControls: {enabled}}); assert.deepEqual(integrationConfig(path).osControls, {enabled}); }
