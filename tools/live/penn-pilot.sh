@@ -624,8 +624,10 @@ cfp_status_has() {
     done
 }
 # $1 file, $2 the revision the pilot's own calls set, then the caller's wanted
-# substrings: true only for the transient drift a LAN neighbor change after the
-# last confirm causes (cf_effective_digest covers every fresh neighbor): one
+# substrings: true only for the transient drift an address change after the last
+# confirm causes (cf_effective_digest covers only the bindings of the children and
+# protected devices plus the PROTECTED/UNCERTAIN markers, so an unrelated LAN
+# device joining or leaving does not count; a role device's own change does): one
 # line, drift true, errors empty, desired and confirmed revision both $2 (a
 # null or stale confirm, which cron could later repair, is never waited out)
 # and every wanted kids/pauses substring present. Anything else is a real failure.

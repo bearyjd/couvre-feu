@@ -8,6 +8,8 @@ Routing is exact-path in http.ts `appServer(auth, policy, config, alerts?, activ
 | POST /auth/register/{options,verify}, /auth/login/{options,verify}, /auth/logout | auth.ts `Auth` |
 | GET /auth/session, /people, /devices, /alerts[/before/N], /operations/:uuid | policy + alerts |
 | GET /people/:id/activity | ActivityStore/activity-report |
+| GET /online-time | http.ts via online-time.ts `readOnlineTime`; 404 `route_not_found` unless real-router integration with activity wired and `quota.enabled` (read per request); `onlineTime: true` on `GET /people` signals it; hourly `rollupOnlineTime`/`pruneOnlineTime` in integration-wiring.ts keep `online_time_days` (online-time.sql, 8 weeks); web/public/online-time.js |
+| GET /coverage | http.ts via device-coverage.ts `readDeviceCoverage`; 404 `route_not_found` unless real-router integration and `deviceCoverage.enabled` (read per request); `deviceCoverage: true` on `GET /people` signals it; web/public/coverage.js |
 | GET /digest/preview | digest-preview.ts `readDigestPreview`; 404 unless `digestPreview.enabled` and admin; no-store; 503 `digest_preview_unavailable`; blocked total only if the viewer sees every configured child |
 | POST /people/:id/{schedule-extra-time,schedule-skip-tonight} | integration-schedule-allowance.ts (allowance path, 60 min cap); `schedules.editable` |
 | GET/PUT /people/:id/filter, GET /people/:id/filter/counts | content-filter-http.ts; mode-gated (excluded actors get 404 `route_not_found`); counts only when `contentFilter.counts` is on |

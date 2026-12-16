@@ -24,8 +24,8 @@ function device(f: Fixture, person: string, id: string, mac: string, state = 'ac
 }
 function sample(f: Fixture, person: string, mac: string, at: number, state: 'valid' | 'baseline' | 'reset' | 'gap' = 'valid', bytes = 500): void {
     const valid = state === 'valid';
-    f.store.run("INSERT INTO activity_samples(person_id,mac,sampled_at,router_epoch,counter_epoch,offload,tx_bytes,rx_bytes,blocked_packets,delta_state,interval_seconds,delta_bytes,delta_blocked) VALUES(?,?,?,1,1,'off',1,1,0,?,?,?,?)",
-        person, mac, at, state, valid ? 30 : null, valid ? bytes : null, valid ? 0 : null);
+    f.store.run("INSERT INTO activity_samples(person_id,mac,sampled_at,router_epoch,counter_epoch,offload,tx_bytes,rx_bytes,blocked_packets,delta_state,interval_seconds,delta_bytes,delta_blocked) VALUES(?,?,?,?,1,'off',1,1,0,?,?,?,?)",
+        person, mac, at, at, state, valid ? 30 : null, valid ? bytes : null, valid ? 0 : null);
 }
 function stable(f: Fixture, mac: string, confirmed: 0 | 1, generation = f.config.router.generation): void {
     f.store.run('INSERT INTO inventory_devices(generation,mac,ipv4_json,hostname,source,first_seen,last_seen) VALUES(?,?,?,?,?,?,?)', generation, mac, '[]', null, 'lease', f.now(), f.now());
@@ -140,7 +140,7 @@ test('baseline, gap and reset rows are reads of the counters but measure no traf
 });
 
 test('through ingest: unchanged counters are not traffic, and spaced polls still count as read', async () => {
-    const polls = (at: number, tx: number) => ({version: 1, router_epoch: 1, counter_epoch: 1, offload: 'off', errors: [],
+    const polls = (at: number, tx: number) => ({version: 1, router_epoch: at, counter_epoch: 1, offload: 'off', errors: [],
         devices: [{person: 'pilot', mac: PILOT, tx_bytes: tx, rx_bytes: 0, tx_packets: 0, rx_packets: 0, blocked_packets: 0, ip: null, neighbor: 'ABSENT'}], at});
     for (const [spacing, moved, expected] of [[30, 0, [0, 1, 0]], [3600, 5_000_000, [1, 0, 0]], [3600, 0, [0, 1, 1]], [30, 500, [1, 0, 0]]] as const) {
         const f = integrationFixture();
@@ -156,11 +156,11 @@ test('through ingest: unchanged counters are not traffic, and spaced polls still
 });
 
 // One stored read as ActivityStore.ingest sees it. On the real router router_epoch is its clock at read time, so it differs on every poll.
-interface Read { ago: number; tx: number; counter?: number; router?: number }
+interface Read { ago: number; tx: number; counter?: number }
 test('through ingest: a rise between reads is traffic, and an unmeasured stretch is never a measured zero', async () => {
     const cases: [string, Read[], [number, number]][] = [
         ['quiet pair, then a rise across a gap', [{ago: 80000, tx: 1000}, {ago: 79970, tx: 1000}, {ago: 60, tx: 5_000_000_000}], [1, 0]],
-        ['rise between reads stored as reset by a moving router clock', [{ago: 80000, tx: 1000, router: 1}, {ago: 60, tx: 5000, router: 2}], [1, 0]],
+        ['a single rise across a gap', [{ago: 80000, tx: 1000}, {ago: 60, tx: 5000}], [1, 0]],
         ['quiet pair, then unchanged across a gap', [{ago: 80000, tx: 1000}, {ago: 79970, tx: 1000}, {ago: 60, tx: 1000}], [0, 1]],
         ['quiet pair, then a counter reset', [{ago: 80000, tx: 1000}, {ago: 79970, tx: 1000}, {ago: 60, tx: 5000, counter: 2}], [0, 1]],
         ['a lower counter in the same epoch', [{ago: 90, tx: 1000}, {ago: 60, tx: 10}, {ago: 30, tx: 10}], [0, 1]],
@@ -172,8 +172,8 @@ test('through ingest: a rise between reads is traffic, and an unmeasured stretch
         try {
             await household(f);
             const activity = new ActivityStore(f.store, {now: f.now});
-            for (const {ago, tx, counter = 1, router = 1} of reads) {
-                const poll = {version: 1, router_epoch: router, counter_epoch: counter, offload: 'off', errors: [],
+            for (const {ago, tx, counter = 1} of reads) {
+                const poll = {version: 1, router_epoch: f.now() - ago, counter_epoch: counter, offload: 'off', errors: [],
                     devices: [{person: 'pilot', mac: PILOT, tx_bytes: tx, rx_bytes: 0, tx_packets: 0, rx_packets: 0, blocked_packets: 0, ip: null, neighbor: 'ABSENT'}]};
                 assert.equal(activity.ingest(poll, f.now() - ago).stored, 1, name);
             }
@@ -216,6 +216,20 @@ test('the response holds integers and child ids only, and reading writes nothing
             assert.equal(c.inRouterRules + c.notInRouterRules + c.unknown, c.devices);
             assert.equal(c.countedLastDay + c.noRecentCount, c.devices);
         }
+    } finally { f.cleanup(); }
+});
+
+// Activity polls fill the table for the whole retention period, so the counter scan must not grow with it.
+test('the counter scan is an index range over the window; only the newest read time is looked up at any age', async (t) => {
+    const f = integrationFixture();
+    try {
+        await household(f);
+        const get = t.mock.method(f.store, 'get');
+        readDeviceCoverage(f.policy, {...actor, personIds: ['pilot']});
+        const [call, ...more] = get.mock.calls.map(c => c.arguments as [string, ...number[]]).filter(([sql]) => sql.includes('activity_samples'));
+        assert.equal(more.length, 0, 'one statement per device');
+        const plan = f.store.all<{detail: string}>(`EXPLAIN QUERY PLAN ${call[0]}`, ...call.slice(1)).map(row => row.detail).filter(d => d.includes('activity_samples'));
+        assert.deepEqual(plan.map(d => d.slice(d.indexOf('('))).sort(), ['(person_id=? AND mac=? AND sampled_at>?)', '(person_id=? AND mac=?)']);
     } finally { f.cleanup(); }
 });
 

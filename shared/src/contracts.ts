@@ -191,6 +191,30 @@ export interface DeviceCoverageDTO {
     countersReadAt: number | null;
     children: DeviceCoverageChildDTO[];
 }
+/** One UTC day of a child's online-time estimate (GET /online-time). Null minutes mean unknown, never zero. */
+export interface OnlineTimeDayDTO {
+    date: string;
+    expectedMinutes: number;
+    coveredMinutes: number;
+    unknownMinutes: number;
+    coverage: 'complete' | 'partial' | 'none';
+    estimatedOnlineMinutes: number | null;
+    /** True when some minutes were unmeasured, so the real figure is at least this. */
+    atLeast: boolean;
+    possiblyUndercounted: boolean;
+    /** `live`: computed now from stored counter samples; `stored`: the kept daily total; `none`: nothing known. */
+    source: 'live' | 'stored' | 'none';
+}
+export interface OnlineTimeChildDTO { personId: string; days: OnlineTimeDayDTO[] }
+export interface OnlineTimeDTO {
+    generatedAt: number;
+    estimate: true;
+    /** Accuracy has not been measured against real use on the router. */
+    accuracy: 'unmeasured';
+    disclaimer: string;
+    retentionDays: number;
+    children: OnlineTimeChildDTO[];
+}
 export interface OperationResult extends Provenance {
     operation: OperationDTO;
     operationUrl: string;

@@ -235,3 +235,69 @@ test('marking a long-quiet device as guest moves it behind "Show quiet guests" a
   await chip(page, 'To sort').click();
   await expect(rowOf(page, 3)).toHaveCount(1);
 });
+
+// Guards in createInventory.load()/update() for the quiet-guest view.
+async function showQuiet(page: Page, f: World) {
+  guestOn(f); seed45(f);
+  for (const n of [1, 2]) f.worker.inventory.classify(actor, rowId(f, n), 'guest');
+  goQuiet(f, 1);
+  await openDevices(page, f);
+  await chip(page, 'Guests').click();
+  await quietButton(page).click();
+  await expect(rows(page)).toHaveCount(2);
+  await expect(quietButton(page)).toHaveText('Hide quiet guests');
+}
+
+test('quiet guests: a plain list answered after the choice changed is dropped', async ({ page, integration: f }) => {
+  guestOn(f); seed45(f);
+  for (const n of [1, 2]) f.worker.inventory.classify(actor, rowId(f, n), 'guest');
+  goQuiet(f, 1);
+  await openDevices(page, f);
+  await chip(page, 'Guests').click();
+  await expect(rows(page)).toHaveCount(1);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let heldOne = false;
+  await page.route('**/admin/inventory', async (route) => {
+    if (heldOne) { await route.continue(); return; }
+    heldOne = true;
+    try { const response = await route.fetch(); await held; await route.fulfill({ response }); } catch { /* the page is closing */ }
+  });
+  await panel(page).getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.poll(() => heldOne).toBe(true);
+  await quietButton(page).click(); // the choice changes while the plain read is still out
+  await expect(rows(page)).toHaveCount(2);
+  release();
+  await page.waitForTimeout(300);
+  await expect(rows(page)).toHaveCount(2);
+  await expect(quietButton(page)).toHaveText('Hide quiet guests');
+});
+
+test('quiet guests: when the guest flag goes off while they are shown, the next read returns to the plain list', async ({ page, integration: f }) => {
+  await showQuiet(page, f);
+  f.config.inventoryUi = { triage: true, wizard: false, installReadiness: false };
+  const reads: string[] = [];
+  page.on('request', (r) => { const path = new URL(r.url()).pathname; if (r.method() === 'GET' && path.startsWith('/admin/inventory')) reads.push(path); });
+  await panel(page).getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.poll(() => reads).toContain('/admin/inventory');
+  await expect(quietButton(page)).toHaveCount(0);
+  await expect(chip(page, 'Guests')).toHaveCount(0);
+  await expect(panel(page)).not.toContainText(/guest/i);
+  await expect(chip(page, 'To sort')).toBeVisible();
+  const settled = reads.length;
+  await page.waitForTimeout(300);
+  expect(reads.length, 'the fallback is one plain read, not a loop').toBe(settled);
+});
+
+test('quiet guests: a new session starts with them hidden', async ({ page, integration: f }) => {
+  await showQuiet(page, f);
+  await page.locator('#logout').click();
+  await expect(page.locator('#status-view')).toBeHidden();
+  await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
+  await expect(page.locator('#status-view')).toBeVisible();
+  await page.locator('#tab-devices').click();
+  await expect(chip(page, 'To sort')).toHaveAttribute('aria-pressed', 'true');
+  await chip(page, 'Guests').click();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(quietButton(page)).toHaveText('Show 1 quiet guest');
+});

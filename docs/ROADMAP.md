@@ -18,7 +18,7 @@ Ten additions picked from the comparable-products research (PR #90), plus three 
 | 2 | Weekly schedules / bedtime with age-band templates | 3 | Merged behind `schedules.editable`: database schedule truth (#177, #185), queued admission and receipt settlement (#189), create/update/delete with audit and schedule DTOs (#190), passkey step-up for loosening or deletion (#191), and Extra time / Skip tonight routes (#192). The browser editor is wired to integration create/update/delete with passkey step-up (#195, unverified on this router), the S4 Extra time / Skip tonight controls (#196, unverified on this router) and the recurring focus kind (#197, unverified on this router); the age-band template model (#208) and add-form picker (#210) are built (unverified on this router). Scoped hardware proof remains. See [Phase 3](#phase-3-schedules-and-age-band-templates-items-2-7-recurring). |
 | 3 | Unknown-device alerts + new devices default to restricted | 4 | Alerts, device list and admin web panel built and merged (service: `inventory-store.ts`, `inventory-http.ts`, router `rpc-inventory`; web: "Devices on the network"; `new_device` and `inventory_stalled` alerts). Unverified on this router. Default-restricted for unassigned devices not started. There is no one-tap block: blocking a device means adding it to a child or device group and pausing that entry; blocking or restricting one without an entry, and restrict-new-by-default (D5/D6, with the 24 h pending state), wait for the Phase 4 router release |
 | 10 | Guest / visitor profile (internet only, no LAN) | 4 | Guest **label** only, built behind `inventoryUi.guest` (off; needs `inventoryUi.triage`; web and service, no router change, unverified on this router): a "Keep as guest" chip, a Guests filter and "Show quiet guests". Isolation (internet only, no LAN) and any block are not in `main`; a router-side guest profile is drafted in PR #241, not merged, and held until scope acceptance. This is separate from the guest Wi-Fi network, which Couvre-feu does not manage |
-| 8 | Per-child daily online time, labelled an estimate | 5 | Not started |
+| 8 | Per-child daily online time, labelled an estimate | 5 | Service and web built (`quota`, flag off, unverified); measurement spike and published error not done |
 | 9 | DNS hardening (wider DoH list; port 853 is already blocked for kids). The VPN/Tor list (9c) is NOT BUILT, see [Do not build](#do-not-build) | 5 (or 4) | Rule lifted for the kids' firewall DNS rules only (2026-10-27); VPN/Tor list decided not to build (2026-10-28). Quarterly re-check reminder for the DoH list built (admin, Alerts tab, only while `dnsHardening.dohList` is true and due; [checklist](dns-hardening.md#quarterly-refresh); unverified on this router) |
 | 11 | Content filtering: per-child NextDNS profiles managed by the service ([PRP-006](prp/PRP-006-content-filtering.md), [stack and risks](content-filtering-stack.md)) | A (no router) | Phase A built and merged behind `contentFilter.mode` (off; unverified on this router); owner decided NextDNS + CLI on router, Family Link off-network. Phase C counts C1-C4 merged behind `contentFilter.counts` (analytics client, counts store and fetcher, filter-card block, weekly digest line; see [runbook](runbooks/content-filter-counts.md)); C5 bypass alert and the C0 live probe NOT done, pending owner approval |
 | 12 | Filter delivery: NextDNS CLI on the router, child MAC → profile, strict default | B (router; needs exception E1 to `AGENTS.md:39`) | Proposal only; blocked on E1 and a read-only inspection |
@@ -252,19 +252,7 @@ Live and release:
 - The next appliance release deploy needs Node 26.15.0 installed there first ([deploy runbook](runbooks/deploy.md)).
 - PR #241 (router guest profile) waits for scope acceptance.
 
-Code, fix before relying on the feature:
-
-- Activity estimates: `service/src/activity-store.ts` marks a sample `reset` when `router_epoch` changes, but `router_epoch` is the router clock at read time ([activity counters](activity-counters.md)), so consecutive real reads never give a delta. Fixtures hold it constant. Fix this before the live activity check.
-- Device coverage: the query in `service/src/device-coverage.ts` scans every stored sample per device; bound it before activity polls become automatic. `web/public/coverage.js` `reset()` rewrites `hidden` every second while not offered, and the stale-status browser test passes without the fix it covers.
-- Push panel: "The alert stays open in the app" can outlive the alert. The `digestEnabled` wiring in `service/src/integration-main.ts` has no test.
-
-Test gaps and small items:
-
-- Scope dispatch prune: the age condition and old `sent`/`unknown` rows are not pinned by a test; interrupted batches are never pruned.
-- The stale-response, flag-off and session-reset guards for quiet guests in `web/public/children.js` are untested.
-- `tests/fixtures/partition.py` does not recognise the attached `-kPATTERN` form and runs unfiltered.
-- `demo:all`: Ctrl-C during enrollment-token creation exits 1 with a misleading message.
-- `docs/CODEMAPS` does not list `GET /coverage`.
+Test gaps and small items: closed. Scope dispatch prune now pins the age condition and old `sent`/`unknown` rows; interrupted batches (not spent, or step not resolved) are kept on purpose as evidence and a test pins that. The quiet-guest stale-response, flag-off and new-session guards in `web/public/children.js` have browser scenarios. `tests/fixtures/partition.py` honours `-kPATTERN`. `demo:all` treats Ctrl-C during token creation as a stop. `docs/CODEMAPS/backend.md` lists `GET /coverage`.
 
 ## Live proof
 
