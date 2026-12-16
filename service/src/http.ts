@@ -1,5 +1,6 @@
 import { readDigestPreview } from './digest-preview.ts';
 import { readDeviceCoverage } from './device-coverage.ts';
+import { parseOsControl, readOsControls, writeOsControl } from './os-controls.ts';
 import { readOnlineTime } from './online-time.ts';
 import { ChildAdmin, childrenGet, childrenPost } from './admin-children.ts';
 import { BulkOps, bulkPost } from './integration-bulk.ts';
@@ -152,6 +153,7 @@ export function appServer(auth: Auth, policy: PolicyAPI, config: DemoConfig, ale
         return due ? {dohListReview: {verifiedOn, dueOn}} : {};
     };
     const coverageOn = () => policy instanceof IntegrationPolicy && policy.store.config.deviceCoverage?.enabled === true;
+    const osControlsOn = () => policy instanceof IntegrationPolicy && policy.store.config.osControls?.enabled === true;
     // Online-time estimate: real-router integration with activity polling wired, and only when the manifest turns it on (read per request).
     const onlineTimeOn = () => policy instanceof IntegrationPolicy && activity !== undefined && policy.store.config.quota?.enabled === true;
     const automatic = (config as DemoConfig & {dispatch?: {enabled: boolean}}).dispatch?.enabled === true;
@@ -382,6 +384,17 @@ export function appServer(auth: Auth, policy: PolicyAPI, config: DemoConfig, ale
                 send(response, written.status, {...provenance, ...written.body as object});
                 return;
             }
+            const osControlPath = /^\/coverage\/os-controls\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+            if (request.method === 'PUT' && osControlPath && osControlsOn()) {
+                // Flag off: like any other PUT path (405). Origin, session and CSRF first, then the strict body.
+                if (request.headers.origin !== config.origin) throw new AppError(403, 'origin_rejected');
+                const payload = await body(request);
+                const session = auth.session(sessionToken, jar.cf_browser);
+                auth.csrf(session, request.headers['x-csrf-token']);
+                writeOsControl(policy as IntegrationPolicy, session.dto.actor, osControlPath[1]!, parseOsControl(payload));
+                send(response, 200, {ok: true});
+                return;
+            }
             if (request.method === 'DELETE' && inventory && INVENTORY_LINK_PATH.test(path)) {
                 // Session and CSRF first, so an anonymous caller learns nothing about the flag; then without inventoryUi.triage this is any other DELETE (405).
                 // No body is read: the row id in the path is the whole request.
@@ -414,12 +427,17 @@ export function appServer(auth: Auth, policy: PolicyAPI, config: DemoConfig, ale
             }
             if (path === '/people') {
                 // rewardTime: one viewer-level boolean, present only when the reward route would answer for this viewer (never per child).
-                send(response, 200, {...await policy.people(session.dto.actor), ...(rewardOn(session.dto.actor) ? {rewardTime: true} : {}), ...(focusOn(session.dto.actor) ? {focusWindow: true} : {}), ...(auditOn() ? {auditLog: true} : {}), ...(coverageOn() ? {deviceCoverage: true} : {}), ...(onlineTimeOn() ? {onlineTime: true} : {}), ...(installReadiness && session.dto.actor.role === 'admin' ? {installReadiness: true} : {}), ...dohReview(session.dto.actor)});
+                send(response, 200, {...await policy.people(session.dto.actor), ...(rewardOn(session.dto.actor) ? {rewardTime: true} : {}), ...(focusOn(session.dto.actor) ? {focusWindow: true} : {}), ...(auditOn() ? {auditLog: true} : {}), ...(coverageOn() ? {deviceCoverage: true} : {}), ...(osControlsOn() ? {osControls: true} : {}), ...(onlineTimeOn() ? {onlineTime: true} : {}), ...(installReadiness && session.dto.actor.role === 'admin' ? {installReadiness: true} : {}), ...dohReview(session.dto.actor)});
                 return;
             }
             if (path === '/coverage') {
                 if (!(policy instanceof IntegrationPolicy) || !coverageOn()) throw new AppError(404, 'route_not_found');
                 send(response, 200, readDeviceCoverage(policy, session.dto.actor));
+                return;
+            }
+            if (path === '/coverage/os-controls') {
+                if (!(policy instanceof IntegrationPolicy) || !osControlsOn()) throw new AppError(404, 'route_not_found');
+                send(response, 200, readOsControls(policy, session.dto.actor));
                 return;
             }
             if (path === '/online-time') {
