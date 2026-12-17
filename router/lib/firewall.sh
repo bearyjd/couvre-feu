@@ -547,6 +547,10 @@ cf_reference_guard_v2() {
                 if(t=="filter"&&$2=="forwarding_rule"&&$0=="-A forwarding_rule --comment cf:v1 -j cf_fwd -m comment")next
                 if(t=="filter"&&$2=="input_rule"&&$0=="-A input_rule --comment cf:v1 -i br-lan -j cf_input -m comment")next
                 if(t=="nat"&&f==4&&$2=="prerouting_rule"&&$0=="-A prerouting_rule --comment cf:v1 -i br-lan -j cf_dns -m comment")next
+                # GL.iNet /etc/firewall.nat6 copies the IPv4 nat table into IPv6 on every firewall reload, minus DNAT and MASQUERADE: one inert
+                # jump into cf_dns and its one-line body. Couvre-feu never builds IPv6 nat objects and the copy shares nothing with the IPv4 chains.
+                if(t=="nat"&&f==6&&$0=="-A prerouting_rule --comment cf:v1 -i br-lan -j cf_dns -m comment"&&++copyjump==1)next
+                if(t=="nat"&&f==6&&$0~/^-A cf_dns --comment cf:v2 -j cf2_[ab]_d -m comment$/&&++copybody==1)next
                 exit 1
             }' || { cf_fail foreign_object_reference;return 1; }
         done

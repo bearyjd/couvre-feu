@@ -2826,6 +2826,51 @@ class InstalledPackageTests(unittest.TestCase):
         self.assert_restored(fixture, original)
         self.assertEqual(fixture.backend()["sets"], {})
 
+    def mirror_nat_into_ipv6(self, fixture):
+        """What GL.iNet's /etc/firewall.nat6 does on every firewall reload: copy the IPv4 nat table to IPv6, minus DNAT and MASQUERADE."""
+        tables = fixture.backend()["tables"]
+        copy_ = {chain: [row for row in rows if "DNAT" not in row and "MASQUERADE" not in row]
+                 for chain, rows in tables["iptables"]["nat"].items()}
+        tables["ip6tables"]["nat"] = copy_
+        fixture.update_backend(tables=tables)
+        return tables
+
+    def test_uninstall_tolerates_the_router_script_copy_of_the_dns_chains_in_ipv6(self):
+        fixture = self.fresh_fixture()
+        firewall = fixture.root / "etc/config/firewall"
+        original = (firewall.read_bytes(), firewall.stat().st_mode & 0o7777)
+        install = self.package_command(fixture, "install.sh", "--activate", "--protect", PROTECTED)
+        self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
+        copy_ = self.mirror_nat_into_ipv6(fixture)["ip6tables"]["nat"]
+        self.assertIn("cf_dns", copy_)
+        self.assertTrue(any("cf_dns" in row for row in copy_["prerouting_rule"]), copy_)
+        result = self.package_command(fixture, "uninstall.sh")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_restored(fixture, original)
+
+    def test_uninstall_still_refuses_other_ipv6_references_to_the_dns_chains(self):
+        slot = "a"
+        cases = {
+            "another chain jumps to cf_dns": lambda nat: nat.setdefault("other_rule", []).append(["-j", "cf_dns"]),
+            "the jump is for another interface": lambda nat: nat["prerouting_rule"].__setitem__(0, ["-i", "br-guest", "-m", "comment", "--comment", "cf:v1", "-j", "cf_dns"]),
+            "the jump is there twice": lambda nat: nat["prerouting_rule"].append(list(nat["prerouting_rule"][0])),
+            "cf_dns holds a second rule": lambda nat: nat["cf_dns"].append(["-j", f"cf2_{slot}_d"]),
+            "the slot chain keeps a set match": lambda nat: nat[f"cf2_{slot}_d"].insert(0, ["-m", "set", "--match-set", f"cf2_{slot}_k", "src", "-j", "RETURN"]),
+            "the slot chain jumps into the owned chains": lambda nat: nat[f"cf2_{slot}_d"].insert(0, ["-j", "cf_dns"]),
+        }
+        for name, change in cases.items():
+            with self.subTest(case=name):
+                fixture = self.fresh_fixture()
+                install = self.package_command(fixture, "install.sh", "--activate", "--protect", PROTECTED)
+                self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
+                tables = self.mirror_nat_into_ipv6(fixture)
+                change(tables["ip6tables"]["nat"])
+                fixture.update_backend(tables=tables)
+                result = self.package_command(fixture, "uninstall.sh")
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("foreign_object_reference", result.stdout + result.stderr)
+                self.assertTrue((fixture.root / "usr/sbin/cfctl").is_file(), "originals are retained")
+
     def test_uninstall_removes_activity_accounting_in_both_families(self):
         fixture = self.fresh_fixture()
         install = self.package_command(fixture, "install.sh", "--activate", "--protect", PROTECTED)
