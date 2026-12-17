@@ -72,7 +72,7 @@ CASE_WEIGHTS = {
         'CoreTests.test_guest_time_limit_lifts_locally_without_the_service': 55,
         'CoreTests.test_guest_gets_internet_only_and_no_router_admin': 35,
         'CoreTests.test_guest_never_applies_to_protected_or_assigned_devices': 35,
-        'CoreTests.test_guest_that_becomes_protected_is_refused': 30,
+        'CoreTests.test_guest_that_becomes_protected_is_left_out_and_every_command_still_runs': 30,
         'CoreTests.test_allowance_horizon_boundary_and_expired_allowance_is_inert': 72,
         'CoreTests.test_cli_pause_is_an_emergency_block_that_clears_the_allowance': 71,
         'CoreTests.test_expired_kid_lease_cannot_flush_current_protected_adult': 69,
