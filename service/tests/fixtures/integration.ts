@@ -76,11 +76,14 @@ export class TestRouter implements AsyncRouter {
     /** An old cfctl-ssh: exits 2 silently, never runs anything. */
     scopeOldRouter = false;
     scopeDefer: Promise<void> | null = null;
+    /** Runs while a write is in flight, with the caller's answer to "may this still be sent again?" (ssh-router.ts asks before a resend). */
+    duringSend: ((mayResend: () => boolean) => void) | null = null;
     constructor(store: IntegrationStore, now: () => number) { this.store = store; this.config = store.config; this.ssh = new SSHRouter(this.config); this.now = now; this.policy = store.config.enrollment; this.scope = [...routerScopeOf(store.config)].sort(); }
     invocation(kind: DispatchKind, envelope?: RPCEnvelope, operationId?: string, scope?: ScopeChange): FrozenInvocation { return this.ssh.invocation(kind, envelope, operationId, scope); }
     /** Mirrors cf_scope_run for the service verbs: the same refusal order, one commit, one JSON line. */
-    async invokeScope(i: FrozenInvocation): Promise<ScopeReply> {
+    async invokeScope(i: FrozenInvocation, mayResend?: () => boolean): Promise<ScopeReply> {
         if (this.store.db.isTransaction) throw new Error('test_network_transaction');
+        if (mayResend) this.duringSend?.(mayResend);
         this.calls.push(i);
         const change = i.scope;
         if (i.kind !== 'scope' || !change) throw new RouterTransportError('invalid_dispatch_kind', 'not_delivered');
@@ -126,7 +129,8 @@ export class TestRouter implements AsyncRouter {
         if (this.spend[kind]) this.elapse?.(this.spend[kind]!);
         this.onReturn?.(kind);
     }
-    async invoke(i: FrozenInvocation): Promise<RPCObservation> {
+    async invoke(i: FrozenInvocation, mayResend?: () => boolean): Promise<RPCObservation> {
+        if (i.kind === 'apply' && mayResend) this.duringSend?.(mayResend);
         const result = await this.invokeNow(i);
         this.spent(i.kind);
         return result;

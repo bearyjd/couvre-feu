@@ -3,6 +3,8 @@ import type { Actor, PeopleDTO } from '../../shared/src/contracts.ts';
 import { FICTIONAL_PEOPLE } from './fixtures.ts';
 import type { Store } from './db.ts';
 import { enforcementUnhealthy, syncProblems, possibleBypass, repeatedBlockedAttempts, timeRequestPending, evaluatedPeople } from './alert-rules.ts';
+import { bypassSignals, bypassEvaluated, mergeBypass } from './bypass-signals.ts';
+import type { BypassWindow } from './bypass-signals.ts';
 import type { ActivityDelta, AlertCandidate, AlertKind, AlertSeverity, PendingTimeRequest } from './alert-rules.ts';
 
 export const RETENTION_SECONDS = 90 * 86400;
@@ -22,9 +24,9 @@ export interface ParentAlertDTO {
 }
 export interface ParentAlertPage { alerts: ParentAlertDTO[]; nextBefore: number | null; openCount: number }
 /** Everything a reconciliation pass sees. An omitted input means "not evaluated": its alerts are left alone. */
-export interface AlertInput { now: number; people?: PeopleDTO | null; activity?: ActivityDelta[]; timeRequests?: PendingTimeRequest[] }
+export interface AlertInput { now: number; people?: PeopleDTO | null; activity?: ActivityDelta[]; bypass?: BypassWindow[]; timeRequests?: PendingTimeRequest[] }
 /** Providers for the live service; activity and time requests are supplied by other components. */
-export interface AlertSources { people(): PeopleDTO; activity?(): ActivityDelta[]; timeRequests?(): PendingTimeRequest[] }
+export interface AlertSources { people(): PeopleDTO; activity?(): ActivityDelta[]; bypass?(): BypassWindow[]; timeRequests?(): PendingTimeRequest[] }
 interface Row {
     id: number; person_id: string | null; kind: AlertKind; severity: AlertSeverity; created_at: number; first_seen: number; last_seen: number;
     count: number; state: ParentAlertDTO['state']; acknowledged_at: number | null; resolved_at: number | null; details: string;
@@ -41,8 +43,10 @@ export class ParentAlerts {
     readonly store: Store;
     readonly sources: AlertSources | null;
     readonly now: () => number;
-    constructor(store: Store, sources: AlertSources | null = null, now = () => Math.floor(Date.now() / 1000)) {
-        this.store = store; this.sources = sources; this.now = now;
+    /** PRP-006 C5 (manifest bypassDetection): off unless set; `bypass` input is ignored while off. */
+    readonly bypassDetection: boolean;
+    constructor(store: Store, sources: AlertSources | null = null, now = () => Math.floor(Date.now() / 1000), bypassDetection = false) {
+        this.store = store; this.sources = sources; this.now = now; this.bypassDetection = bypassDetection;
     }
 
     /** Pull from the live sources and reconcile. A failing source is skipped, never treated as "all clear". */
@@ -50,23 +54,26 @@ export class ParentAlerts {
         if (!this.sources) return;
         const attempt = <T>(read?: () => T): T | undefined => { try { return read?.(); } catch { return undefined; } };
         this.reconcile({now: this.now(), people: attempt(() => this.sources!.people()), activity: attempt(this.sources.activity?.bind(this.sources)),
+            bypass: this.bypassDetection ? attempt(this.sources.bypass?.bind(this.sources)) : undefined,
             timeRequests: attempt(this.sources.timeRequests?.bind(this.sources))});
     }
 
     reconcile(input: AlertInput): void {
         const {now} = input;
-        const candidates: AlertCandidate[] = [
+        const bypass = this.bypassDetection ? input.bypass : undefined;
+        let candidates: AlertCandidate[] = [
             ...(input.people ? [...enforcementUnhealthy(input.people, now), ...syncProblems(input.people, now)] : []),
             ...(input.activity ? [...possibleBypass(input.activity, now), ...repeatedBlockedAttempts(input.activity, now)] : []),
             ...(input.timeRequests ? timeRequestPending(input.timeRequests, now) : [])];
+        if (bypass) candidates = mergeBypass(candidates, bypassSignals(bypass, now));
         const active = new Set(candidates.map(candidate => key(candidate.kind, candidate.personId)));
-        const decided = input.activity ? evaluatedPeople(input.activity, now) : new Set<string>();
+        const decided = new Set([...(input.activity ? evaluatedPeople(input.activity, now) : []), ...(bypass ? bypassEvaluated(bypass, now) : [])]);
         this.store.transaction(() => {
             for (const candidate of candidates) this.write(candidate, now, false);
             for (const row of this.store.all<Row>("SELECT * FROM parent_alerts WHERE state IN ('open','acknowledged')")) {
                 if (active.has(key(row.kind, row.person_id)) || row.kind === 'router_scope_change' || row.kind === 'new_device' || row.kind === 'inventory_stalled' || row.kind === 'filter_drift') continue; // events (scope changes, new devices): only an admin acknowledges them
                 const clear = STATE_KINDS.includes(row.kind) ? Boolean(input.people)
-                    : ACTIVITY_KINDS.includes(row.kind) ? Boolean(input.activity) && (decided.has(row.person_id ?? '') && now - row.last_seen >= ACTIVITY_CLEAR_SECONDS || now - row.last_seen >= ACTIVITY_QUIET_SECONDS)
+                    : ACTIVITY_KINDS.includes(row.kind) ? Boolean(input.activity ?? (row.kind === 'possible_bypass' ? bypass : undefined)) && (decided.has(row.person_id ?? '') && now - row.last_seen >= ACTIVITY_CLEAR_SECONDS || now - row.last_seen >= ACTIVITY_QUIET_SECONDS)
                     : Boolean(input.timeRequests);
                 if (clear) this.store.run("UPDATE parent_alerts SET state='resolved',resolved_at=? WHERE id=?", now, row.id);
             }

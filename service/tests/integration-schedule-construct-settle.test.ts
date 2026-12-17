@@ -208,3 +208,16 @@ test('T21 S7: a lookup of an earlier receipt while the router names our edit cur
         rebind(f);
     } finally { f.cleanup(); }
 });
+
+test('a schedule apply whose resend is withheld by a stop is settled as not delivered at once', async () => {
+    const f = world(true);
+    try {
+        await f.observe();
+        const id = editId(f, [night]);
+        f.router.duringSend = mayResend => { f.store.stopDispatch(); if (!mayResend()) f.router.failure = new RouterTransportError('router_busy', 'not_delivered'); };
+        await apply(f, id); f.router.duringSend = null; f.router.failure = null;
+        assert.deepEqual([op(f, id).state, op(f, id).error], ['failed', 'router_apply_not_delivered']);
+        assert.equal(active(f), null); assert.equal(openSteps(f, id), 0); assert.deepEqual(committed(f), []); assert.equal(rpcPhase(f, id), 'resolved');
+        rebind(f);
+    } finally { f.cleanup(); }
+});

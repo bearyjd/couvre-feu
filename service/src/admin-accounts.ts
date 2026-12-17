@@ -142,6 +142,8 @@ export class AccountAdmin {
     private managed(actor: Actor, id: string): AccountRow {
         const row = this.account(id);
         if (!this.covers(actor, row)) throw new AppError(403, 'outside_scope');
+        // scope_all is a privilege boundary: an admin without it may not manage (token, approve, revoke, re-role, disable) another account that holds it.
+        if (row.scope_all === 1 && row.id !== actor.id && this.store.get<{scope_all: number}>('SELECT scope_all FROM accounts WHERE id=?', actor.id)?.scope_all !== 1) throw new AppError(403, 'scope_all_required');
         return row;
     }
     private account(id: string): AccountRow {

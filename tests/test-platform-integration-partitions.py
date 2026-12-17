@@ -109,6 +109,14 @@ class RealScriptPartitionTests(unittest.TestCase):
                 both = run('-k', 'test_b', CF_TEST_PARTITION=cell)
                 self.assertEqual(both.returncode, 0, both.stderr)
                 self.assertIn('Ran 1 test', both.stderr)
+            # The attached form -kPATTERN filters exactly like -k PATTERN, with and without a partition.
+            attached = run('-ktest_b')
+            self.assertEqual(attached.returncode, 0, attached.stderr)
+            self.assertIn('Ran 1 test', attached.stderr)
+            for cell in ('1/2', '2/2'):
+                both = run('-ktest_b', CF_TEST_PARTITION=cell)
+                self.assertEqual(both.returncode, 0, both.stderr)
+                self.assertIn('Ran 1 test', both.stderr)
             half = run(CF_TEST_PARTITION='1/2')
             self.assertEqual(half.returncode, 0, half.stderr)
             self.assertIn('Ran 1 test', half.stderr)

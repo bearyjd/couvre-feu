@@ -2,7 +2,7 @@
 
 Updated 2026-12-15. The planned additions date to 2026-10-27, with items 11–13 added on 2026-11-08. “Built” means merged and tested in CI. Hardware verification requires separate observations. [Live proof](#live-proof) records which behavior was observed on hardware and which acceptance checks remain.
 
-As of 2026-12-14: an uninstall/restoration rehearsal passed and then a permanent install passed on the household router. No children are enrolled. [Live scope acceptance](runbooks/live-scope-service-verbs.md) and packet checks are pending, so none of the planned additions below is verified on this router. Guest Wi-Fi is an explicitly [unmanaged zone](runbooks/router-admission-facts.md#guest-wi-fi-is-an-unmanaged-zone-glinet-profile-only).
+As of 2026-12-14: an uninstall/restoration rehearsal passed and then a permanent install passed on the household router. No children are enrolled. [Live scope acceptance](runbooks/live-scope-service-verbs.md) and packet checks are pending, so none of the planned additions below is verified on this router. The installed router release (from 2026-12-14) is older than `main`: PR #245 and PR #249 (a blocked child's away address released from inbound reject) changed the release id, so upgrading means uninstall, a fresh install, then scope acceptance from step 1. On the installed release, scope acceptance steps 1-3 and two key confinement probes passed; steps 4-9 were not run. Nothing else is live-verified. Guest Wi-Fi is an explicitly [unmanaged zone](runbooks/router-admission-facts.md#guest-wi-fi-is-an-unmanaged-zone-glinet-profile-only).
 
 ## Planned additions at a glance
 
@@ -18,11 +18,11 @@ Ten additions picked from the comparable-products research (PR #90), plus three 
 | 2 | Weekly schedules / bedtime with age-band templates | 3 | Merged behind `schedules.editable`: database schedule truth (#177, #185), queued admission and receipt settlement (#189), create/update/delete with audit and schedule DTOs (#190), passkey step-up for loosening or deletion (#191), and Extra time / Skip tonight routes (#192). The browser editor is wired to integration create/update/delete with passkey step-up (#195, unverified on this router), the S4 Extra time / Skip tonight controls (#196, unverified on this router) and the recurring focus kind (#197, unverified on this router); the age-band template model (#208) and add-form picker (#210) are built (unverified on this router). Scoped hardware proof remains. See [Phase 3](#phase-3-schedules-and-age-band-templates-items-2-7-recurring). |
 | 3 | Unknown-device alerts + new devices default to restricted | 4 | Alerts, device list and admin web panel built and merged (service: `inventory-store.ts`, `inventory-http.ts`, router `rpc-inventory`; web: "Devices on the network"; `new_device` and `inventory_stalled` alerts). Unverified on this router. Default-restricted for unassigned devices not started. There is no one-tap block: blocking a device means adding it to a child or device group and pausing that entry; blocking or restricting one without an entry, and restrict-new-by-default (D5/D6, with the 24 h pending state), wait for the Phase 4 router release |
 | 10 | Guest / visitor profile (internet only, no LAN) | 4 | Router `guests` field and service `guest.enabled` (off) built in PR #241, not merged or installed; unverified on this router. The label-only chip behind `inventoryUi.guest` is separate. Same-segment LAN traffic is not blocked ([limits](enforcement-contract.md#guest-profile)); web actions and default-restrict not built |
-| 8 | Per-child daily online time, labelled an estimate | 5 | Not started |
+| 8 | Per-child daily online time, labelled an estimate | 5 | Estimate built behind `quota.enabled` (#254; off, unverified on this router): `GET /online-time`, an hourly rollup into the additive `online_time_days` table (8-week retention, created lazily) and a More > Online time panel. Scoped parents see only their own children. No limits and no auto-pause. Days without coverage read "Unknown", never 0; partial days read "At least N min". Measurement spike and published error NOT done: accuracy is unmeasured on the real router |
 | 9 | DNS hardening (wider DoH list; port 853 is already blocked for kids). The VPN/Tor list (9c) is NOT BUILT, see [Do not build](#do-not-build) | 5 (or 4) | Rule lifted for the kids' firewall DNS rules only (2026-10-27); VPN/Tor list decided not to build (2026-10-28). Quarterly re-check reminder for the DoH list built (admin, Alerts tab, only while `dnsHardening.dohList` is true and due; [checklist](dns-hardening.md#quarterly-refresh); unverified on this router) |
 | 11 | Content filtering: per-child NextDNS profiles managed by the service ([PRP-006](prp/PRP-006-content-filtering.md), [stack and risks](content-filtering-stack.md)) | A (no router) | Phase A built and merged behind `contentFilter.mode` (off; unverified on this router); owner decided NextDNS + CLI on router, Family Link off-network. Phase C counts C1-C4 merged behind `contentFilter.counts` (analytics client, counts store and fetcher, filter-card block, weekly digest line; see [runbook](runbooks/content-filter-counts.md)); C5 bypass alert and the C0 live probe NOT done, pending owner approval |
 | 12 | Filter delivery: NextDNS CLI on the router, child MAC → profile, strict default | B (router; needs exception E1 to `AGENTS.md:39`) | Proposal only; blocked on E1 and a read-only inspection |
-| 13 | Device coverage matrix and bypass detection (traffic without DNS, single long flow, per-child DNS-reject attribution), counts only | C (service first; attribution rides the Phase 4 release) | Daily blocked-lookup counts built (PRP-006 C1-C4, flag off, unverified); per-child device coverage counts built (`deviceCoverage`, flag off, unverified); OS-control coverage matrix, bypass detection and the C5 alert not started (`possible_bypass` is not fed by anything); C0 measurement probe pending owner approval |
+| 13 | Device coverage matrix and bypass detection (traffic without DNS, single long flow, per-child DNS-reject attribution), counts only | C (service first; attribution rides the Phase 4 release) | Daily blocked-lookup counts built (PRP-006 C1-C4, flag off, unverified); per-child device coverage counts built (`deviceCoverage`, flag off, unverified); hand-recorded OS-control coverage matrix per child built behind `osControls.enabled` (`GET /coverage/os-controls`, `PUT /coverage/os-controls/:deviceId`, additive `device_os_controls` table created on first write; counts only, off, unverified; no web panel, no audit entry, no automatic checks); bypass signal rules built behind `bypassDetection.enabled` (PRP-006 C5; off, unverified; pure count rules for traffic without DNS, one long flow and per-child DNS rejects, merged into the one `possible_bypass` row per child; no live producer yet: the C3 per-MAC DNS counter, the scoped conntrack read and per-MAC reject rules are router changes not built, so nothing feeds it and thresholds are placeholders); C0 measurement probe pending owner approval |
 
 Phase 0 gates live rollout. Eligible offline feature work can merge behind flags while hardware acceptance continues.
 
@@ -241,7 +241,6 @@ Asked per phase, not all up front. Already decided (do not re-ask): ask-for-time
 ## Follow-ups
 
 - RPC job durations reached 1,227 s in run 45112488488 and 1,372 s in run 45105254648 with four partitions. With five RPC partitions the stored case weights predict a maximum of 688 s, down from 861 s. Measured on the first green run with five RPC partitions (run 45718109782, #206; one run, after a re-run, runners busy): RPC shards 874, 767, 854, 900 and 648 s (maximum 900 s, above the 688 s prediction), transition shards up to 1039 s (predicted 904 s). Compare more runs before adding partitions. Transition still uses four partitions.
-- Close fd 9 for `timeout` children, a stderr warning when buffered output is lost, and the remaining full-pipe/signal tests (tracked in [tier1-rpc §9](contracts/tier1-rpc.md)).
 - The iOS restyle (#80) still needs the owner’s iPhone check. Check changed web paths before starting another browser slice.
 
 ### Open from the 2026-12-14 reviews
@@ -250,25 +249,20 @@ Live and release:
 
 - Run [live scope acceptance](runbooks/live-scope-service-verbs.md), then the packet checks in [Live proof](#live-proof). `scopeApply.enabled` stays off until the former passes.
 - The next appliance release deploy needs Node 26.15.0 installed there first ([deploy runbook](runbooks/deploy.md)).
-- PR #241 (router guest profile) waits for scope acceptance.
+- PR #241 (router guest profile) waits for scope acceptance. Review found that with `guest.enabled` on the web triage page does not offer "Keep as guest" and shows guests under Home, so the UI would contradict the enforcement; it also needs owner acceptance that same-segment (br-lan to br-lan) traffic is not restricted and that the service key may restrict up to 16 unscoped devices.
+- Router follow-ups from PR #249 (not done): if the owned chains are absent while an away child's old address is held by another device, `apply-fw` reports `stale_selector_repair_failed` instead of `incomplete_transition_address_coverage` (still refuses); the inbound reject is kept when another child holds the old address; missing tests for a protected IPv6 claim, several rejects and the `apply-fw` path.
+- Owner call: a protected device's IPv6 address rotation can count as drift. PR #251 added tests only and no narrowing, because a stale exclusion could leave a child's device unblocked.
+- Item 8 follow-ups from PR #254: the retention guard in `rollupOnlineTime` has no test, and the read prefers a live day over a stored one even if the stored day has more coverage.
 
-Code, fix before relying on the feature:
+Owner and live hardware still needed: uninstall, fresh install of the current release, scope acceptance steps 1-9 and packet checks; the item 8 measurement spike; push receipt on the phone; the iPhone check of the iOS restyle; the owner decisions above.
 
-- Push panel: "The alert stays open in the app" can outlive the alert. The `digestEnabled` wiring in `service/src/integration-main.ts` has no test.
-
-Test gaps and small items:
-
-- Scope dispatch prune: the age condition and old `sent`/`unknown` rows are not pinned by a test; interrupted batches are never pruned.
-- The stale-response, flag-off and session-reset guards for quiet guests in `web/public/children.js` are untested.
-- `tests/fixtures/partition.py` does not recognise the attached `-kPATTERN` form and runs unfiltered.
-- `demo:all`: Ctrl-C during enrollment-token creation exits 1 with a misleading message.
-- `docs/CODEMAPS` does not list `GET /coverage`.
+Test gaps and small items: closed. Scope dispatch prune now pins the age condition and old `sent`/`unknown` rows; interrupted batches (not spent, or step not resolved) are kept on purpose as evidence and a test pins that. The quiet-guest stale-response, flag-off and new-session guards in `web/public/children.js` have browser scenarios. `tests/fixtures/partition.py` honours `-kPATTERN`. `demo:all` treats Ctrl-C during token creation as a stop. `docs/CODEMAPS/backend.md` lists `GET /coverage`.
 
 ## Live proof
 
 Operator records report a passed empty-policy rehearsal and a passed scoped one-device pilot, with restoration in both runs. See the [pilot runbook](runbooks/live-penn-pilot-v2.md#outcomes-and-recovery) for the scope and recovery criteria. The appliance deploy at `54f294f9` passed schema 17 startup and external health on 2026-11-22. These checks are separate from current router installation and packet acceptance.
 
-On 2026-12-14 an uninstall/restoration rehearsal passed on the household router, and then a permanent install passed. No children are enrolled. An earlier rehearsal attempt failed with `transition_address_changed`; it did not reproduce and its cause is unknown. Guest Wi-Fi is an explicitly unmanaged zone. [Live scope acceptance](runbooks/live-scope-service-verbs.md) and packet checks are still pending.
+On 2026-12-14 an uninstall/restoration rehearsal passed on the household router, and then a permanent install passed. No children are enrolled. An earlier rehearsal attempt failed with `transition_address_changed`; it did not reproduce and its cause is unknown. Guest Wi-Fi is an explicitly unmanaged zone. [Live scope acceptance](runbooks/live-scope-service-verbs.md) and packet checks are still pending. On that installed release scope acceptance steps 1-3 and two key confinement probes passed; steps 4-9 were not run, and `main` has since changed the release id.
 
 ### One-device MVP acceptance
 

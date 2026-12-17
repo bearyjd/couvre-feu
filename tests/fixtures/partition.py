@@ -58,6 +58,11 @@ def names_tests(argv):
     return False
 
 
+def has_filter(argv):
+    """True when -k is given, spaced (`-k PATTERN`) or attached (`-kPATTERN`)."""
+    return any(arg == '-k' or (arg.startswith('-k') and not arg.startswith('--')) for arg in argv[1:])
+
+
 def main(argv):
     """Run all tests, or one partition via --partition i/N or CF_TEST_PARTITION=i/N; --list only prints ids.
 
@@ -71,7 +76,7 @@ def main(argv):
     names = sorted(flatten_ids(unittest.defaultTestLoader.loadTestsFromModule(sys.modules['__main__'])))
     total = len(names)
     targeted = names_tests(argv)
-    if text and not targeted and '-k' not in argv:
+    if text and not targeted and not has_filter(argv):
         names = select_partition(names, *parse_partition(text))
         if not names:
             raise SystemExit(f'partition {text} selected no tests')
@@ -81,7 +86,7 @@ def main(argv):
         return
     # With module=None, unittest runs only what argv names (else it discovers './test*.py', which finds nothing
     # for these hyphenated files and exits 5, NO TESTS RAN). Unpartitioned and untargeted therefore means every id.
-    if not targeted and '-k' in argv:
+    if not targeted and has_filter(argv):
         # -k only filters while unittest loads a module (it is ignored for explicit test ids), so load the whole one.
         unittest.main(argv=argv, module=sys.modules['__main__'])
     unittest.main(argv=argv if targeted else argv + names, module=None)

@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { demoConfig } from './config.ts';
+import { bootstrapOutcome } from './demo-all-bootstrap.ts';
 // One command for the fictional demo: fake router, loopback parent service and a fresh enrollment token.
 // It starts the same two entry points as demo:router and demo:start; nothing here reaches a real router.
 const USAGE = 'Usage: npm run demo:all -- [--fresh] [jd|bryn]';
@@ -93,11 +94,10 @@ while (!await healthy()) {
     await sleep(200);
 }
 const bootstrap = spawnSync(process.execPath, [entry('./bootstrap.ts'), account], { encoding: 'utf8', env: process.env, timeout: 15_000 });
-if (bootstrap.status !== 0) {
-    const reason = /account_already_enrolled/.test(bootstrap.stderr)
-        ? `${account} is already enrolled in ${config.dataDir}. Run again with --fresh to reset the fictional demo data.`
-        : 'the enrollment token could not be created';
-    process.stderr.write(`demo:all: ${reason}\n`);
+const outcome = bootstrapOutcome(bootstrap, account, config.dataDir);
+if (outcome.kind === 'interrupted') await shutdown(0);
+if (outcome.kind === 'failed') {
+    process.stderr.write(`demo:all: ${outcome.message}\n`);
     await shutdown(1);
 }
 process.stdout.write(`\nFictional demo ready. Open ${config.origin}\nOne-use enrollment token for ${account}: ${bootstrap.stdout.trim()}\nCtrl-C stops the fake router and the service.\n`);

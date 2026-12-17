@@ -1,5 +1,7 @@
 import { readDigestPreview } from './digest-preview.ts';
 import { readDeviceCoverage } from './device-coverage.ts';
+import { parseOsControl, readOsControls, writeOsControl } from './os-controls.ts';
+import { readOnlineTime } from './online-time.ts';
 import { ChildAdmin, childrenGet, childrenPost } from './admin-children.ts';
 import { BulkOps, bulkPost } from './integration-bulk.ts';
 import { ScheduleStepUp, scheduleStepUpPost } from './integration-schedule-stepup.ts';
@@ -48,7 +50,7 @@ const STATIC: Record<string, [
     '/schedule-editor.js': ['schedule-editor.js', 'text/javascript; charset=utf-8'], '/schedule-editor.css': ['schedule-editor.css', 'text/css; charset=utf-8'],
     '/schedule-templates.js': ['schedule-templates.js', 'text/javascript; charset=utf-8'],
     '/parent-alerts.js': ['parent-alerts.js', 'text/javascript; charset=utf-8'], '/activity.js': ['activity.js', 'text/javascript; charset=utf-8'],
-    '/time-requests.js': ['time-requests.js', 'text/javascript; charset=utf-8'], '/reward-time.js': ['reward-time.js', 'text/javascript; charset=utf-8'],  '/focus-window.js': ['focus-window.js', 'text/javascript; charset=utf-8'], '/audit.js': ['audit.js', 'text/javascript; charset=utf-8'], '/install-readiness.js': ['install-readiness.js', 'text/javascript; charset=utf-8'], '/digest-preview.js': ['digest-preview.js', 'text/javascript; charset=utf-8'], '/coverage.js': ['coverage.js', 'text/javascript; charset=utf-8'], '/push-settings.js': ['push-settings.js', 'text/javascript; charset=utf-8'], '/content-filter.js': ['content-filter.js', 'text/javascript; charset=utf-8'], '/accounts.js': ['accounts.js', 'text/javascript; charset=utf-8'], '/children.js': ['children.js', 'text/javascript; charset=utf-8'], '/kids-card.js': ['kids-card.js', 'text/javascript; charset=utf-8'], '/kids-model.js': ['kids-model.js', 'text/javascript; charset=utf-8'], '/tabs.js': ['tabs.js', 'text/javascript; charset=utf-8'], '/inventory-triage.js': ['inventory-triage.js', 'text/javascript; charset=utf-8'], '/inventory-wizard.js': ['inventory-wizard.js', 'text/javascript; charset=utf-8'], '/inventory-wizard-model.js': ['inventory-wizard-model.js', 'text/javascript; charset=utf-8'], '/request.html': ['request.html', 'text/html; charset=utf-8'], '/request.js': ['request.js', 'text/javascript; charset=utf-8'],
+    '/time-requests.js': ['time-requests.js', 'text/javascript; charset=utf-8'], '/reward-time.js': ['reward-time.js', 'text/javascript; charset=utf-8'],  '/focus-window.js': ['focus-window.js', 'text/javascript; charset=utf-8'], '/audit.js': ['audit.js', 'text/javascript; charset=utf-8'], '/install-readiness.js': ['install-readiness.js', 'text/javascript; charset=utf-8'], '/digest-preview.js': ['digest-preview.js', 'text/javascript; charset=utf-8'], '/coverage.js': ['coverage.js', 'text/javascript; charset=utf-8'], '/online-time.js': ['online-time.js', 'text/javascript; charset=utf-8'], '/push-settings.js': ['push-settings.js', 'text/javascript; charset=utf-8'], '/content-filter.js': ['content-filter.js', 'text/javascript; charset=utf-8'], '/accounts.js': ['accounts.js', 'text/javascript; charset=utf-8'], '/children.js': ['children.js', 'text/javascript; charset=utf-8'], '/kids-card.js': ['kids-card.js', 'text/javascript; charset=utf-8'], '/kids-model.js': ['kids-model.js', 'text/javascript; charset=utf-8'], '/tabs.js': ['tabs.js', 'text/javascript; charset=utf-8'], '/inventory-triage.js': ['inventory-triage.js', 'text/javascript; charset=utf-8'], '/inventory-wizard.js': ['inventory-wizard.js', 'text/javascript; charset=utf-8'], '/inventory-wizard-model.js': ['inventory-wizard-model.js', 'text/javascript; charset=utf-8'], '/request.html': ['request.html', 'text/html; charset=utf-8'], '/request.js': ['request.js', 'text/javascript; charset=utf-8'],
     '/styles.css': ['styles.css', 'text/css; charset=utf-8'], '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
     '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'], '/icon.svg': ['icon.svg', 'image/svg+xml'],
     '/apple-touch-icon.png': ['apple-touch-icon.png', 'image/png'], '/pwa-update.js': ['pwa-update.js', 'text/javascript; charset=utf-8'],
@@ -151,6 +153,9 @@ export function appServer(auth: Auth, policy: PolicyAPI, config: DemoConfig, ale
         return due ? {dohListReview: {verifiedOn, dueOn}} : {};
     };
     const coverageOn = () => policy instanceof IntegrationPolicy && policy.store.config.deviceCoverage?.enabled === true;
+    const osControlsOn = () => policy instanceof IntegrationPolicy && policy.store.config.osControls?.enabled === true;
+    // Online-time estimate: real-router integration with activity polling wired, and only when the manifest turns it on (read per request).
+    const onlineTimeOn = () => policy instanceof IntegrationPolicy && activity !== undefined && policy.store.config.quota?.enabled === true;
     const automatic = (config as DemoConfig & {dispatch?: {enabled: boolean}}).dispatch?.enabled === true;
     // The bytes of index.html and the manifest as served (rewritten for the integration variant).
     const integration = provenance.source === 'real-router-integration';
@@ -379,6 +384,17 @@ export function appServer(auth: Auth, policy: PolicyAPI, config: DemoConfig, ale
                 send(response, written.status, {...provenance, ...written.body as object});
                 return;
             }
+            const osControlPath = /^\/coverage\/os-controls\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+            if (request.method === 'PUT' && osControlPath && osControlsOn()) {
+                // Flag off: like any other PUT path (405). Origin, session and CSRF first, then the strict body.
+                if (request.headers.origin !== config.origin) throw new AppError(403, 'origin_rejected');
+                const payload = await body(request);
+                const session = auth.session(sessionToken, jar.cf_browser);
+                auth.csrf(session, request.headers['x-csrf-token']);
+                writeOsControl(policy as IntegrationPolicy, session.dto.actor, osControlPath[1]!, parseOsControl(payload));
+                send(response, 200, {ok: true});
+                return;
+            }
             if (request.method === 'DELETE' && inventory && INVENTORY_LINK_PATH.test(path)) {
                 // Session and CSRF first, so an anonymous caller learns nothing about the flag; then without inventoryUi.triage this is any other DELETE (405).
                 // No body is read: the row id in the path is the whole request.
@@ -411,12 +427,22 @@ export function appServer(auth: Auth, policy: PolicyAPI, config: DemoConfig, ale
             }
             if (path === '/people') {
                 // rewardTime: one viewer-level boolean, present only when the reward route would answer for this viewer (never per child).
-                send(response, 200, {...await policy.people(session.dto.actor), ...(rewardOn(session.dto.actor) ? {rewardTime: true} : {}), ...(focusOn(session.dto.actor) ? {focusWindow: true} : {}), ...(auditOn() ? {auditLog: true} : {}), ...(coverageOn() ? {deviceCoverage: true} : {}), ...(installReadiness && session.dto.actor.role === 'admin' ? {installReadiness: true} : {}), ...dohReview(session.dto.actor)});
+                send(response, 200, {...await policy.people(session.dto.actor), ...(rewardOn(session.dto.actor) ? {rewardTime: true} : {}), ...(focusOn(session.dto.actor) ? {focusWindow: true} : {}), ...(auditOn() ? {auditLog: true} : {}), ...(coverageOn() ? {deviceCoverage: true} : {}), ...(osControlsOn() ? {osControls: true} : {}), ...(onlineTimeOn() ? {onlineTime: true} : {}), ...(installReadiness && session.dto.actor.role === 'admin' ? {installReadiness: true} : {}), ...dohReview(session.dto.actor)});
                 return;
             }
             if (path === '/coverage') {
                 if (!(policy instanceof IntegrationPolicy) || !coverageOn()) throw new AppError(404, 'route_not_found');
                 send(response, 200, readDeviceCoverage(policy, session.dto.actor));
+                return;
+            }
+            if (path === '/coverage/os-controls') {
+                if (!(policy instanceof IntegrationPolicy) || !osControlsOn()) throw new AppError(404, 'route_not_found');
+                send(response, 200, readOsControls(policy, session.dto.actor));
+                return;
+            }
+            if (path === '/online-time') {
+                if (!(policy instanceof IntegrationPolicy) || !activity || !onlineTimeOn()) throw new AppError(404, 'route_not_found');
+                send(response, 200, readOnlineTime(policy, activity, session.dto.actor));
                 return;
             }
             const childRead = childrenGet(children, session, path);

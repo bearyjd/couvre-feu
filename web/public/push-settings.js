@@ -43,7 +43,7 @@ function outcome(record) {
 function outcomeText(kind, last, retrying) {
   if (!last) return 'None recorded yet';
   if (last.sent) return `Sent to push service ${moment(last.at)}`;
-  const after = kind === 'alert' ? ' The alert stays open in the app.' : retrying ? ' It will be retried.' : '';
+  const after = kind === 'alert' ? ' Open alerts stay in the app.' : retrying ? ' It will be retried.' : '';
   return `Push failed ${moment(last.at)}.${after}`;
 }
 

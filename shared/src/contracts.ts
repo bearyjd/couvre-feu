@@ -191,6 +191,48 @@ export interface DeviceCoverageDTO {
     countersReadAt: number | null;
     children: DeviceCoverageChildDTO[];
 }
+/** One child's hand-recorded OS-control counts (GET /coverage/os-controls). Integers only; recorded + notRecorded = devices. A gap is a device with no record, no OS control, a stale check or install approval off. */
+export interface OsControlsChildDTO {
+    personId: string;
+    devices: number;
+    recorded: number;
+    notRecorded: number;
+    /** Recorded devices whose hand check is older than 90 days. */
+    stale: number;
+    noOsControl: number;
+    installApprovalOn: number;
+    dnsLocked: number;
+    byControl: {family_link: number; screen_time: number; family_safety: number; console: number; none: number};
+    gaps: number;
+}
+export interface OsControlsDTO {
+    generatedAt: number;
+    children: OsControlsChildDTO[];
+}
+/** One UTC day of a child's online-time estimate (GET /online-time). Null minutes mean unknown, never zero. */
+export interface OnlineTimeDayDTO {
+    date: string;
+    expectedMinutes: number;
+    coveredMinutes: number;
+    unknownMinutes: number;
+    coverage: 'complete' | 'partial' | 'none';
+    estimatedOnlineMinutes: number | null;
+    /** True when some minutes were unmeasured, so the real figure is at least this. */
+    atLeast: boolean;
+    possiblyUndercounted: boolean;
+    /** `live`: computed now from stored counter samples; `stored`: the kept daily total; `none`: nothing known. */
+    source: 'live' | 'stored' | 'none';
+}
+export interface OnlineTimeChildDTO { personId: string; days: OnlineTimeDayDTO[] }
+export interface OnlineTimeDTO {
+    generatedAt: number;
+    estimate: true;
+    /** Accuracy has not been measured against real use on the router. */
+    accuracy: 'unmeasured';
+    disclaimer: string;
+    retentionDays: number;
+    children: OnlineTimeChildDTO[];
+}
 export interface OperationResult extends Provenance {
     operation: OperationDTO;
     operationUrl: string;

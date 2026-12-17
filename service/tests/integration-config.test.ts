@@ -89,6 +89,19 @@ test('private manifest validates explicit real bindings, pinned public keys and 
         for (const deviceCoverage of [{enabled: 'true'}, {enabled: 1}, {}, true, null, []]) { save({...manifest, deviceCoverage}); assert.throws(() => integrationConfig(path)); }
         save({...manifest, deviceCoverage: {enabled: 'yes'}}); assert.throws(() => integrationConfig(path), /invalid_device_coverage/);
         save({...manifest, deviceCoverage: {enabled: true, extra: 1}}); assert.throws(() => integrationConfig(path));
+        // bypassDetection (PRP-006 C5): absent is OFF; strict {enabled: boolean}.
+        assert.equal(c.bypassDetection, undefined);
+        for (const enabled of [true, false]) { save({...manifest, bypassDetection: {enabled}}); assert.deepEqual(integrationConfig(path).bypassDetection, {enabled}); }
+        for (const bypassDetection of [{enabled: 'true'}, {enabled: 1}, {}, true, null, [], {enabled: true, extra: 1}]) { save({...manifest, bypassDetection}); assert.throws(() => integrationConfig(path), /invalid_bypass_detection|invalid/); }
+        // osControls (ROADMAP item 13): absent is OFF; strict {enabled: boolean}.
+        assert.equal(c.osControls, undefined);
+        for (const enabled of [true, false]) { save({...manifest, osControls: {enabled}}); assert.deepEqual(integrationConfig(path).osControls, {enabled}); }
+        for (const osControls of [{enabled: 'true'}, {enabled: 1}, {}, {enabled: true, extra: 1}, true, null, []]) { save({...manifest, osControls}); assert.throws(() => integrationConfig(path)); }
+        // quota (ROADMAP item 8, online-time estimate): absent is OFF; strict {enabled: boolean}; no limit or enforcement keys exist.
+        assert.equal(c.quota, undefined);
+        for (const enabled of [true, false]) { save({...manifest, quota: {enabled}}); assert.deepEqual(integrationConfig(path).quota, {enabled}); }
+        for (const quota of [{enabled: 'true'}, {enabled: 1}, {}, true, null, [], {enabled: true, limitMinutes: 60}, {enabled: true, autoPause: true}]) { save({...manifest, quota}); assert.throws(() => integrationConfig(path)); }
+        save({...manifest, quota: {enabled: 'yes'}}); assert.throws(() => integrationConfig(path), /invalid_quota/);
         // rewardTime (F4): absent is OFF; strict {enabled: boolean}.
         assert.equal(c.rewardTime, undefined, 'reward time is off unless explicitly enabled');
         for (const enabled of [true, false]) { save({...manifest, rewardTime: {enabled}}); assert.deepEqual(integrationConfig(path).rewardTime, {enabled}); }

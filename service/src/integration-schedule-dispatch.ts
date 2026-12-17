@@ -9,7 +9,7 @@ import type { ScopeTracker } from './integration-scope.ts';
 import { routerScopeOf } from './integration-config.ts';
 import { validateManagedPolicy, withoutProtectedGuests } from './integration-children.ts';
 import { RouterTransportError } from './router-transport.ts';
-import type { AsyncRouter, FrozenInvocation } from './router-transport.ts';
+import type { AsyncRouter, FrozenInvocation, MayResend } from './router-transport.ts';
 import { schedulesInDatabase } from './integration-schedule-store.ts';
 import { scheduleSeam } from './integration-schedule-settle.ts';
 import type { ScheduleDecision } from './integration-schedule-settle.ts';
@@ -22,7 +22,10 @@ import { withFixedErrorCodes } from './integration-router-codes.ts';
  * The transport keeps the normalized observation even when ownership fails; settlement decides from digest-bound fields only; the
  * observation is published only if main's full ownership check passes against the committed rows (after any promotion).
  */
-export interface ScheduleWorker { store: IntegrationStore; router: AsyncRouter; now: () => number; activity: ActivityStore; scope: ScopeTracker }
+export interface ScheduleWorker {
+    store: IntegrationStore; router: AsyncRouter; now: () => number; activity: ActivityStore; scope: ScopeTracker;
+    ownsNeverSent(token: string, epoch: number, invocation: FrozenInvocation, failure: RouterTransportError | null): boolean;
+}
 const STALE_SECONDS = 30;
 
 /** Flag on and the active operation is a schedule operation. Flag off: false without reading the operation. */
@@ -38,12 +41,12 @@ export function lateScheduleApply(store: IntegrationStore, o: RPCObservation): b
     if (!op || !isScheduleAction(op.action) || !['failed', 'conflict'].includes(op.state)) return false;
     try { validateManagedPolicy(o.acceptedPolicy, store.config, store); return false; } catch { return true; }
 }
-export async function runScheduleDispatch(w: ScheduleWorker, batchId: string, token: string, epoch: number, invocation: FrozenInvocation): Promise<void> {
+export async function runScheduleDispatch(w: ScheduleWorker, batchId: string, token: string, epoch: number, invocation: FrozenInvocation, mayResend: MayResend): Promise<void> {
     let o: RPCObservation | null = null, failure: RouterTransportError | null = null;
     try {
         if (w.store.db.isTransaction) throw new Error('network_inside_transaction');
         // The generation is read from the format-checked reply first: a new generation answers to its own manifest, not to the old floor.
-        const config = w.store.config, raw = normalizeObservation(await w.router.invoke(invocation), FORMAT_ONLY);
+        const config = w.store.config, raw = normalizeObservation(await w.router.invoke(invocation, mayResend), FORMAT_ONLY);
         if (raw.generation !== config.router.generation) throw new RouterTransportError('router_generation_changed');
         const seen = normalizeObservation(raw, {protectedMacs: config.protectedMacs, floor: routerScopeOf(config)});
         normalizePolicy(withoutProtectedGuests(seen.acceptedPolicy, config.protectedMacs), config.protectedMacs);
@@ -87,7 +90,14 @@ export function finishSchedule(w: ScheduleWorker, batchId: string, token: string
     store.transaction(() => {
         try {
             const s = store.integrationState(), step = store.get<{claim_token: string; state: string; lease_until: number}>('SELECT claim_token,state,lease_until FROM dispatch_steps WHERE batch_id=? AND ordinal=1', batchId);
-            if (!step || step.claim_token !== token || step.state !== 'consumed' || s.dispatch_epoch !== epoch || s.generation !== store.config.router.generation || s.dispatch_stopped || step.lease_until < w.now()) return;
+            if (!step || step.claim_token !== token || step.state !== 'consumed' || s.dispatch_epoch !== epoch || s.generation !== store.config.router.generation || s.dispatch_stopped || step.lease_until < w.now()) {
+                // A fenced claim still records that its apply never ran (IntegrationWorker.settleNeverSent); a schedule settles by its own table.
+                if (w.ownsNeverSent(token, epoch, invocation, failure)) {
+                    settle(w, invocation, null, failure);
+                    store.run("UPDATE dispatch_steps SET state='resolved' WHERE claim_token=?", token);
+                }
+                return;
+            }
             // Only a failed WRITE leaves its step uncertain. A read has no remote effect: its step is resolved and the failure stays in
             // observation_error, so a lingering read step never blocks a rebind that a later confirmation allows.
             store.run('UPDATE dispatch_steps SET state=? WHERE batch_id=? AND ordinal=1 AND claim_token=?', failure && invocation.kind === 'apply' ? 'uncertain' : 'resolved', batchId, token);
