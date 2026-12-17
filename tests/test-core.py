@@ -2848,6 +2848,24 @@ class InstalledPackageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_restored(fixture, original)
 
+    def test_uninstall_accepts_a_stale_ipv6_copy_once_and_refuses_it_twice(self):
+        # The copy can name the slot that is no longer owned; only the exact-copy rule, not the snapshot allow-list, accepts that.
+        for doubled in (False, True):
+            with self.subTest(doubled=doubled):
+                fixture = self.fresh_fixture()
+                install = self.package_command(fixture, "install.sh", "--activate", "--protect", PROTECTED)
+                self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
+                tables = self.mirror_nat_into_ipv6(fixture)
+                nat = tables["ip6tables"]["nat"]
+                nat["cf_dns"] = [["-m", "comment", "--comment", "cf:v2", "-j", "cf2_b_d"]] * (2 if doubled else 1)
+                fixture.update_backend(tables=tables)
+                result = self.package_command(fixture, "uninstall.sh")
+                if doubled:
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("foreign_object_reference", result.stdout + result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_uninstall_still_refuses_other_ipv6_references_to_the_dns_chains(self):
         slot = "a"
         cases = {
