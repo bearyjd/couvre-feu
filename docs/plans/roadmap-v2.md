@@ -45,7 +45,7 @@ These are not re-planned here, only placed. Source: ROADMAP.md.
 - The push sender sets `Click` to `origin + '/'` (service/src/push-sender.ts). There is no deep link today.
 - `hiddenAlerts` (service/src/http.ts) hides `time_request_pending` from actors who may not decide. Any "N waiting" count must use the same rule.
 - The child page (web/public/request.js) has `approved` copy showing an absolute clock time. `RequestState` already includes `approving`, but `describe()` in request.js has no case for it (it falls to the default "Choose how much time" text); confirm what the status endpoint returns while approving before 5.2 is scoped. The ROADMAP already records that the child "starting..." copy was not part of F3/PR #94.
-- D3 held-until-morning for `time_request_pending` is **not built**. ROADMAP says alert pushes have no quiet-hours check today. The bedtime dead end below is a design risk of Phase 2 step 2, not current behaviour.
+- D3 held-until-morning is **already built and merged** (#201, #207): `HELD_KINDS` in service/src/push-runtime.ts holds `time_request_pending` and `repeated_blocked_attempts` from 21:00 to 07:00 New York, and `GET /push/settings` exposes `quietHours` and `heldKinds`. ROADMAP table row 4 says so. The sentence in the ROADMAP decisions section that says alert pushes have no quiet-hours check today (about line 220) is stale and contradicts row 4; it should be corrected separately. Push is still off and unverified on the phone, so the bedtime dead end below is current behaviour of the code as soon as push is enabled, not a hypothetical.
 - The weekly counts-only digest is **already built** (B7, `digest.enabled`, admins only, Sunday 18:00, requests, grants and pauses, plus a C4 blocked-lookup line). Delivery is self-hosted ntfy. Email is not in any owner decision.
 
 ## 5. Proposed changes
@@ -78,7 +78,8 @@ Categories: **A** client or copy only; **B** needs a service contract change; **
 - Canned reason chips (no stored text) need a privacy review. Proposal RD5 below.
 
 ### 5.6 Quiet-hours handling of requests (C, RD1)
-- Decide **before** building the D3 hold list, not as a patch to it.
+- This changes **built** D3 behaviour (the hold list exists), so it needs the owner's decision before push is enabled for real use.
+- Today a request made at 22:00 is held by D3, and the `time_request_pending` alert is derived from unanswered requests, so by 07:00 the request has lapsed (TTL 15 minutes) and there is nothing left to push.
 - The earlier idea "hold, then send a 07:00 push" does not work: a request made at 22:00 expires at 22:15 and nothing is left to point to at 07:00 unless the TTL is extended overnight, which also raises the risk of a stale request being granted hours later.
 - Options: (a) per-parent opt-in to push `time_request_pending` at night (honest, no TTL change); (b) keep D3 and change child copy to "Ask a parent in the morning" at night instead of "Nobody answered in time". Minimum proposed: (b) copy, plus (a) as opt-in. A TTL extension is a separate, larger change and not recommended.
 
@@ -112,7 +113,7 @@ Categories: **A** client or copy only; **B** needs a service contract change; **
 | 5.3 | none beyond flags; concurrency test |
 | 5.4 | owner sign-off; live focus and reward tests |
 | 5.5 | privacy review for chips; dependency review for QR |
-| 5.6 | RD1 before Phase 2 step 2 |
+| 5.6 | RD1 before push is enabled for real use |
 | 5.9 | completed audit; allowance code check |
 | 5.10 | Phase 4 router release, C0 probe approval |
 
@@ -121,7 +122,7 @@ Global gate: Phase 0 and the scoped grant, reward and focus live tests.
 ## 7. Order
 
 1. Phase 0 live proof (Section 2). Nothing below changes what must come first.
-2. RD1 owner decision, asked now so Phase 2 step 2 is built correctly.
+2. RD1 owner decision, asked now because D3's hold is already built and push is not yet enabled.
 3. Re-audit schedule editor and read the child status states (small, unblocks 5.2 and 5.9).
 4. 5.3 and 5.5 (client only), then 5.1 once push receipt is proven, then 5.2.
 5. 5.4 after owner sign-off; 5.9 after audit.
@@ -137,7 +138,7 @@ Proposed, to be agreed with the owner. Audit rows can supply most of this data c
 
 ## 9. Proposed owner decisions (RD prefix)
 
-- **RD1**: quiet-hours handling of `time_request_pending` (touches D3). Recommend (b) copy plus (a) opt-in; no TTL extension.
+- **RD1**: quiet-hours handling of `time_request_pending` (changes built D3 behaviour). Recommend (b) copy plus (a) opt-in; no TTL extension.
 - **RD2**: whether "End focus" on a request card is acceptable given F5.
 - **RD3**: confirm dropping escalation in favour of the runbook order and "Ask a parent directly" copy.
 - **RD4**: standing allowance or auto-approve: whether to build it at all. If yes, only after live grant proof and a clean owner-only week, with the 60-minute cap and audit rows. Not recommended before then.
