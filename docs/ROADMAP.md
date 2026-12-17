@@ -217,7 +217,7 @@ The B7 service backend (#118) is merged behind `push.enabled` and `digest.enable
 
 ### Decisions only the owner can make
 
-On 2026-11-24 the owner accepted every recommendation in the decision briefs D1 to D9; they are recorded in the rows below and the briefs were removed. Decided means the choice is made, not that the feature exists or is verified on the router. D3 changes behaviour: alert pushes have no quiet-hours check today, so the held-until-morning list is new work for Phase 2 step 2.
+On 2026-11-24 the owner accepted every recommendation in the decision briefs D1 to D9; they are recorded in the rows below and the briefs were removed. Decided means the choice is made, not that the feature exists or is verified on the router. D3 changes behaviour: low-urgency alert pushes (`time_request_pending`, `repeated_blocked_attempts`) are held from 21:00 to 07:00 New York (`HELD_KINDS` in `service/src/push-runtime.ts`); every other kind pushes at any hour. Built behind `push.enabled` (off; unverified on this router).
 
 Asked per phase, not all up front. Already decided (do not re-ask): ask-for-time 60 min cap, no daily limit, lifts pauses and schedules, pause wins; schedule editors, step-up only on loosening/deleting, Extra time/Skip tonight = allowance with the 60 min cap, merge before live proof behind a flag.
 
