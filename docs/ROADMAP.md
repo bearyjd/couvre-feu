@@ -4,6 +4,8 @@ Updated 2026-12-15. The planned additions date to 2026-10-27, with items 11–13
 
 As of 2026-12-14: an uninstall/restoration rehearsal passed and then a permanent install passed on the household router. No children are enrolled. [Live scope acceptance](runbooks/live-scope-service-verbs.md) and packet checks are pending, so none of the planned additions below is verified on this router. The installed router release (from 2026-12-14) is older than `main`: PR #245 and PR #249 (a blocked child's away address released from inbound reject) changed the release id, so upgrading means uninstall, a fresh install, then scope acceptance from step 1. On the installed release, scope acceptance steps 1-3 and two key confinement probes passed; steps 4-9 were not run. Nothing else is live-verified. Guest Wi-Fi is an explicitly [unmanaged zone](runbooks/router-admission-facts.md#guest-wi-fi-is-an-unmanaged-zone-glinet-profile-only).
 
+Proposal for the remaining work and low-friction UX changes, for owner review: [Roadmap v2 plan](plans/roadmap-v2.md).
+
 ## Planned additions at a glance
 
 Ten additions picked from the comparable-products research (PR #90), plus three content-filtering items (11-13, [PRP-006](prp/PRP-006-content-filtering.md), owner decision 2026-11-08), phased in. Items 11-13 use PRP-006's own phases A-C, separate from Phases 0-5. Details, owner decisions and rules: [Planned additions](#planned-additions) and [Plan](#plan).
