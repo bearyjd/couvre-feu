@@ -161,7 +161,7 @@ cf_rpc_main() {
     [ -n "$CF_GENERATION" ] || { cf_fail rpc_disabled;cf_rpc_reject;return 1; }
     CF_RPC_REQUIRE_RUNTIME=1
     cf_lock || { cf_rpc_reject;return 1; }
-    cf_install_gate "$cf_action" && cf_control_dirs && cf_state_load && cf_clock && cf_protected_valid && cf_policy_safe || { cf_rpc_reject;return 1; }
+    cf_install_gate "$cf_action" && cf_control_dirs && cf_state_load && cf_clock && cf_protected_valid && cf_policy_safe stored || { cf_rpc_reject;return 1; }
     [ -n "$CF_GENERATION" ] || { cf_fail rpc_disabled;cf_rpc_reject;return 1; }
     CF_SCOPE_PIN=$CF_SCOPE_SHA
     if [ "$cf_action" = rpc-status ];then cf_rpc_response;return $?;fi

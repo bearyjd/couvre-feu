@@ -30,6 +30,34 @@ cf_schedule_rows() {
     $1=="P"&&$3!="-"{mac[$2]=mac[$2] " " $3}
     $1=="S"{s=secs($5);e=secs($6);n=split(mac[$2],a," ");for(i=1;i<=n;i++)if(a[i]!=""){if(s<e)emit($2,a[i],$4,s,e-1);else{emit($2,a[i],$4,s,86399);if(e>0)emit($2,a[i],rotate($4),0,e-1)}}}'
 }
+# Guest profile: unassigned devices the policy names get internet only. Matched by source MAC, so no address attribution is
+# needed; protected MACs never appear here (cf_policy_safe refuses a new policy that lists one, and cf_guest_macs leaves one out of a stored policy). Only traffic the router itself routes or
+# receives is filtered: frames switched between two br-lan devices never reach iptables.
+CF_PRIVATE4='10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16'
+CF_PRIVATE6='fc00::/7 fe80::/10'
+cf_guest_macs() {
+    # A protected MAC is never a guest, even when an old stored policy still lists it: protection wins.
+    printf '%s\n' "$CF_POLICY" | awk -F '\t' -v now="${CF_PREPARED_EPOCH:-$CF_EXPIRY_NOW}" 'NR==FNR{protected[$1]=1;next}$1=="GUEST"&&!protected[$2]&&($3==0||$3+0>now+0){print $2}' "$CF_PROTECTED" - | sort -u
+}
+cf_guest_plan() {
+    cf_gu_family=$1
+    cf_gu_macs=$(cf_guest_macs) || return 1
+    if [ "$cf_gu_family" = 4 ];then cf_gu_private=$CF_PRIVATE4;cf_gu_dhcp=67;else cf_gu_private=$CF_PRIVATE6;cf_gu_dhcp=547;fi
+    for cf_gu_mac in $cf_gu_macs;do
+        # Keep "-o br-lan" and "-d" in separate rules: together they look like a reverse address rule to cf_stale_plan.
+        printf '%s\tfilter\tcf_fwd\t-i br-lan -o br-lan -m mac --mac-source %s -m comment --comment cf:v1 -j REJECT\n' "$cf_gu_family" "$cf_gu_mac"
+        for cf_gu_net in $cf_gu_private;do
+            printf '%s\tfilter\tcf_fwd\t-i br-lan -d %s -m mac --mac-source %s -m comment --comment cf:v1 -j REJECT\n' "$cf_gu_family" "$cf_gu_net" "$cf_gu_mac"
+        done
+        # RETURN (never ACCEPT) leaves DNS and DHCP to the router's own rules; everything else addressed to the router is refused.
+        for cf_gu_allow in 'udp --dport 53' 'tcp --dport 53' "udp --dport $cf_gu_dhcp";do
+            printf '%s\tfilter\tcf_input\t-i br-lan -m mac --mac-source %s -p %s -m comment --comment cf:v1 -j RETURN\n' "$cf_gu_family" "$cf_gu_mac" "$cf_gu_allow"
+        done
+        # Neighbour discovery: without it an IPv6 guest cannot even find its gateway.
+        [ "$cf_gu_family" = 4 ] || printf '6\tfilter\tcf_input\t-i br-lan -m mac --mac-source %s -p ipv6-icmp -m comment --comment cf:v1 -j RETURN\n' "$cf_gu_mac"
+        printf '%s\tfilter\tcf_input\t-i br-lan -m mac --mac-source %s -m comment --comment cf:v1 -j REJECT\n' "$cf_gu_family" "$cf_gu_mac"
+    done
+}
 cf_policy_plan() {
     cf_network || return 1
     cf_specs=$(cf_schedule_specs) || return 1
@@ -37,6 +65,7 @@ cf_policy_plan() {
 
     cf_plan_paused=$(cf_effective_macs)
     for cf_family in 4 6; do
+        cf_guest_plan "$cf_family" || return 1
         # Explicit protected destination exclusions precede every inbound curfew rule.
         printf '%s\n' "$cf_plan_pairs" | awk -F '\t' -v family="$cf_family" '$1=="PROTECTED"&&((index($2,":")>0)==(family==6)){printf "%s\tfilter\tcf_fwd\t-o br-lan -d %s -m comment --comment cf:v1 -j RETURN\n",family,$2}'
         printf '%s\n' "$cf_plan_pairs" | awk -F '\t' -v family="$cf_family" -v paused="$cf_plan_paused" 'BEGIN{n=split(paused,a,"\n");for(i=1;i<=n;i++)p[a[i]]=1}NF==2&&p[$2]&&((index($1,":")>0)==(family==6)){printf "%s\tfilter\tcf_fwd\t-o br-lan -d %s -m comment --comment cf:v1 -j REJECT\n",family,$1}'
@@ -89,7 +118,8 @@ cf_owned_bindings() {
 }
 cf_effective_digest() {
     # Fresh address/protection evidence also invalidates unchanged reconciliation.
-    { printf '%s\n' "$CF_DIGEST";cf_boot_id;cf_effective_macs;printf '%s\n' "$CF_EXPECTED";printf '%s\n' "$CF_ADDRESS_DATA" | cf_owned_bindings "$(cf_kids)";sha256sum "$CF_PROTECTED"; } | sha256sum | awk '{print $1}'
+    # cf_guest_macs prints nothing without guests, so their absence leaves the digest as before.
+    { printf '%s\n' "$CF_DIGEST";cf_boot_id;cf_effective_macs;cf_guest_macs;printf '%s\n' "$CF_EXPECTED";printf '%s\n' "$CF_ADDRESS_DATA" | cf_owned_bindings "$(cf_kids)";sha256sum "$CF_PROTECTED"; } | sha256sum | awk '{print $1}'
 }
 cf_table() {
     cf_t_family=$1;shift
@@ -340,8 +370,10 @@ cf_cleanup_verify() {
     cf_cleanup_saved=$(awk 'NR==1{if($0!="CLEANUP 1")exit 2;next}$1!~/^(CHAIN|RULE|IPSET)$/{exit 2}{print}' "$CF_RUNTIME/firewall.cleanup") || { cf_fail unsafe_cleanup_intent;return 1; }
     cf_cleanup_now=$(cf_cleanup_inventory) || { cf_fail cleanup_inspection_failed;return 1; }
     # Each approved object may remain unchanged, be flushed, or be absent. No additions.
-    printf '%s\n' "$cf_cleanup_now" | awk -v saved="$cf_cleanup_saved" '
-    BEGIN{n=split(saved,a,"\n");for(i=1;i<=n;i++){split(a[i],b," ");if(b[1]=="CHAIN"||b[1]=="RULE")k=b[2] " " b[3] " " b[4];else if(b[1]=="IPSET")k="set " b[2];else exit 2;old[k]=old[k] a[i] "\n"}}
+    # Rule bodies reach awk on stdin, here and below: Linux caps one exec argument at 131072 bytes, less than a large policy
+    # needs. A lone "=" line ends each list; no inventory or rule line is one.
+    printf '%s\n' "$cf_cleanup_saved" = "$cf_cleanup_now" | awk '
+    !listed{if($0=="=")listed=1;else if(NF){if($1=="CHAIN"||$1=="RULE")k=$2 " " $3 " " $4;else if($1=="IPSET")k="set " $2;else exit 2;old[k]=old[k] $0 "\n"}next}
     $1=="CLEANUP"{next}
     $1=="CHAIN"||$1=="RULE"{k=$2 " " $3 " " $4;now[k]=now[k] $0 "\n";if($1=="CHAIN")empty[k]=$0 "\n";next}
     $1=="IPSET"{k="set " $2;now[k]=now[k] $0 "\n";next}
@@ -498,9 +530,9 @@ cf_transition_inventory_check() {
     cf_tic_after=$(printf '%s\n' "$CF_TRANSITION" | awk '/^AFTER /{sub(/^AFTER /,"");print}' | cf_snapshot_canon)
     # Only exactly recorded chain bodies, ordered staging prefixes and complete
     # dispatch targets can survive a crash. Foreign additions never authorize cleanup.
-    printf '%s' "$cf_tic_current" | awk -v before="$cf_tic_before" -v repaired="$cf_tic_repaired" -v repair_before="$cf_tic_repair_before" -v after="$cf_tic_after" -v slot="$CF_SLOT" -v phase="$(printf '%s\n' "$CF_TRANSITION" | awk '$1=="PHASE"{print $2}')" '
+    { printf '%s\n' "$cf_tic_before" = "$cf_tic_after" = "$cf_tic_repaired" = "$cf_tic_repair_before" =;printf '%s' "$cf_tic_current"; } | awk -v slot="$CF_SLOT" -v phase="$(printf '%s\n' "$CF_TRANSITION" | awk '$1=="PHASE"{print $2}')" '
     function key(line,a){split(line,a," ");if(a[1]=="RULE")return "chain " a[2] " " a[3] " " a[4];if(a[1]=="SETDEF"||a[1]=="SET")return "set " a[2];return ""}
-    BEGIN{n=split(before,a,"\n");for(i=1;i<=n;i++){k=key(a[i]);if(k!="")old[k]=old[k] a[i] "\n"}n=split(after,a,"\n");for(i=1;i<=n;i++){k=key(a[i]);if(k!="")new[k]=new[k] a[i] "\n"}n=split(repaired,a,"\n");for(i=1;i<=n;i++){k=key(a[i]);if(k!="")fix[k]=fix[k] a[i] "\n"}n=split(repair_before,a,"\n");for(i=1;i<=n;i++){k=key(a[i]);if(k!="")pre[k]=pre[k] a[i] "\n"}}
+    part<4{if($0=="="){part++;next}k=key($0);if(k!=""){if(part==0)old[k]=old[k] $0 "\n";else if(part==1)new[k]=new[k] $0 "\n";else if(part==2)fix[k]=fix[k] $0 "\n";else pre[k]=pre[k] $0 "\n"}next}
     $1=="SCHEDULE"{next}
     {k=key($0);if(k=="")exit 2;now[k]=now[k] $0 "\n";if($1=="RULE")rules++
         if($1=="RULE"&&$4~/^(cf_fwd|cf_input|cf_dns)$/)for(i=5;i<NF;i++)if(($i=="-j"||$i=="-g")&&$(i+1)~("^cf2_" slot "_[figd]$"))reachable=1}
@@ -537,8 +569,8 @@ cf_reference_guard_v2() {
     for cf_rg_f in 4 6;do
         for cf_rg_t in filter nat mangle raw;do
             cf_rg_lines=$(cf_table "$cf_rg_f" -t "$cf_rg_t" -S) || { cf_fail reference_inspection_failed;return 1; }
-            printf '%s\n' "$cf_rg_lines" | cf_normal_rules | awk -v allowed="$cf_rg_allowed" -v slot="$CF_SLOT" -v t="$cf_rg_t" -v f="$cf_rg_f" '
-            BEGIN{n=split(allowed,a,"\n");for(i=1;i<=n;i++)ok[a[i]]=1}
+            { printf '%s\n' "$cf_rg_allowed" =;printf '%s\n' "$cf_rg_lines" | cf_normal_rules; } | awk -v slot="$CF_SLOT" -v t="$cf_rg_t" -v f="$cf_rg_f" '
+            !listed{if($0=="=")listed=1;else ok[$0]=1;next}
             $1=="-A"{owned=($2~/^(cf_fwd|cf_input|cf_dns|cf2_[ab]_[figd])$/)
                 ref=0;for(i=3;i<NF;i++)if(($i=="-j"||$i=="-g")&&$(i+1)~/^(cf_fwd|cf_input|cf_dns|cf2_[ab]_[figd])$/||$i=="--match-set"&&$(i+1)~/^cf2_[ab]_(k|p|d4|d6|u)$/)ref=1
                 if(!ref)next
@@ -642,8 +674,8 @@ cf_transition_repair_evidence() {
     cf_te_plan=$(printf '%s\n' "$cf_te_unsafe" | awk '{f=$2;t=$3;c=$4;sub(/^RULE [^ ]+ [^ ]+ [^ ]+ -A [^ ]+ /,"");print f "\t" t "\t" c "\t" $0}')
     # Persist exact before/after one-effect witnesses before removing unsafe
     # selectors. Recovery never repopulates them from an obsolete old plan.
-    cf_te_records=$(printf '%s\n' "$CF_TRANSITION" | awk -v unsafe="$cf_te_unsafe" '
-    BEGIN{n=split(unsafe,a,"\n");for(i=1;i<=n;i++)drop[a[i]]=1}
+    cf_te_records=$(printf '%s\n' "$cf_te_unsafe" = "$CF_TRANSITION" | awk '
+    !listed{if($0=="=")listed=1;else drop[$0]=1;next}
     $1=="ADDRESS"||$1=="REPAIR"||$1=="REPAIR_BEFORE"{next}
     $1=="AFTER"{line=$0;sub(/^AFTER /,"",line);if(drop[line])next}
     {print}')
@@ -672,7 +704,7 @@ cf_stale_plan() {
     BEGIN{n=split(kids,a,"\n");for(i=1;i<=n;i++)m[a[i]]=1;n=split(fresh,a,"\n");for(i=1;i<=n;i++){split(a[i],b,"\t");if(b[2] in m)safe[b[1]]=1}}
     $1=="RULE"&&$4~/^cf2_[ab]_f$/&&$5=="-A"{ip="";reverse=0;reject=0;for(i=7;i<NF;i++){if($i=="-d")ip=$(i+1);if($i=="-o"&&$(i+1)=="br-lan")reverse=1;if($i=="-j"&&$(i+1)=="REJECT")reject=1}if(reverse&&reject&&ip!=""&&!safe[ip]){f=$2;t=$3;c=$4;sub(/^RULE [^ ]+ [^ ]+ [^ ]+ -A [^ ]+ /,"");print f "\t" t "\t" c "\t" $0}}')
     cf_sp_removed=$(cf_inventory_plan "$CF_REPAIR" | awk '$5=="-A"{print}')
-    CF_REPAIRED=$(printf '%s\n' "$CF_BEFORE" | awk -v removed="$cf_sp_removed" 'BEGIN{n=split(removed,a,"\n");for(i=1;i<=n;i++)drop[a[i]]=1}!drop[$0]{print}')
+    CF_REPAIRED=$(printf '%s\n' "$cf_sp_removed" = "$CF_BEFORE" | awk '!listed{if($0=="=")listed=1;else drop[$0]=1;next}!drop[$0]{print}')
 }
 cf_stale_repair() {
     cf_sr_plan=$(printf '%s\n' "$CF_TRANSITION" | awk '/^REPAIR\t/{sub(/^REPAIR\t/,"");print}')
@@ -759,7 +791,7 @@ cf_build_plan() {
         cf_bp_actual=$(cf_dispatch_rules "$cf_bp_f" "$cf_bp_t" "$cf_bp_c") || return 1
         cf_bp_desired=$(printf '%s\n' "$cf_bp_plan" | awk -F '\t' -v f="$cf_bp_f" -v t="$cf_bp_t" -v c="$cf_bp_c" '$1==f&&$2==t&&$3==c{print "-A " c " " $4}' | cf_normal_rules)
         # Resume only an exact recorded ordered prefix; never flush a chain.
-        printf '%s\n' "$cf_bp_actual" | awk -v expected="$cf_bp_desired" 'BEGIN{n=split(expected,a,"\n")}NF{if($0!=a[++i])exit 1}' || { cf_fail staged_chain_drift;return 1; }
+        printf '%s\n' "$cf_bp_desired" = "$cf_bp_actual" | awk '!listed{if($0=="=")listed=1;else a[++n]=$0;next}NF{if($0!=a[++i])exit 1}' || { cf_fail staged_chain_drift;return 1; }
         cf_bp_count=$(printf '%s\n' "$cf_bp_actual" | awk 'NF{n++}END{print n+0}')
         cf_bp_missing=$(printf '%s\n' "$cf_bp_plan" | awk -F '\t' -v f="$cf_bp_f" -v t="$cf_bp_t" -v c="$cf_bp_c" -v n="$cf_bp_count" '$1==f&&$2==t&&$3==c{if(++i>n)print $4}')
         while IFS= read -r cf_bp_add;do
@@ -805,7 +837,7 @@ cf_transition_prepare() {
         cf_tp_now=$(printf '%s\n' "$CF_BEFORE" | awk '$1!="SCHEDULE"{print}')
         cf_tp_old=$(printf '%s\n' "$cf_tp_saved" | awk '$1!="SCHEDULE"{print}')
         # A complete absent kernel is degraded restoration, never continuity evidence.
-        [ "$cf_tp_now" = "$cf_tp_old" ] || printf '%s\n' "$cf_tp_now" | awk -v known="$cf_tp_old" 'BEGIN{n=split(known,a,"\n");for(i=1;i<=n;i++)ok[a[i]]=1}NF&&!ok[$0]{exit 1}' || { cf_fail owned_rule_drift;return 1; }
+        [ "$cf_tp_now" = "$cf_tp_old" ] || printf '%s\n' "$cf_tp_old" = "$cf_tp_now" | awk '!listed{if($0=="=")listed=1;else ok[$0]=1;next}NF&&!ok[$0]{exit 1}' || { cf_fail owned_rule_drift;return 1; }
     fi
     if ! cf_transition_identity;then
         # Scheduled reconciliation only; the refusal itself stands either way.

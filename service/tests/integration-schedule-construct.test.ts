@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { RouterTransportError } from '../src/router-transport.ts';
 import { policyDigest } from '../../shared/src/router-rpc.ts';
 import { PRE_WRITE_ROUTER_CODES } from '../src/integration-router-codes.ts';
+import { admitSchedule } from '../src/integration-schedule-admit.ts';
 import { actor } from './fixtures/integration.ts';
 import { PEER_MAC, PILOT_MAC, active, applies, apply, applyLease, at, audits, committed, cross, edit, editId, night, op, openSteps, operations, plain,
     rebind, receipt, routerChange, rpcPhase, sequence, sha, study, token, world } from './fixtures/schedule-settle.ts';
@@ -187,4 +188,18 @@ test('T20 DoH: a schedule edit never reconciles the static DoH list, with dnsHar
             assert.deepEqual(committed(f), [night]);
         } finally { f.cleanup(); }
     }
+});
+test('T-guest admission: a guest the router holds that has since become protected does not make the schedule edit inadmissible', async () => {
+    const f = world(true), GUEST = '02:00:5e:00:00:01';
+    try {
+        await f.observe();
+        routerChange(f, () => ({guests: [{mac: GUEST, until: 0}]}));
+        f.config.protectedMacs = [...f.config.protectedMacs, GUEST];
+        f.advance(5); await f.observe();
+        const id = editId(f, [night]);
+        assert.ok(JSON.parse(op(f, id).base_json).guests, 'the stored base still lists the protected guest');
+        assert.ok(admitSchedule(f.store, op(f, id)), 'admission rebuilds from the base without it, as queue() did');
+        await apply(f, id);
+        assert.equal(op(f, id).state, 'confirmed'); assert.deepEqual(committed(f), [night]);
+    } finally { f.cleanup(); }
 });

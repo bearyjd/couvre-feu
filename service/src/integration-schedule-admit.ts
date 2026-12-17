@@ -5,7 +5,7 @@ import { normalizePolicy } from '../../shared/src/router-schema.ts';
 import type { Schedule } from '../../shared/src/router-schema.ts';
 import type { IntegrationStore } from './integration-db.ts';
 import type { IntegrationOperation } from './integration-policy.ts';
-import { childrenSeam } from './integration-children.ts';
+import { childrenSeam, withoutProtectedGuests } from './integration-children.ts';
 import { MAX_WINDOWS_PER_CHILD, schedulesInDatabase } from './integration-schedule-store.ts';
 import { scheduleSeam } from './integration-schedule-settle.ts';
 import type { ScheduleCode } from './integration-schedule-settle.ts';
@@ -36,7 +36,8 @@ export function admitSchedule(store: IntegrationStore, op: IntegrationOperation)
         if (request.action !== op.action || request.person !== op.person_id || !Array.isArray(request.windows) || request.windows.length > MAX_WINDOWS_PER_CHILD) return null;
         if (request.windows.some(w => w.person !== op.person_id)) return null;
         // No static DoH reconciliation: queue() copies DoH from the base for every schedule action, so the rebuild does too.
-        const rebuilt = childrenSeam.withScheduleWindows(base, config, op.person_id, request.windows);
+        // queue() builds from the base without protected guests (a MAC protected after the router took it as a guest); the digest check above stays on the raw base.
+        const rebuilt = childrenSeam.withScheduleWindows(withoutProtectedGuests(base, config.protectedMacs), config, op.person_id, request.windows);
         if (policyDigest(rebuilt) !== policyDigest(e.policy)) return null;
         if (e.policy.schedules.length > 0 && !config.scheduleClock) return null;
         const kinds = admitWindowKinds(store, op.id, op.request_json, request, request.windows);

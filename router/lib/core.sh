@@ -200,10 +200,11 @@ cf_state_json() {
     $1=="A"{if(NF!=3||$2!~/^[a-z][a-z0-9_]*$/||$3!~/^[0-9]+$/)bad();sep="";if(pauses!="")sep=",";pauses=pauses sep "{\"person\":\"" $2 "\",\"until\":" $3 "}";next}
     $1=="U"{if(NF!=3||$2!~/^[a-z][a-z0-9_]*$/||$3!~/^[1-9][0-9]*$/)bad();sep="";if(allow!="")sep=",";allow=allow sep "{\"person\":\"" $2 "\",\"until\":" $3 "}";next}
     $1=="S"{if(NF!=6||$2!~/^[a-z][a-z0-9_]*$/||$3!~/^[a-z][a-z0-9_]*$/||$4!~/^[A-Za-z,]+$/||$5!~/^[0-9:]+$/||$6!~/^[0-9:]+$/)bad();n=split($4,a,",");days="";for(i=1;i<=n;i++){sep="";if(i!=1)sep=",";days=days sep "\"" a[i] "\""}sep="";if(sched!="")sep=",";sched=sched sep "{\"person\":\"" $2 "\",\"id\":\"" $3 "\",\"weekdays\":[" days "],\"start\":\"" $5 "\",\"stop\":\"" $6 "\"}";next}
+    $1=="GUEST"{if(NF!=3||$2!~/^[0-9a-f:]+$/||$3!~/^[0-9]+$/)bad();sep="";if(guests!="")sep=",";guests=guests sep "{\"mac\":\"" $2 "\",\"until\":" $3 "}";next}
     $1=="D4"{if(NF!=2||$2!~/^[0-9.]+$/)bad();sep="";if(d4!="")sep=",";d4=d4 sep "\"" $2 "\"";next}
     $1=="D6"{if(NF!=2||$2!~/^[0-9a-f:]+$/)bad();sep="";if(d6!="")sep=",";d6=d6 sep "\"" $2 "\"";next}
     {bad()}
-    END{if(v!=1||r!=1||version!~/^[0-9]+$/||revision!~/^[0-9]+$/)exit 2;for(p in person){sep="";if(people!="")sep=",";people=people sep "{\"id\":\"" p "\",\"macs\":[" mac[p] "]}"}print "{\"version\":" version ",\"revision\":" revision ",\"people\":[" people "],\"pauses\":[" pauses "]" (allow==""?"":",\"allowances\":[" allow "]") ",\"schedules\":[" sched "],\"doh\":{\"ipv4\":[" d4 "],\"ipv6\":[" d6 "]}}"}' "$1"
+    END{if(v!=1||r!=1||version!~/^[0-9]+$/||revision!~/^[0-9]+$/)exit 2;for(p in person){sep="";if(people!="")sep=",";people=people sep "{\"id\":\"" p "\",\"macs\":[" mac[p] "]}"}print "{\"version\":" version ",\"revision\":" revision ",\"people\":[" people "],\"pauses\":[" pauses "]" (allow==""?"":",\"allowances\":[" allow "]") ",\"schedules\":[" sched "],\"doh\":{\"ipv4\":[" d4 "],\"ipv6\":[" d6 "]}" (guests==""?"":",\"guests\":[" guests "]") "}"}' "$1"
 }
 cf_state_load() {
     cf_safe_file "$CF_STATE" || { cf_fail unsafe_state_file; return 1; }
@@ -225,9 +226,13 @@ cf_state_load() {
     cf_rpc_binding
 }
 
+# Protection wins over every other list. A protected MAC in a person's devices always refuses. A protected MAC in the
+# guest list refuses a policy someone is about to accept, but not the policy already stored ("stored"): the firewall
+# leaves a protected guest out (cf_guest_macs), and the sync that removes the guest must be able to run, so recovery needs
+# no manual file surgery.
 cf_policy_safe() {
     cf_scope_safe || return 1
-    printf '%s\n' "$CF_POLICY" | awk -F '\t' 'NR==FNR{protected[$1]=1;next}$1=="P"&&protected[$3]{exit 1}' "$CF_PROTECTED" - || { cf_fail protected_mac_overlap; return 1; }
+    printf '%s\n' "$CF_POLICY" | awk -F '\t' -v stored="${1-}" 'NR==FNR{protected[$1]=1;next}$1=="P"&&protected[$3]{exit 1}stored!="stored"&&$1=="GUEST"&&protected[$2]{exit 1}' "$CF_PROTECTED" - || { cf_fail protected_mac_overlap; return 1; }
 }
 cf_runtime_prepare() {
     if [ ! -e "$CF_RUNTIME" ]; then platform_initial_write; mkdir -m 700 "$CF_RUNTIME" || { cf_fail runtime_create_failed; return 1; }; fi
@@ -588,7 +593,7 @@ cf_scope_refuse() { cf_scope_say '{"ok":false,"errors":["%s"]}\n' "${CF_ERROR:-s
 cf_scope_load() {
     cf_install_gate "$CF_SCOPE_ACTION" && cf_control_dirs && cf_protected_valid && cf_state_load && cf_clock || return 1
     [ -n "$CF_GENERATION" ] && [ -n "$CF_SCOPE" ] || { cf_fail scope_unscoped_install;return 1; }
-    cf_policy_safe
+    cf_policy_safe stored
 }
 cf_scope_preview() {
     cf_scope_evidence || return 1
@@ -952,7 +957,7 @@ cf_status() {
     cf_state_load || cf_ok=false
     cf_clock || { cf_ok=false;CF_EXPIRY_NOW=;unset CF_PREPARED_EPOCH; }
     cf_protected_valid || cf_ok=false
-    [ "$cf_ok" = false ] || cf_policy_safe || cf_ok=false
+    [ "$cf_ok" = false ] || cf_policy_safe stored || cf_ok=false
     cf_kids_json='[]';cf_paused_json='[]'
     if [ "$cf_ok" = true ]; then
         cf_slot_load
@@ -1012,14 +1017,14 @@ cf_main() {
     if [ "$cf_action" = apply-fw ] && cf_reentrant_include; then return 0;fi
     if ! cf_control_dirs || ! cf_protected_valid || ! cf_state_load || ! cf_clock; then cf_status;return 1;fi
     # remove-fw skips cf_policy_safe so uninstall still works in an inconsistent policy state.
-    if [ "$cf_action" != remove-fw ] && ! cf_policy_safe;then cf_status;return 1;fi
+    if [ "$cf_action" != remove-fw ] && ! cf_policy_safe stored;then cf_status;return 1;fi
     if [ "$cf_action" = sync ] && ! cf_sync_stage 0;then cf_status;return 1;fi
     if ! cf_lock;then cf_busy_result;return 1;fi
     if ! cf_install_gate "$cf_action";then cf_busy_result;return 1;fi
     # A different operation may have committed between the first read and mkdir.
     if ! cf_control_dirs || ! cf_protected_valid || ! cf_state_load || ! cf_clock;then cf_status;return 1;fi
     # remove-fw skips cf_policy_safe (see above).
-    if [ "$cf_action" != remove-fw ] && ! cf_policy_safe;then cf_status;return 1;fi
+    if [ "$cf_action" != remove-fw ] && ! cf_policy_safe stored;then cf_status;return 1;fi
     CF_OLD_POLICY=$CF_POLICY
     CF_OLD_DIGEST=$CF_DIGEST
     case $cf_action in
@@ -1032,8 +1037,9 @@ cf_main() {
     # Only policy-changing actions face the SSH-client guard: apply-fw and expire
     # re-enforce the existing policy and must work from any admin device.
     case $cf_action in
-        sync|pause|resume) cf_policy_safe && cf_ssh_guard || { cf_status;return 1; };;
-        apply-fw|expire) cf_policy_safe || { cf_status;return 1; };;
+        sync) cf_policy_safe && cf_ssh_guard || { cf_status;return 1; };;
+        pause|resume) cf_policy_safe stored && cf_ssh_guard || { cf_status;return 1; };;
+        apply-fw|expire) cf_policy_safe stored || { cf_status;return 1; };;
     esac
     if [ "$cf_action" = remove-fw ];then
         cf_remove_fw || { cf_error_record;cf_status;return 1; }

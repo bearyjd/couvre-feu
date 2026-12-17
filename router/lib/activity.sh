@@ -256,7 +256,7 @@ cf_activity_output() {
 }
 cf_activity() {
     CF_SCOPE=
-    cf_control_dirs && cf_state_load && cf_protected_valid && cf_policy_safe || { cf_activity_refuse;return 1; }
+    cf_control_dirs && cf_state_load && cf_protected_valid && cf_policy_safe stored || { cf_activity_refuse;return 1; }
     cf_activity_output
 }
 cf_rpc_activity() {
@@ -264,7 +264,7 @@ cf_rpc_activity() {
     CF_METADATA=;CF_GENERATION=;CF_CURRENT=;CF_POLICY=;CF_DIGEST=
     cf_install_gate rpc-activity && cf_control_dirs && cf_state_load || { cf_activity_refuse;return 1; }
     [ -n "$CF_GENERATION" ] || { cf_fail rpc_disabled;cf_activity_refuse;return 1; }
-    cf_private_dir "$CF_RUNTIME" && cf_protected_valid && cf_policy_safe || { cf_activity_refuse;return 1; }
+    cf_private_dir "$CF_RUNTIME" && cf_protected_valid && cf_policy_safe stored || { cf_activity_refuse;return 1; }
     cf_activity_output
 }
 
@@ -397,7 +397,7 @@ cf_rpc_inventory() {
     CF_METADATA=;CF_GENERATION=;CF_CURRENT=;CF_POLICY=;CF_DIGEST=
     cf_install_gate rpc-inventory && cf_control_dirs && cf_state_load || { cf_inventory_refuse;return 1; }
     [ -n "$CF_GENERATION" ] || { cf_fail rpc_disabled;cf_inventory_refuse;return 1; }
-    cf_private_dir "$CF_RUNTIME" && cf_protected_valid && cf_policy_safe || { cf_inventory_refuse;return 1; }
+    cf_private_dir "$CF_RUNTIME" && cf_protected_valid && cf_policy_safe stored || { cf_inventory_refuse;return 1; }
     cf_ri_json=$(cf_inventory_collect) || { CF_ERROR=$cf_ri_json;cf_inventory_refuse;return 1; }
     printf '%s\n' "$cf_ri_json"
 }
