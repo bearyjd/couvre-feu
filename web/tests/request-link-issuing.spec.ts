@@ -53,3 +53,29 @@ test('turning the link off removes the issued panel', async ({ page, demo }) => 
   await page.getByRole('button', { name: 'Turn off request link for Alex (fictional)' }).click();
   await expect(page.locator('.request-link-issued')).toHaveCount(0);
 });
+
+test('copy and a failed share keep keyboard focus on the same button and leave the home-screen steps open', async ({ page, context, demo }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'share', { configurable: true, value: async () => { throw new Error('share broke'); } });
+  });
+  await enroll(page, demo, 'bryn');
+  await page.getByRole('button', { name: 'Create request link for Alex (fictional)' }).click();
+  const issued = page.locator('.request-link-issued');
+  await issued.getByText('Put it on the child').click();
+  await expect(issued.locator('details')).toHaveJSProperty('open', true);
+
+  const copy = page.getByRole('button', { name: 'Copy request link for Alex (fictional)' });
+  await copy.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#time-requests .notice')).toContainText('Link copied');
+  await expect(page.getByRole('button', { name: 'Copy request link for Alex (fictional)' })).toBeFocused();
+  await expect(issued.locator('details')).toHaveJSProperty('open', true);
+
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Share request link for Alex (fictional)' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#time-requests .notice')).toContainText('Could not open sharing');
+  await expect(page.getByRole('button', { name: 'Share request link for Alex (fictional)' })).toBeFocused();
+  await expect(issued.locator('details')).toHaveJSProperty('open', true);
+});

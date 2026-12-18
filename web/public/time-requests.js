@@ -31,11 +31,11 @@ function el(tag, props = {}, ...children) {
 
 export function createTimeRequests({ session, people, end = async () => ({ sent: false, reason: 'Not available.' }) }) {
   const root = document.querySelector('#time-requests');
-  let disabled = false, key = '', data = null, notice = '', link = null, drawn = '', timer = null, wantFocus = '';
+  let disabled = false, key = '', data = null, notice = '', link = null, drawn = '', timer = null, wantFocus = '', homeOpen = false;
   const busy = new Map(); // request id or person id -> 'grant' | 'decline' | 'end'; a control is disabled while its entry exists
   const nowSeconds = () => Math.floor(Date.now() / 1000);
   const sessionKey = () => { const current = session(); return current ? `${current.actor.id}:${current.csrfToken}` : ''; };
-  const clearAll = () => { data = null; link = null; notice = ''; drawn = ''; wantFocus = ''; busy.clear(); root.replaceChildren(); root.hidden = true; };
+  const clearAll = () => { data = null; link = null; homeOpen = false; notice = ''; drawn = ''; wantFocus = ''; busy.clear(); root.replaceChildren(); root.hidden = true; };
 
   const nameOf = (id) => people().find((person) => person.id === id)?.name ?? id;
   async function call(path, body) {
@@ -149,24 +149,31 @@ export function createTimeRequests({ session, people, end = async () => ({ sent:
     return el('li', props, resolvedText(item), ' ', el('button', { class: 'button secondary', type: 'button', disabled: busy.has(item.personId), 'data-focus': `end:${item.personId}`, 'aria-label': `End extra time for ${who}`,
       onclick: () => void endGrant(item.personId) }, busy.get(item.personId) === 'end' ? 'Ending…' : 'End extra time'));
   }
-  async function copyLink(url) {
+  // The redraw below destroys the tapped button: keep focus on its replacement (the details open state is kept in homeOpen).
+  async function copyLink(url, id) {
+    const asked = sessionKey();
     try { await navigator.clipboard.writeText(url); notice = 'Link copied. It is not shown again after you leave this screen.'; }
     catch { notice = 'Could not copy. Press and hold the link above to select it.'; }
-    draw();
+    if (asked !== sessionKey()) return;
+    wantFocus = `link-copy:${id}`; draw(true); restoreFocus();
   }
-  async function shareLink(url, who) {
+  async function shareLink(url, who, id) {
+    const asked = sessionKey();
     try { await navigator.share({ title: 'Ask for more time', text: `Link for ${who} to ask for more time`, url }); }
-    catch (error) { if (error?.name !== 'AbortError') { notice = 'Could not open sharing. Copy the link instead.'; draw(); } }
+    catch (error) {
+      if (error?.name === 'AbortError' || asked !== sessionKey()) return;
+      notice = 'Could not open sharing. Copy the link instead.'; wantFocus = `link-share:${id}`; draw(true); restoreFocus();
+    }
   }
   /** Shown once at issue time: copy and share only (no QR), plus manual add-to-home-screen steps. */
   function issuedLink(id) {
     const who = nameOf(id), url = link.url;
-    const actions = [el('button', { class: 'button primary', type: 'button', 'data-link-copy': id, 'aria-label': `Copy request link for ${who}`, onclick: () => void copyLink(url) }, 'Copy link')];
-    if (typeof navigator.share === 'function') actions.push(el('button', { class: 'button secondary', type: 'button', 'data-link-share': id, 'aria-label': `Share request link for ${who}`, onclick: () => void shareLink(url, who) }, 'Share'));
+    const actions = [el('button', { class: 'button primary', type: 'button', 'data-link-copy': id, 'data-focus': `link-copy:${id}`, 'aria-label': `Copy request link for ${who}`, onclick: () => void copyLink(url, id) }, 'Copy link')];
+    if (typeof navigator.share === 'function') actions.push(el('button', { class: 'button secondary', type: 'button', 'data-link-share': id, 'data-focus': `link-share:${id}`, 'aria-label': `Share request link for ${who}`, onclick: () => void shareLink(url, who, id) }, 'Share'));
     return el('div', { class: 'request-link-issued' },
       el('label', {}, 'Share this link with the child. It is shown once.', el('input', { type: 'text', readOnly: true, value: url, 'aria-label': `Request link for ${who}` })),
       el('div', { class: 'person-controls' }, ...actions),
-      el('details', { class: 'link-home-screen' },
+      el('details', { class: 'link-home-screen', open: homeOpen, ontoggle: (event) => { homeOpen = event.currentTarget.open; } },
         el('summary', {}, 'Put it on the child\u2019s home screen'),
         el('p', { class: 'fine-print' }, 'This cannot be done automatically. On the child\u2019s device, open the link, then:'),
         el('ul', { class: 'fine-print' },
@@ -177,7 +184,7 @@ export function createTimeRequests({ session, people, end = async () => ({ sent:
   function linkRow(entry) {
     const id = entry.personId, key = `link:${id}`, working = busy.has(key);
     const buttons = [el('button', { class: 'button secondary', type: 'button', disabled: working, 'data-focus': `link:${id}`, 'aria-label': `${entry.active ? 'Replace' : 'Create'} request link for ${nameOf(id)}`,
-      onclick: () => void act(`/people/${id}/request-link`, {}, (result) => { link = { personId: id, url: `${location.origin}${result.path}` }; }, key, 'link', `link:${id}`) }, entry.active ? 'Replace link' : 'Create link')];
+      onclick: () => void act(`/people/${id}/request-link`, {}, (result) => { link = { personId: id, url: `${location.origin}${result.path}` }; homeOpen = false; }, key, 'link', `link:${id}`) }, entry.active ? 'Replace link' : 'Create link')];
     if (entry.active) buttons.push(el('button', { class: 'button secondary', type: 'button', disabled: working, 'data-focus': `link-off:${id}`, 'aria-label': `Turn off request link for ${nameOf(id)}`,
       onclick: () => void act(`/people/${id}/request-link/revoke`, {}, () => { if (link?.personId === id) link = null; notice = 'Request link turned off.'; }, key, 'link', `link-off:${id}`) }, 'Turn off'));
     const row = el('li', { class: 'request-link', 'data-link': id }, el('span', {}, `${nameOf(id)}: ${entry.active ? 'link active' : 'no link'}`), ...buttons);
