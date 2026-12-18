@@ -332,6 +332,8 @@ Consequence for parents: **devices on the guest Wi-Fi are outside Couvre-feu.** 
 
 `/etc/firewall.nat6` runs on every firewall reload and copies the whole IPv4 nat table into the IPv6 nat table, dropping only DNAT and MASQUERADE rules. While Couvre-feu is installed that leaves an inert IPv6 jump from `prerouting_rule` into `cf_dns`, and a `cf_dns` that holds one jump to `cf2_<slot>_d`. Couvre-feu builds no IPv6 nat objects and the copy shares nothing with the IPv4 chains, so `cf_reference_guard_v2` accepts exactly that one jump and that one line and still refuses any other IPv6 nat reference to an owned chain or set. Seen live on 2026-12-16: without this the uninstall refused with `foreign_object_reference`.
 
+After a successful uninstall those two inert IPv6 nat objects (`cf_dns` and `cf2_<slot>_d`) stay on the router until `/etc/firewall.nat6` rebuilds the IPv6 nat table or the router reboots. They redirect nothing and do not block a reinstall (the snapshot and preflight read the IPv4 nat table only). Do not delete them by hand to "finish" an uninstall. If the no-ownership recovery path runs while they remain, `cf_zero_owned_kernel` can report `zero_owned_kernel_unproven`: that is these leftovers, not a failed uninstall. Reported by the 2026-12-18 review of PR #258; not exercised on a live router.
+
 ## Install readiness list (UI plan I)
 
 The parent app can export the list the permanent install protects (adults) and allows (children): `installReadiness.enabled` in the manifest, admin-only, approved with a passkey bound to the list digest. The export is an input to the operator, not an authority:
