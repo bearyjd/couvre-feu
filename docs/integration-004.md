@@ -164,7 +164,7 @@ database — `integration.sqlite` together with `integration.sqlite-wal` and
   `guest_requires_inventory_triage`). With it on, each router change the service builds carries the
   devices a parent marked **guest** under "Devices on the network" as the desired-JSON `guests` list,
   with no time limit; protected MACs and children's devices are left out, and only the first 16 by
-  address are sent (`guest_list_truncated` is logged). Absent or false, nothing is sent and a list the
+  address are sent (`guest_list_truncated` is logged, and `GET /admin/inventory` then carries `guestsOverLimit`, the count past 16, which the page shows as a notice: those guests are not restricted). Absent or false, nothing is sent and a list the
   router still holds is removed by the next change. Marking or unmarking a device does **not** send
   anything by itself: it takes effect with the next pause, resume, device or child change (schedule
   edits and schedule allowances copy the router's current list). No new device is restricted

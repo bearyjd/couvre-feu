@@ -30,4 +30,6 @@ export interface InventoryDTO {
     wizard?: true;
     /** Present (true) only while inventoryUi.guest and triage are on: the page offers "Keep as guest". A label only; the router treats the device as before. */
     guest?: true;
+    /** Present only while guest.enabled and triage are on and more than 16 devices are marked guest: how many are past the router's limit and so not restricted. A count, never names. */
+    guestsOverLimit?: number;
 }
