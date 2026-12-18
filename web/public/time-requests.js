@@ -149,6 +149,31 @@ export function createTimeRequests({ session, people, end = async () => ({ sent:
     return el('li', props, resolvedText(item), ' ', el('button', { class: 'button secondary', type: 'button', disabled: busy.has(item.personId), 'data-focus': `end:${item.personId}`, 'aria-label': `End extra time for ${who}`,
       onclick: () => void endGrant(item.personId) }, busy.get(item.personId) === 'end' ? 'Ending…' : 'End extra time'));
   }
+  async function copyLink(url) {
+    try { await navigator.clipboard.writeText(url); notice = 'Link copied. It is not shown again after you leave this screen.'; }
+    catch { notice = 'Could not copy. Press and hold the link above to select it.'; }
+    draw();
+  }
+  async function shareLink(url, who) {
+    try { await navigator.share({ title: 'Ask for more time', text: `Link for ${who} to ask for more time`, url }); }
+    catch (error) { if (error?.name !== 'AbortError') { notice = 'Could not open sharing. Copy the link instead.'; draw(); } }
+  }
+  /** Shown once at issue time: copy and share only (no QR), plus manual add-to-home-screen steps. */
+  function issuedLink(id) {
+    const who = nameOf(id), url = link.url;
+    const actions = [el('button', { class: 'button primary', type: 'button', 'data-link-copy': id, 'aria-label': `Copy request link for ${who}`, onclick: () => void copyLink(url) }, 'Copy link')];
+    if (typeof navigator.share === 'function') actions.push(el('button', { class: 'button secondary', type: 'button', 'data-link-share': id, 'aria-label': `Share request link for ${who}`, onclick: () => void shareLink(url, who) }, 'Share'));
+    return el('div', { class: 'request-link-issued' },
+      el('label', {}, 'Share this link with the child. It is shown once.', el('input', { type: 'text', readOnly: true, value: url, 'aria-label': `Request link for ${who}` })),
+      el('div', { class: 'person-controls' }, ...actions),
+      el('details', { class: 'link-home-screen' },
+        el('summary', {}, 'Put it on the child\u2019s home screen'),
+        el('p', { class: 'fine-print' }, 'This cannot be done automatically. On the child\u2019s device, open the link, then:'),
+        el('ul', { class: 'fine-print' },
+          el('li', {}, 'iPhone or iPad (Safari only): tap Share, then Add to Home Screen, then Add.'),
+          el('li', {}, 'Android (Chrome): open the menu, then Add to Home screen.')),
+        el('p', { class: 'fine-print' }, 'Anyone with the link can send requests for this child. Send it privately and use Turn off if it is shared by mistake.')));
+  }
   function linkRow(entry) {
     const id = entry.personId, key = `link:${id}`, working = busy.has(key);
     const buttons = [el('button', { class: 'button secondary', type: 'button', disabled: working, 'data-focus': `link:${id}`, 'aria-label': `${entry.active ? 'Replace' : 'Create'} request link for ${nameOf(id)}`,
@@ -156,9 +181,7 @@ export function createTimeRequests({ session, people, end = async () => ({ sent:
     if (entry.active) buttons.push(el('button', { class: 'button secondary', type: 'button', disabled: working, 'data-focus': `link-off:${id}`, 'aria-label': `Turn off request link for ${nameOf(id)}`,
       onclick: () => void act(`/people/${id}/request-link/revoke`, {}, () => { if (link?.personId === id) link = null; notice = 'Request link turned off.'; }, key, 'link', `link-off:${id}`) }, 'Turn off'));
     const row = el('li', { class: 'request-link', 'data-link': id }, el('span', {}, `${nameOf(id)}: ${entry.active ? 'link active' : 'no link'}`), ...buttons);
-    if (link?.personId === id) {
-      row.append(el('label', {}, 'Share this link with the child. It is shown once.', el('input', { type: 'text', readOnly: true, value: link.url, 'aria-label': `Request link for ${nameOf(id)}` })));
-    }
+    if (link?.personId === id) row.append(issuedLink(id));
     return row;
   }
   function draw(force = false) {
