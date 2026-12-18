@@ -19,7 +19,7 @@ No spike-006 document exists yet; PRP-006 §7 B2 and content-filtering-stack §2
    Only `cf_kids` MACs are meant to reach the CLI; this is UNVERIFIED until Q8 and the lab show that other LAN hosts cannot reach the listener (a listener on `<LAN IP>:<P>` is reachable by any LAN host if `zone_lan_input` accepts it, so B3 adds a REJECT for non-kids on `<P>` in `cf_input`, and E1 item 3 must cover it). Adults and protected MACs keep their current path byte-for-byte, because no rule
    matches them. The CLI keeps the child's source IP, because DNAT does not rewrite it, so it can find the MAC from the
    router's neighbour table and pick the per-child profile.
-2. This shape **does not change dnsmasq configuration or the WAN zone**, so it fits inside the letter of `AGENTS.md:39`.
+2. This shape **does not change dnsmasq configuration or the WAN zone**, so it fits inside the letter of `AGENTS.md` (Security & Configuration).
    PRP-006 still assigns the package/init/config/DNAT-port change to exception E1, so E1 is still needed. It can be much
    narrower than PRP-006 §6 feared (wording in §3).
 3. Failure is **fail-closed for kids** by construction: if the CLI is down, kids' DNS goes to a closed port. That needs an
@@ -235,7 +235,7 @@ an ordinary policy transition to "delivery off" and records it, never as a rule 
 
 ## 3. What E1 must cover (wording for the owner to approve or reject)
 
-O1 changes **no** dnsmasq configuration and **no** WAN zone, so `AGENTS.md:39` is not breached as written. PRP-006 §6
+O1 changes **no** dnsmasq configuration and **no** WAN zone, so `AGENTS.md` (Security & Configuration) is not breached as written. PRP-006 §6
 and content-filtering-stack §2.3 nonetheless reserve the CLI install, its config and the DNAT port change for E1, and
 the 2026-10-27 lift covered only the kids' firewall DNS rules for item 9. So the owner records E1, scoped as below.
 It must be recorded *after* the Q-inspection, because it names the port and address.
