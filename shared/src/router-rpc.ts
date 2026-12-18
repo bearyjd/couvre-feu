@@ -20,6 +20,7 @@ export function canonicalPolicyRecords(input: RouterPolicy): string {
     for (const pause of p.pauses) rows.push(`A\t${pause.person}\t${pause.until}`);
     for (const allowance of p.allowances ?? []) rows.push(`U\t${allowance.person}\t${allowance.until}`);
     for (const s of p.schedules) rows.push(`S\t${s.person}\t${s.id}\t${s.weekdays.join(',')}\t${s.start}\t${s.stop}`);
+    for (const guest of p.guests ?? []) rows.push(`GUEST\t${guest.mac}\t${guest.until}`);
     for (const ip of p.doh.ipv4) rows.push(`D4\t${ip}`);
     for (const ip of p.doh.ipv6) rows.push(`D6\t${ip}`);
     return [`V\t1`, `R\t${p.revision}`, ...rows.sort()].join('\n') + '\n';

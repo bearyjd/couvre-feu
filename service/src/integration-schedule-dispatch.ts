@@ -7,7 +7,7 @@ import type { IntegrationOperation } from './integration-policy.ts';
 import type { ActivityStore } from './activity-store.ts';
 import type { ScopeTracker } from './integration-scope.ts';
 import { routerScopeOf } from './integration-config.ts';
-import { validateManagedPolicy } from './integration-children.ts';
+import { validateManagedPolicy, withoutProtectedGuests } from './integration-children.ts';
 import { RouterTransportError } from './router-transport.ts';
 import type { AsyncRouter, FrozenInvocation, MayResend } from './router-transport.ts';
 import { schedulesInDatabase } from './integration-schedule-store.ts';
@@ -49,7 +49,7 @@ export async function runScheduleDispatch(w: ScheduleWorker, batchId: string, to
         const config = w.store.config, raw = normalizeObservation(await w.router.invoke(invocation, mayResend), FORMAT_ONLY);
         if (raw.generation !== config.router.generation) throw new RouterTransportError('router_generation_changed');
         const seen = normalizeObservation(raw, {protectedMacs: config.protectedMacs, floor: routerScopeOf(config)});
-        normalizePolicy(seen.acceptedPolicy, config.protectedMacs);
+        normalizePolicy(withoutProtectedGuests(seen.acceptedPolicy, config.protectedMacs), config.protectedMacs);
         if (seen.routerTime > w.now() + 1 || w.now() - seen.routerTime > STALE_SECONDS) throw new RouterTransportError('router_clock_or_observation_stale');
         o = seen;
     } catch (error) {

@@ -159,6 +159,19 @@ database — `integration.sqlite` together with `integration.sqlite-wal` and
   device alone (a single-MAC installation). Adding `routerScope` changes the manifest and
   target digest: use `integration:rebind`. The dispatch script header then reads
   `# Allowed MACs: …` instead of `# Allowed MAC: …`. Upgrade the service before the router.
+- **Guest profile (`guest`, off, unverified on this router).** Manifest key
+  `"guest":{"enabled":true}`, which also needs `inventoryUi.triage` (else
+  `guest_requires_inventory_triage`). With it on, each router change the service builds carries the
+  devices a parent marked **guest** under "Devices on the network" as the desired-JSON `guests` list,
+  with no time limit; protected MACs and children's devices are left out, and only the first 16 by
+  address are sent (`guest_list_truncated` is logged, and `GET /admin/inventory` then carries `guestsOverLimit`, the count past 16, which the page shows as a notice: those guests are not restricted). Absent or false, nothing is sent and a list the
+  router still holds is removed by the next change. Marking or unmarking a device does **not** send
+  anything by itself: it takes effect with the next pause, resume, device or child change (schedule
+  edits and schedule allowances copy the router's current list). No new device is restricted
+  automatically, and the 24-hour pending restriction (roadmap D5) is not built. A guest decision that
+  inventory retention prunes also drops the device from the list. Needs a router release with the guest
+  profile: an older router refuses a policy that carries `guests`. What the restriction does and does
+  not block is in the [enforcement contract](enforcement-contract.md#guest-profile).
 - **Web-managed router scope (`scopeApply`, off, unverified on this router).** Manifest key
   `"scopeApply":{"enabled":true}` (absent or false: exactly the manual path above). With it on, a
   `device_add` for an address outside the scope still records the request, and (when something can send: the manifest also

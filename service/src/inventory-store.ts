@@ -9,7 +9,7 @@ export type { InventoryDeviceDTO, InventoryDTO } from '../../shared/src/admin-in
 import { IntegrationPolicy } from './integration-policy.ts';
 import { ScopeTracker } from './integration-scope.ts';
 import type { Actor } from '../../shared/src/contracts.ts';
-import { normalizePolicy } from '../../shared/src/router-schema.ts';
+import { MAX_GUESTS, normalizePolicy } from '../../shared/src/router-schema.ts';
 import type { IntegrationStore } from './integration-db.ts';
 import type { ParentAlerts } from './parent-alerts.ts';
 import { auditFor } from './parent-audit.ts';
@@ -311,7 +311,9 @@ export class InventoryStore {
         const decisions = new Map(this.store.all<DecisionRow>(`${DECISIONS} WHERE d.generation=?`, this.generation).map(d => [d.row_id, d])), replaced = new Set([...decisions.values()].flatMap(d => d.linked_from_row === null ? [] : [d.linked_from_row]));
         const devices = shown.map(r => this.dto(r, baseline, lookup, actor, now, replaces.get(r.id), {decision: decisions.get(r.id), replaced: replaced.has(r.id)}));
         const quiet = (d: InventoryDeviceDTO) => d.role === 'guest' && now - d.lastSeen >= GUEST_HIDE_SECONDS;
-        return {status, devices: opts.includeHidden ? devices : devices.filter(d => !quiet(d)), newCount: devices.filter(d => d.flags.new).length, hiddenCount: devices.filter(quiet).length, ...(this.wizard ? {wizard: true} : {}), ...(this.guest ? {guest: true} : {})};
+        // guest.enabled: the router takes MAX_GUESTS; a count (never names) of the guests past it, which are not restricted. Absent when none, or flag off.
+        const over = this.store.config.guest?.enabled === true ? devices.filter(d => d.role === 'guest').length - MAX_GUESTS : 0;
+        return {status, devices: opts.includeHidden ? devices : devices.filter(d => !quiet(d)), newCount: devices.filter(d => d.flags.new).length, hiddenCount: devices.filter(quiet).length, ...(this.wizard ? {wizard: true} : {}), ...(this.guest ? {guest: true} : {}), ...(over > 0 ? {guestsOverLimit: over} : {})};
     }
     /** Enrolled or scoped child devices (any owner) and protected MACs are never linked by a hint, on either side. */
     private replacements(rows: DeviceRow[], hidden: Set<string>, owners: Map<string, string>, now: number): Map<number, number> {

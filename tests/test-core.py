@@ -101,6 +101,7 @@ def evaluate_fixture_chain(chains, chain, packet, sets, depth=0):
 
 
 ALLOWANCE_DEADLINE = 240
+GUEST = "02:00:00:00:00:09"
 
 
 class CoreTests(unittest.TestCase):
@@ -146,6 +147,149 @@ class CoreTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(len(self.fixture.mutation_calls()), before_calls, result.stderr)
         self.assertEqual(self.fixture.durable_snapshot(), before_files, result.stderr)
+
+    def guest_policy(self, revision=1, until=0, mac=GUEST):
+        document = policy(revision)
+        document["guests"] = [{"mac": mac, "until": until}]
+        return document
+
+    def guest_owned_rules(self):
+        """Current generation's rules, slot-independent."""
+        slot, tables = self.fixture.slot(), self.fixture.backend()["tables"]
+        return {(family, table, chain.replace(f"cf2_{slot}_", "cf2_X_")): [[token.replace(f"cf2_{slot}_", "cf2_X_") for token in row] for row in rows]
+                for family, by_table in tables.items() for table, chains in by_table.items() for chain, rows in chains.items()
+                if chain.startswith(f"cf2_{slot}_")}
+
+    def guest_rules(self):
+        return [row for rows in self.guest_owned_rules().values() for row in rows
+                if any(token.lower() == GUEST for token in row)]
+
+    def verdict(self, family, chain, **over):
+        backend = self.fixture.backend()
+        remote = {"iptables": "203.0.113.9", "ip6tables": "2001:db8:ffff::9"}[family]
+        packet = {"in": "br-lan", "out": "eth0", "mac": GUEST, "protocol": "tcp", "dport": "443",
+                  "src": {"iptables": "192.168.1.30", "ip6tables": "2001:db8::30"}[family], "dst": remote,
+                  "weekday": "Mon", "time": "12:00:00", "datetime": "2025-01-06T12:00:00", "ctstate": "NEW"}
+        packet.update(over)
+        return evaluate_fixture_chain(backend["tables"][family]["filter"], chain, packet, backend["sets"])
+
+    def test_guest_gets_internet_only_and_no_router_admin(self):
+        self.sync(self.guest_policy())
+        for family, private, dhcp in (("iptables", ("10.1.2.3", "100.64.0.9", "169.254.1.1", "172.31.0.1", "192.168.50.1"), "67"),
+                                      ("ip6tables", ("fd00::9", "fe80::9"), "547")):
+            with self.subTest(family=family):
+                self.assertIsNone(self.verdict(family, "cf_fwd"), "internet egress stays with fw3")
+                self.assertEqual(self.verdict(family, "cf_fwd", out="br-lan"), "REJECT")
+                for address in private:
+                    self.assertEqual(self.verdict(family, "cf_fwd", dst=address), "REJECT", address)
+                for port in ("22", "80", "443"):
+                    self.assertEqual(self.verdict(family, "cf_input", dport=port), "REJECT", port)
+                for protocol, port in (("udp", "53"), ("tcp", "53"), ("udp", dhcp)):
+                    self.assertIsNone(self.verdict(family, "cf_input", protocol=protocol, dport=port), port)
+                self.assertEqual(self.verdict(family, "cf_input", protocol="udp", dport="1900"), "REJECT")
+                # Protected devices and devices the policy does not name are not touched.
+                for mac in (PROTECTED, "02:00:00:00:00:0b"):
+                    self.assertIsNone(self.verdict(family, "cf_input", mac=mac, dport="22"), mac)
+                    self.assertIsNone(self.verdict(family, "cf_fwd", mac=mac, out="br-lan"), mac)
+                    self.assertIsNone(self.verdict(family, "cf_fwd", mac=mac, dst=private[0]), mac)
+        self.assertIsNone(self.verdict("ip6tables", "cf_input", protocol="ipv6-icmp"))
+        self.assertEqual(self.verdict("iptables", "cf_input", protocol="icmp"), "REJECT")
+
+    def test_guest_field_is_inert_when_absent_or_empty(self):
+        self.sync()
+        rules = self.guest_owned_rules()
+        state = (self.fixture.root / "etc/couvrefeu/state").read_text()
+        empty = policy(2)
+        empty["guests"] = []
+        self.sync(empty)
+        self.assertEqual(self.guest_owned_rules(), rules)
+        self.assertEqual((self.fixture.root / "etc/couvrefeu/state").read_text(), state.replace("R\t1\n", "R\t2\n"))
+        self.assertNotIn("br-lan -o br-lan", json.dumps(list(map(" ".join, sum(rules.values(), [])))))
+
+    def test_guest_profile_is_removed_with_the_field_and_survives_reload(self):
+        self.fixture.update_backend(canonical_rules=True)
+        self.sync(self.guest_policy())
+        installed = self.guest_rules()
+        self.assertTrue(installed)
+        self.success(self.fixture.run("apply-fw"))
+        self.success(self.fixture.run("expire"))
+        self.assertEqual(self.guest_rules(), installed)
+        self.sync(policy(2))
+        self.assertEqual(self.guest_rules(), [])
+        self.assertNotIn("GUEST", (self.fixture.root / "etc/couvrefeu/state").read_text())
+
+    def test_guest_time_limit_lifts_locally_without_the_service(self):
+        until = int(self.fixture.env["CF_NOW"]) + 3600
+        self.sync(self.guest_policy(until=until))
+        self.assertTrue(self.guest_rules())
+        self.fixture.env["CF_NOW"] = str(until)
+        self.success(self.fixture.run("expire"))
+        self.assertEqual(self.guest_rules(), [])
+        self.assertIn(f"GUEST\t{GUEST}\t{until}\n", (self.fixture.root / "etc/couvrefeu/state").read_text())
+
+    def test_guest_never_applies_to_protected_or_assigned_devices(self):
+        self.sync()
+        cases = [self.guest_policy(2, mac=PROTECTED), self.guest_policy(2, mac=KID),
+                 self.guest_policy(2, mac=GUEST.upper().replace("02", "FF")), self.guest_policy(2, mac="01:00:00:00:00:01")]
+        for guests in ([{"mac": GUEST, "until": 0}] * 2, [{"mac": GUEST}], [{"mac": GUEST, "until": -1}],
+                       [{"mac": GUEST, "until": 0, "lan": True}], {"mac": GUEST, "until": 0},
+                       [{"mac": f"02:00:00:00:01:{i:02x}", "until": 0} for i in range(17)]):
+            document = policy(2)
+            document["guests"] = guests
+            cases.append(document)
+        for document in cases:
+            with self.subTest(guests=document["guests"]):
+                self.reject_without_mutation(document=document)
+
+    def protect_guest(self):
+        path = self.fixture.root / "etc/couvrefeu/protected"
+        path.write_text(path.read_text() + GUEST + "\n")
+
+    def test_guest_that_becomes_protected_is_left_out_and_every_command_still_runs(self):
+        self.fixture.update_backend(canonical_rules=True)
+        self.sync(self.guest_policy())
+        self.assertTrue(self.guest_rules())
+        self.protect_guest()
+        # Protection wins and recovery needs no file surgery: status and every enforcement command keep working.
+        status = json.loads(self.fixture.run("status", "--json").stdout)
+        self.assertNotIn("protected_mac_overlap", status["errors"])
+        self.assertTrue(status["drift"], "the guest rules still installed no longer match the policy")
+        self.success(self.fixture.run("apply-fw"))
+        self.assertIs(json.loads(self.fixture.run("status", "--json").stdout)["ok"], True)
+        self.assertEqual(self.guest_rules(), [], "a protected MAC is never filtered as a guest")
+        self.success(self.fixture.run("expire"))
+        self.assertEqual(self.success(self.fixture.run("pause", "alice"))["desiredPauses"][0]["person"], "alice")
+        self.assertEqual(self.success(self.fixture.run("resume", "alice"))["desiredPauses"], [])
+        self.assertEqual(self.guest_rules(), [])
+
+    def test_sync_that_keeps_a_protected_guest_is_refused_and_the_one_that_removes_it_runs(self):
+        self.sync(self.guest_policy())
+        self.protect_guest()
+        self.reject_without_mutation(document=self.guest_policy(2))
+        before = self.fixture.run("sync", document=self.guest_policy(2))
+        self.assertIn("protected_mac_overlap", before.stdout)
+        self.sync(policy(2))
+        self.assertNotIn("GUEST", (self.fixture.root / "etc/couvrefeu/state").read_text())
+        self.assertEqual(self.guest_rules(), [])
+
+    def test_full_guest_list_with_schedules_still_pauses_resumes_and_expires(self):
+        # Recorded rule bodies of a transition exceed Linux's 131072-byte limit for one exec argument here.
+        until = int(self.fixture.env["CF_NOW"]) + 3600
+        document = policy()
+        document["guests"] = [{"mac": f"02:00:00:00:01:{i:02x}", "until": until if i == 0 else 0} for i in range(16)]
+        document["schedules"] = [{"person": "alice", "id": f"night{i}", "weekdays": ["Mon", "Tue", "Wed", "Thu", "Fri"],
+                                  "start": f"{i:02d}:00", "stop": f"{i:02d}:30"} for i in range(8)]
+        run = lambda *args, **more: self.success(self.fixture.run(*args, timeout=ALLOWANCE_DEADLINE, **more))
+        run("sync", document=document)
+        self.assertEqual([entry["person"] for entry in run("pause", "alice")["desiredPauses"]], ["alice"])
+        self.assertEqual(sorted(self.paused()), sorted([KID, OTHER_KID]))
+        self.assertEqual(run("resume", "alice")["desiredPauses"], [])
+        self.assertEqual(self.paused(), [])
+        self.fixture.env["CF_NOW"] = str(until)
+        run("expire")
+        macs = {token.lower() for rows in self.guest_owned_rules().values() for row in rows for token in row}
+        self.assertNotIn("02:00:00:00:01:00", macs)
+        self.assertIn("02:00:00:00:01:0f", macs)
 
     def test_initial_sync_confirms_observed_sets(self):
         status = self.sync()

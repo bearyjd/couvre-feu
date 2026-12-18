@@ -87,7 +87,7 @@ Setup and details: [deploy](runbooks/deploy.md#monitoring-heartbeat).
 
 ## Feature flags
 
-Optional features ship off: time requests, Reward Time, focus windows, editable schedules, the audit log, push and the weekly digest, the digest preview, the DoH list, the content filter and its counts, install readiness and the inventory UI. Operating notes and the turn-on and turn-off checklist (including why a manifest edit needs `integration:rebind`) are in the [service contract](service-contract.md#operating-notes-for-the-flagged-features).
+Optional features ship off: time requests, Reward Time, focus windows, editable schedules, the audit log, push and the weekly digest, the digest preview, the DoH list, the content filter and its counts, install readiness, the guest profile and the inventory UI. The [guest profile](enforcement-contract.md#guest-profile) needs a new router release, and does not separate devices on the same network. Turning it off (false or removed) clears the router's list only with the next router change, so make one. Operating notes and the turn-on and turn-off checklist (including why a manifest edit needs `integration:rebind`) are in the [service contract](service-contract.md#operating-notes-for-the-flagged-features).
 
 ## Known limits
 
