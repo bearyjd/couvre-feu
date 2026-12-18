@@ -90,6 +90,7 @@ export function triageView({ data, filter, undo, statusText, failed, locked, now
     el('div', { class: 'triage-head-row' },
       el('p', { class: 'notice', 'data-inventory-status': '' }, statusText),
       el('button', { class: 'button secondary', type: 'button', disabled: locked, onclick: h.onRefresh }, 'Refresh')),
+    ...(data.guestsOverLimit > 0 ? [el('p', { class: 'notice', role: 'status', 'data-guest-over-limit': '' }, `The router can restrict 16 guests. ${data.guestsOverLimit} more marked as guest ${data.guestsOverLimit === 1 ? 'is' : 'are'} not restricted. Mark some as another kind of device to fix this.`)] : []),
     ...(failed ? [el('p', { class: 'notice', role: 'status', 'data-load-failed': '' }, "Couldn't load the device list · ", el('button', { class: 'button secondary', type: 'button', onclick: h.onRetry }, 'Retry'))] : []),
     el('div', { class: 'inventory-actions triage-filters', role: 'group', 'aria-label': 'Show devices' },
       ...filtersFor(guest).map(([key, label]) => el('button', { class: 'button secondary chip', type: 'button', 'data-filter': key, 'aria-pressed': String(key === filter), onclick: () => h.onFilter(key) }, `${label} `, el('strong', {}, String(counts[key]))))),

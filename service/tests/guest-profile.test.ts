@@ -141,3 +141,30 @@ test('a guest MAC added to protectedMacs while the router holds it: observations
 function validateManagedPolicyOf(f: ReturnType<typeof world>['f']): void {
     validateManagedPolicy(f.store.observation().value!.acceptedPolicy, f.config, f.store);
 }
+
+test('inventory reports a count of guests past the router limit: 16 none, 17 one, names never', () => {
+    const w = world({enabled: true});
+    try {
+        w.see(many);
+        for (const mac of many.slice(0, MAX_GUESTS)) { w.f.advance(2); w.mark(mac); }
+        const at16 = w.f.worker.inventory.list(actor);
+        assert.ok(!('guestsOverLimit' in at16));
+        w.f.advance(2); w.mark(many[MAX_GUESTS]);
+        const at17 = w.f.worker.inventory.list(actor);
+        assert.equal(at17.guestsOverLimit, 1);
+        w.f.advance(2); w.mark(many[MAX_GUESTS + 1]);
+        assert.equal(w.f.worker.inventory.list(actor).guestsOverLimit, 2);
+        assert.ok(!JSON.stringify({guestsOverLimit: at17.guestsOverLimit}).includes(many[0]));
+    } finally { w.f.cleanup(); }
+});
+
+for (const [name, flag] of [['absent', undefined], ['false', {enabled: false}]] as const) {
+    test(`guest ${name}: the inventory never carries guestsOverLimit`, () => {
+        const w = world(flag);
+        try {
+            w.see(many);
+            for (const mac of many) { w.f.advance(2); w.mark(mac); }
+            assert.ok(!('guestsOverLimit' in w.f.worker.inventory.list(actor)));
+        } finally { w.f.cleanup(); }
+    });
+}
