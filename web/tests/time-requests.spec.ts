@@ -108,3 +108,36 @@ test('an approved request whose grant was ended by a pause says the time has end
     await expect(page.locator('.time-request-history')).not.toContainText('Granted until');
   } finally { await context.close(); }
 });
+
+// The child page shows remaining time from the server's Date header and the deadline fields, never from this device's clock.
+async function mockStatus(child: Page, status: Record<string, unknown>, serverNow: number) {
+  await child.route('**/child/status', (route) => route.fulfill({
+    status: 200, contentType: 'application/json', headers: { Date: new Date(serverNow * 1000).toUTCString() },
+    body: JSON.stringify({ state: 'none', minutes: null, grantedMinutes: null, allowanceUntil: null, createdAt: null, expiresAt: null, code: null, canRequest: false, retryAfter: 0, ...status }),
+  }));
+}
+const TOKEN = 'A'.repeat(43);
+
+test('child page counts remaining time from server time, not the device clock', async ({ browser, demo }) => {
+  const { page: child, context } = await childPage(browser);
+  try {
+    // The device clock is a year off; the text must follow the server's Date header.
+    await child.clock.install({ time: new Date('2030-01-01T00:00:00Z') });
+    const base = 1_800_000_000;
+    await mockStatus(child, { state: 'pending', minutes: 30, expiresAt: base + 600 }, base);
+    await child.goto(`${demo.origin}/request.html#${TOKEN}`);
+    await expect(child.locator('#child-state')).toContainText('A parent will see this');
+    await expect(child.locator('#child-state')).toContainText('stays open for about 10 minutes more');
+    if (process.env.CF_SHOTS) await child.screenshot({ path: `${process.env.CF_SHOTS}/pending.png` });
+    await child.unroute('**/child/status');
+    await mockStatus(child, { state: 'approved', grantedMinutes: 30, allowanceUntil: base + 1500 }, base);
+    await child.clock.fastForward(6000);
+    await expect(child.locator('#child-state')).toContainText('Approved: 30 minutes');
+    await expect(child.locator('#child-state')).toContainText('About 25 minutes left.');
+    if (process.env.CF_SHOTS) await child.screenshot({ path: `${process.env.CF_SHOTS}/approved.png` });
+    await child.unroute('**/child/status');
+    await mockStatus(child, { state: 'approved', grantedMinutes: 30, allowanceUntil: base - 5 }, base);
+    await child.clock.fastForward(6000);
+    await expect(child.locator('#child-state')).toContainText('The extra time is about to end.');
+  } finally { await context.close(); }
+});
