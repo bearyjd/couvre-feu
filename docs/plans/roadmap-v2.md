@@ -24,7 +24,7 @@ These are not re-planned here, only placed. Source: ROADMAP.md.
 3. **Phase 3 schedules**: still open is the timezone strategy at the live test.
 4. **Phase 4 router release**: items 3 (default-restrict, decide after a month) and 10 (guest). PR #241 waits for scope acceptance and owner acceptance of same-segment traffic and the 16-device cap. The C3 per-MAC DNS counter, scoped conntrack read and reject rules for bypass detection (item 13) are unbuilt router changes that would ride this release.
 5. **Phase 5**: item 8 measurement spike, item 9 DoH list.
-6. **Content filtering** (items 11 and 12): the C0 live probe awaits owner approval; the NextDNS CLI on the router needs exception E1 to AGENTS.md:39.
+6. **Content filtering** (items 11 and 12): the C0 live probe awaits owner approval; the NextDNS CLI on the router needs exception E1 to AGENTS.md, Security & Configuration.
 7. **Open owner calls**: IPv6 rotation of a protected device counting as drift (PR #251 left it); the iOS restyle (#80) iPhone check; PR #249 and #254 follow-ups.
 
 ## 3. Evidence summary
