@@ -579,6 +579,10 @@ cf_reference_guard_v2() {
                 if(t=="filter"&&$2=="forwarding_rule"&&$0=="-A forwarding_rule --comment cf:v1 -j cf_fwd -m comment")next
                 if(t=="filter"&&$2=="input_rule"&&$0=="-A input_rule --comment cf:v1 -i br-lan -j cf_input -m comment")next
                 if(t=="nat"&&f==4&&$2=="prerouting_rule"&&$0=="-A prerouting_rule --comment cf:v1 -i br-lan -j cf_dns -m comment")next
+                # GL.iNet /etc/firewall.nat6 copies the IPv4 nat table into IPv6 on every firewall reload, minus DNAT and MASQUERADE: one inert
+                # jump into cf_dns and its one-line body. Couvre-feu never builds IPv6 nat objects and the copy shares nothing with the IPv4 chains.
+                if(t=="nat"&&f==6&&$0=="-A prerouting_rule --comment cf:v1 -i br-lan -j cf_dns -m comment"&&++copyjump==1)next
+                if(t=="nat"&&f==6&&$0~/^-A cf_dns --comment cf:v2 -j cf2_[ab]_d -m comment$/&&++copybody==1)next
                 exit 1
             }' || { cf_fail foreign_object_reference;return 1; }
         done
@@ -918,7 +922,10 @@ cf_staging_rollback() {
     for cf_sb_f in 4 6;do
         for cf_sb_t in filter nat mangle raw;do
             cf_sb_rules=$(cf_table "$cf_sb_f" -t "$cf_sb_t" -S) || { cf_sb_refuse rule_read;return 1; }
-            printf '%s\n' "$cf_sb_rules" | awk -v s="$cf_sb_slot" '$1=="-A"&&$2!~("^cf2_" s "_[figd]$"){for(i=3;i<NF;i++)if(($i=="-j"||$i=="-g")&&$(i+1)~("^cf2_" s "_[figd]$")||$i=="--match-set"&&$(i+1)~("^cf2_" s "_(k|p|d4|d6|u)$"))exit 1}' || { cf_sb_refuse referenced_target;return 1; }
+            # The IPv6 copy of cf_dns made by GL.iNet's firewall.nat6 may still name this slot (see cf_reference_guard_v2): one line, inert.
+            printf '%s\n' "$cf_sb_rules" | awk -v s="$cf_sb_slot" -v f="$cf_sb_f" -v t="$cf_sb_t" '$1=="-A"&&$2!~("^cf2_" s "_[figd]$"){
+                if(t=="nat"&&f==6&&$2=="cf_dns"&&$0~/^-A cf_dns( -m comment)? --comment "?cf:v2"?( -m comment)? -j cf2_[ab]_d$/&&++copybody==1)next
+                for(i=3;i<NF;i++)if(($i=="-j"||$i=="-g")&&$(i+1)~("^cf2_" s "_[figd]$")||$i=="--match-set"&&$(i+1)~("^cf2_" s "_(k|p|d4|d6|u)$"))exit 1}' || { cf_sb_refuse referenced_target;return 1; }
         done
     done
     cf_sb_sets=$(cf_backend ipset save) || { cf_sb_refuse set_read;return 1; }

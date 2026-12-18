@@ -870,11 +870,18 @@ class FailClosedReconstructionTests(unittest.TestCase):
                  for table, chains in tables.items() for chain, rows in chains.items() if rows}
         return rules, state['sets']
 
-    def fail_after_shadow_build(self, rollback_failures=()):
+    def fail_after_shadow_build(self, rollback_failures=(), ipv6_copy=False):
         """Fail a changing sync after its complete shadow build; returns (result, active, shadow)."""
         self.install()
         self.success(self.cfctl('sync', document=self.paused_policy()))
         active, shadow = self.slots(self.f)
+        if ipv6_copy:
+            # What GL.iNet's firewall.nat6 leaves from an earlier reload: an inert IPv6 cf_dns that still names the slot staged next.
+            state = self.f.backend()
+            nat = state['tables']['ip6tables'].setdefault('nat', {})
+            nat['cf_dns'] = [['-m', 'comment', '--comment', 'cf:v2', '-j', f'cf2_{shadow}_d']]
+            nat.setdefault('prerouting_rule', []).append(['-i', 'br-lan', '-m', 'comment', '--comment', 'cf:v1', '-j', 'cf_dns'])
+            self.f.update_backend(tables=state['tables'])
         failures = [dict(self.AFTER_BUILD)] + [dict(row, contains=[part.format(shadow=shadow) for part in row['contains']])
                                                for row in rollback_failures]
         self.f.update_backend(capture_effects=True, effects=[], failures=failures)
@@ -886,6 +893,13 @@ class FailClosedReconstructionTests(unittest.TestCase):
         self.f.update_backend(failures=[], capture_effects=False, effects=[])
         self.assertNotEqual(result.returncode, 0)
         return result, active, shadow
+
+    def test_stale_ipv6_copy_of_the_dns_chain_does_not_stop_the_staging_rollback(self):
+        result, active, shadow = self.fail_after_shadow_build(ipv6_copy=True)
+        self.assertNotIn('staging_rollback refused', result.stderr)
+        self.assertEqual(self.generation(shadow), ({}, {}))
+        self.assertFalse((self.f.root / 'etc/couvrefeu/runtime/firewall.intent').exists())
+        self.assertEqual(self.f.slot(), active)
 
     def test_failure_after_complete_shadow_build_rolls_back_slot_and_intent(self):
         result, active, shadow = self.fail_after_shadow_build()
