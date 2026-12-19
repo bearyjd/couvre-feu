@@ -109,7 +109,7 @@ cf_capture_entry_tick() {
     printf '%s\n' "$((cf_entry_seconds * 100 + cf_entry_fraction))"
 }
 CF_PLATFORM_ENTRY_TICK=$(cf_capture_entry_tick) || CF_PLATFORM_ENTRY_TICK=
-CF_BOOTSTRAP_PIN=3b4b8c531a8f9953b0cf0f4937a53df976f960c619fb01d523c0204031f11b0f
+CF_BOOTSTRAP_PIN=5499c35c86d92bcc79805f3f21a93e8a0a73f999462ca01afd08401aca457d65
 platform_bootstrap_path=$CF_LIB/platform-bootstrap.sh
 if ! { [ -f "$platform_bootstrap_path" ] && [ ! -L "$platform_bootstrap_path" ] && [ "$(CDPATH='' cd -- "${platform_bootstrap_path%/*}" && pwd -P)" = "${platform_bootstrap_path%/*}" ]; }; then cf_bootstrap_refuse; fi
 platform_bootstrap_digest=$(timeout -s KILL 6 sha256sum "$platform_bootstrap_path") || cf_bootstrap_refuse
@@ -183,6 +183,9 @@ if [ "$#" = 1 ] && { [ "$1" = sync ] || [ "$1" = rpc-sync ]; }; then
         exit 1
     fi
 fi
+# Only the exact read-only status request may carry the additive platform_lock member on contention.
+platform_status_request=0
+if [ "$#" = 2 ] && [ "$1" = status ] && [ "$2" = --json ]; then platform_status_request=1; fi
 platform_admit runtime "$CF_BASE" "$CF_LIB"
 if [ -n "$CF_CALLBACK_GENERATION" ]; then
     platform_transaction_mutex

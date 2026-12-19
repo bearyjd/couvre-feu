@@ -821,6 +821,141 @@ class VendorAdmissionTests(unittest.TestCase):
         self.assertEqual(self.calls.read_text().splitlines(), ['complete-two-pass-boundary'])
         self.assertEqual(fixtures.full_snapshot(self.root), before)
 
+    # Stale-lock visibility (audit: platform-lock-visibility). Nothing is reclaimed: the lock is only observed.
+    def contended(self, status_request=False):
+        flag = 'platform_status_request=1; ' if status_request else ''
+        return subprocess.run(SHELL + ['-c', self.setup + flag + self.admit(), str(self.root / 'cfctl')],
+                              capture_output=True, text=True)
+
+    @staticmethod
+    def host_uptime():
+        return float(Path('/proc/uptime').read_text().split()[0])
+
+    def in_boot_age(self, wanted, floor):
+        # The observer reports predates_boot before it looks at the owner, so a fixture lock older than
+        # this host's uptime would get the wrong reason on a freshly booted runner. Keep the age inside
+        # this boot (30 s margin); skip when the host is too young to hold an age of at least `floor`.
+        age = min(wanted, int(self.host_uptime()) - 30)
+        if age < floor:
+            self.skipTest(f'host uptime too short for a {floor}s in-boot lock age')
+        return age
+
+    def make_lock(self, pid=None, age=0, token=False):
+        lock = self.root / 'tmp/couvrefeu-platform.lock'
+        lock.mkdir(mode=0o700)
+        if pid is not None:
+            (lock / 'pid').write_text(f'{pid}\n')
+            (lock / 'pid').chmod(0o600)
+        old = time.time() - age
+        os.utime(lock, (old, old))
+        return lock
+
+    def dead_pid(self):
+        child = subprocess.Popen(['true'])
+        child.wait()
+        return child.pid
+
+    def test_stale_lock_with_dead_owner_is_reported_not_reclaimed(self):
+        age = self.in_boot_age(900, 30)
+        lock = self.make_lock(self.dead_pid(), age=age)
+        before = fixtures.full_snapshot(self.root)
+        result = self.contended(status_request=True)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('platform transaction_contention', result.stderr)
+        self.assertIn('lock=stale', result.stderr)
+        reply = json.loads(result.stdout)
+        self.assertEqual(reply['ok'], False)
+        self.assertEqual(reply['errors'], ['platform_busy'])
+        self.assertEqual(reply['platform_lock']['state'], 'stale')
+        self.assertEqual(reply['platform_lock']['reason'], 'owner_dead')
+        self.assertGreaterEqual(reply['platform_lock']['ageSeconds'], age)
+        self.assertTrue(lock.is_dir())
+        self.assertEqual(fixtures.full_snapshot(self.root), before)
+
+    def test_ordinary_command_keeps_the_exact_busy_reply_and_logs_the_state(self):
+        self.make_lock(self.dead_pid(), age=self.in_boot_age(900, 30))
+        result = self.contended()
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, '{"ok":false,"errors":["platform_busy"]}\n')
+        self.assertIn('lock=stale', result.stderr)
+
+    def test_live_owner_lock_is_held(self):
+        child = subprocess.Popen(['sleep', '60'])
+        try:
+            self.make_lock(child.pid, age=3)
+            result = self.contended(status_request=True)
+            reply = json.loads(result.stdout)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(reply['platform_lock']['state'], 'held')
+            self.assertEqual(reply['platform_lock']['ownerPid'], child.pid)
+            self.assertLess(reply['platform_lock']['ageSeconds'], 120)
+        finally:
+            child.kill(); child.wait()
+
+    def test_reused_owner_pid_is_stale(self):
+        # A live process that began long after the lock was taken cannot be the owner.
+        child = subprocess.Popen(['sleep', '60'])
+        try:
+            self.make_lock(child.pid, age=self.in_boot_age(7200, 90))
+            reply = json.loads(self.contended(status_request=True).stdout)
+            self.assertEqual(reply['platform_lock']['state'], 'stale')
+            self.assertEqual(reply['platform_lock']['reason'], 'owner_pid_reused')
+        finally:
+            child.kill(); child.wait()
+
+    def test_lock_older_than_this_boot_is_stale_predates_boot(self):
+        # Whatever the owner record says (live pid here), a lock older than the current boot is a leftover.
+        child = subprocess.Popen(['sleep', '60'])
+        try:
+            self.make_lock(child.pid, age=int(self.host_uptime()) + 3600)
+            result = self.contended(status_request=True)
+            reply = json.loads(result.stdout)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(reply['platform_lock']['state'], 'stale')
+            self.assertEqual(reply['platform_lock']['reason'], 'predates_boot')
+            self.assertTrue((self.root / 'tmp/couvrefeu-platform.lock').is_dir())
+        finally:
+            child.kill(); child.wait()
+
+    def test_fixture_ages_stay_inside_the_current_boot(self):
+        self.assertLessEqual(self.in_boot_age(10**9, 0), int(self.host_uptime()) - 30)
+
+    def test_unpublished_lock_is_held_when_young_and_stale_when_old(self):
+        for age, state in ((1, 'held'), (self.in_boot_age(600, 30), 'stale')):
+            with self.subTest(age=age):
+                self.make_lock(None, age=age)
+                reply = json.loads(self.contended(status_request=True).stdout)
+                self.assertEqual(reply['platform_lock']['state'], state)
+                if state == 'stale':
+                    self.assertEqual(reply['platform_lock']['reason'], 'no_owner_record')
+                (self.root / 'tmp/couvrefeu-platform.lock').rmdir()
+
+    def test_malformed_owner_record_is_stale_never_trusted(self):
+        age = self.in_boot_age(600, 30)
+        lock = self.make_lock(None, age=age)
+        (lock / 'pid').write_text('12abc\n'); (lock / 'pid').chmod(0o600)
+        old = time.time() - age
+        os.utime(lock, (old, old))  # writing the record touched the directory; restore its age
+        reply = json.loads(self.contended(status_request=True).stdout)
+        self.assertEqual(reply['platform_lock']['state'], 'stale')
+        self.assertEqual(reply['platform_lock']['reason'], 'owner_record_invalid')
+
+    def test_no_lock_directory_reports_none(self):
+        # No platform lock directory (the refusal came from the transaction mutex): state is none.
+        result = self.run_shell('platform_lock_observe; printf "%s %s\\n" "$platform_lock_state" "$platform_lock_age"')
+        self.assertEqual(result.stdout.strip(), 'none 0', result.stderr)
+
+    def test_observed_stale_lock_is_cleared_only_by_explicit_recovery(self):
+        lock = self.make_lock(self.dead_pid(), age=self.in_boot_age(900, 30))
+        self.assertEqual(self.contended().returncode, 2)
+        self.assertEqual(self.contended().returncode, 2)  # still refused: never auto-reclaimed
+        self.assertTrue(lock.is_dir())
+        result = self.run_shell('platform_lock_recover')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(lock.exists())
+        result = self.run_shell(self.admit() + 'platform_lock_release')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_failed_input_stage_after_vendor_admission_releases_owned_lock(self):
         # Fallback path only: cfctl stages sync/rpc-sync before platform_admit; the real-cfctl
         # ordering is proven behaviourally by test_open_stdin_sync_holds_no_lock_and_expire_proceeds.

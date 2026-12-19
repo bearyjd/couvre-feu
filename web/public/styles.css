@@ -979,7 +979,8 @@ footer {
 .request-link-issued { display: grid; gap: .5rem; }
 .link-home-screen summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
 .time-request .button, .time-request-history .button, .request-link .button { min-height: 44px; min-width: 44px; }
-.time-request [data-grant-less] { align-items: center; }
+.time-request .grant-other summary { min-height: 44px; display: inline-flex; align-items: center; cursor: pointer; }
+.time-request .grant-other .person-controls { align-items: center; margin-top: .25rem; }
 .child-request { max-width: 32rem; margin: 0 auto; padding: 1.5rem 1rem; display: grid; gap: 1rem; }
 .child-request fieldset { display: grid; gap: .5rem; border: 1px solid var(--line); border-radius: var(--radius); padding: .75rem; }
 .child-request input[type="text"] { width: 100%; }

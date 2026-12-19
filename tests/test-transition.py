@@ -330,6 +330,94 @@ printf '%s\\n' '-A example -m time --weekdays Sun,Wed,Mon --kerneltz -j DROP' | 
         reply['dst'] = '192.168.1.20'
         self.assertEqual(model.evaluate_fixture_chain(state['tables']['iptables']['filter'], 'FORWARD', reply, state['sets']), 'ACCEPT')
 
+    def drop_hooks_and_child(self):
+        """An fw3 reload empties the parent hooks while the paused child's tablet is off."""
+        state = self.f.backend()
+        for family in state['tables'].values():
+            family['filter']['forwarding_rule'] = []
+            family['filter']['input_rule'] = []
+            family['nat']['prerouting_rule'] = []
+        self.f.update_backend(tables=state['tables'],
+                              neighbors=[row for row in state['neighbors'] if row['mac'] != KID])
+        (self.f.root / 'tmp/dhcp.leases').write_text(f'0 {OTHER_KID} 192.168.1.22 fixture2 *\n')
+
+    def hooks(self):
+        tables = self.f.backend()['tables']
+        return [bool(tables[f]['filter'][c]) for f in ('iptables', 'ip6tables') for c in ('forwarding_rule', 'input_rule')] + \
+            [bool(tables['iptables']['nat']['prerouting_rule'])]
+
+    def outbound_decision(self, family, mac):
+        state = self.f.backend()
+        outbound = dict(packet(family), mac=mac)
+        return model.evaluate_fixture_chain(state['tables'][family]['filter'], 'FORWARD', outbound, state['sets'])
+
+    def test_lost_hooks_are_restored_while_a_blocked_child_is_offline(self):
+        self.success(self.f.run('sync', document=self.paused_policy()))
+        self.drop_hooks_and_child()
+        self.assertEqual(self.hooks(), [False] * 5)
+        result = self.f.run('apply-fw')
+        status = json.loads(result.stdout)
+        # Degraded, not healthy: the missing address is still reported, but enforcement is back.
+        self.assertIs(status['ok'], False, status)
+        self.assertNotIn('incomplete_transition_address_coverage', status['errors'])
+        self.assertIn('incomplete_address_coverage', status['errors'])
+        self.assertEqual(self.hooks(), [True] * 5)
+        state = self.f.backend()
+        self.assertCountEqual(state['sets'][self.f.active_set('p')]['members'], [KID, OTHER_KID])
+        for family in ('iptables', 'ip6tables'):
+            for mac in (KID, OTHER_KID):
+                self.assertIn(self.outbound_decision(family, mac), ('REJECT', 'DROP'))
+            self.assertNotIn(self.outbound_decision(family, PROTECTED), ('REJECT', 'DROP'))
+        # Repeat runs stay degraded and unchanged; the device returning restores full health.
+        again = self.f.run('apply-fw')
+        self.assertNotEqual(again.returncode, 0)
+        self.assertEqual(self.hooks(), [True] * 5)
+        self.f.update_backend(neighbors=[row for row in self.f.backend()['neighbors']] + [{'ip': '192.168.1.20', 'mac': KID, 'state': 'REACHABLE'}])
+        (self.f.root / 'tmp/dhcp.leases').write_text(f'0 {KID} 192.168.1.20 fixture *\n0 {OTHER_KID} 192.168.1.22 fixture2 *\n')
+        self.success(self.f.run('apply-fw'))
+        self.assertEqual(self.hooks(), [True] * 5)
+
+    def test_intact_hooks_with_offline_blocked_child_still_keep_installed_rules(self):
+        self.success(self.f.run('sync', document=self.paused_policy()))
+        state = self.f.backend()
+        self.f.update_backend(neighbors=[row for row in state['neighbors'] if row['mac'] != KID])
+        (self.f.root / 'tmp/dhcp.leases').write_text(f'0 {OTHER_KID} 192.168.1.22 fixture2 *\n')
+        before = self.f.backend()['tables']
+        offset = len(self.f.mutation_calls())
+        result = self.f.run('apply-fw')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('incomplete_transition_address_coverage', json.loads(result.stdout)['errors'])
+        self.assertEqual(self.f.backend()['tables'], before)
+        self.assertEqual([row for row in self.f.mutation_calls()[offset:] if row['command'] != 'conntrack'], [])
+
+    def test_lost_hooks_after_pause_expiry_resume_without_the_offline_child(self):
+        doc = self.paused_policy()
+        expiry = int(self.f.env['CF_NOW']) + 30
+        doc['pauses'][0]['until'] = expiry
+        self.success(self.f.run('sync', document=doc))
+        self.drop_hooks_and_child()
+        self.f.env['CF_NOW'] = str(expiry + 1)
+        self.success(self.f.run('expire'))
+        self.assertEqual(self.hooks(), [True] * 5)
+        self.assertEqual(self.f.backend()['sets'][self.f.active_set('p')]['members'], [])
+        self.verify_reachability(self.f.backend(), child_blocked=False)
+
+    def test_concurrent_cron_expire_and_include_apply_converge_with_hooks_restored(self):
+        self.success(self.f.run('sync', document=self.paused_policy()))
+        self.drop_hooks_and_child()
+        procs = [subprocess.Popen(self.f.shell + [str(self.f.router / 'cfctl'), action], env=self.f.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                 for action in ('apply-fw', 'expire', 'apply-fw')]
+        outputs = [proc.communicate(timeout=240) for proc in procs]
+        for out, _err in outputs:
+            self.assertNotIn('"unsafe_lock"', out)
+        self.assertEqual(self.hooks(), [True] * 5)
+        state = self.f.backend()
+        self.assertCountEqual(state['sets'][self.f.active_set('p')]['members'], [KID, OTHER_KID])
+        for family in ('iptables', 'ip6tables'):
+            self.assertIn(self.outbound_decision(family, KID), ('REJECT', 'DROP'))
+        self.assertFalse((self.f.root / 'etc/couvrefeu/runtime/firewall.intent').exists())
+
     def test_unchanged_active_schedule_drains_both_directions_without_rebuilding(self):
         doc = policy()
         self.f.env['CF_NOW'] = '1736204400'  # Monday fixture epoch.

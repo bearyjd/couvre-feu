@@ -32,10 +32,11 @@ function el(tag, props = {}, ...children) {
 export function createTimeRequests({ session, people, end = async () => ({ sent: false, reason: 'Not available.' }) }) {
   const root = document.querySelector('#time-requests');
   let disabled = false, key = '', data = null, notice = '', link = null, drawn = '', timer = null, wantFocus = '', homeOpen = false;
+  const opened = new Set(); // request ids whose 'Other amounts' disclosure is open, so a poll redraw does not fold it
   const busy = new Map(); // request id or person id -> 'grant' | 'decline' | 'end'; a control is disabled while its entry exists
   const nowSeconds = () => Math.floor(Date.now() / 1000);
   const sessionKey = () => { const current = session(); return current ? `${current.actor.id}:${current.csrfToken}` : ''; };
-  const clearAll = () => { data = null; link = null; homeOpen = false; notice = ''; drawn = ''; wantFocus = ''; busy.clear(); root.replaceChildren(); root.hidden = true; };
+  const clearAll = () => { data = null; link = null; homeOpen = false; notice = ''; drawn = ''; wantFocus = ''; busy.clear(); opened.clear(); root.replaceChildren(); root.hidden = true; };
 
   const nameOf = (id) => people().find((person) => person.id === id)?.name ?? id;
   async function call(path, body) {
@@ -113,14 +114,22 @@ export function createTimeRequests({ session, people, end = async () => ({ sent:
         notice = result.request.state === 'unsupported' ? MESSAGES.schedule_override_unsupported : '';
       }, item.id, 'grant', `grant:${item.id}`) }, `Grant ${minutes} min`);
   }
+  // The minutes a parent last chose for this child, from the server's own history (grantedMinutes), so nothing is stored in the browser.
+  // Never above what the child asked for or the cap, and only a known option; otherwise the requested amount stays the default.
+  function defaultMinutes(item, asked) {
+    const last = (data?.requests ?? []).filter((other) => other.personId === item.personId && other.id !== item.id && other.state === 'approved' && Number.isInteger(other.grantedMinutes) && other.grantedMinutes > 0)
+      .sort((a, b) => (b.decidedAt ?? 0) - (a.decidedAt ?? 0))[0]?.grantedMinutes;
+    return last && last <= asked && [asked, ...LESS_MINUTES].includes(last) ? last : asked;
+  }
   function requestCard(item) {
-    const who = nameOf(item.personId), minutes = Math.min(item.minutes, CAP_MINUTES), inFlight = busy.get(item.id);
+    const who = nameOf(item.personId), asked = Math.min(item.minutes, CAP_MINUTES), inFlight = busy.get(item.id), minutes = defaultMinutes(item, asked);
     const grant = grantButton(item, who, minutes, true, inFlight);
     const decline = el('button', { class: 'button secondary', type: 'button', disabled: Boolean(inFlight), 'data-focus': `decline:${item.id}`, 'aria-label': `Decline request from ${who}`,
       onclick: () => void act(`/time-requests/${item.id}/decline`, {}, () => { notice = 'Request declined.'; }, item.id, 'decline', `decline:${item.id}`) }, 'Decline');
-    const less = LESS_MINUTES.filter((value) => value < minutes);
-    const lessGroup = less.length ? el('div', { class: 'person-controls', role: 'group', 'data-grant-less': item.id, 'aria-label': `Grant less time for ${who}` },
-      el('span', {}, 'Grant less:'), ...less.map((value) => grantButton(item, who, value, false, inFlight))) : null;
+    const other = [asked, ...LESS_MINUTES].filter((value) => value <= asked && value !== minutes).sort((a, b) => b - a);
+    const lessGroup = other.length ? el('details', { class: 'grant-other', 'data-grant-less': item.id, open: opened.has(item.id), ontoggle: (event) => { if (event.target.open) opened.add(item.id); else opened.delete(item.id); } },
+      el('summary', {}, 'Other amounts'),
+      el('div', { class: 'person-controls', role: 'group', 'aria-label': `Other amounts of time for ${who}` }, ...other.map((value) => grantButton(item, who, value, false, inFlight)))) : null;
     return el('li', { class: 'time-request', 'data-request': item.id },
       el('strong', {}, `${who} asks for ${item.minutes} minutes`),
       el('span', { class: 'reason-detail' }, item.reason ? `“${item.reason}”` : 'No reason given'),
