@@ -10,7 +10,7 @@ CF_PLATFORM_LOCKED=0
 CF_PLATFORM_NESTED=0
 CF_PLATFORM_OWNER=0:0
 CF_PLATFORM_LIB=
-CF_RELEASE_ID=d9ef3e6ebba166f9955a7d8fca4ca60b486a4e6b253f27b4bd74e66f58a7e4a7
+CF_RELEASE_ID=a5e6d0c105b5df2f7a5f60abb06bf3177b376cd1ac1e0a7da77204fd7cb1b795
 CF_VENDOR_PROFILE=gl-xe3000-4.8.3-logd-011-v1
 CF_OS_TRUST_PROFILE=gl-xe3000-4.8.3-os-trust-v1
 CF_PLATFORM_INITIAL_WRITE=0
@@ -38,7 +38,7 @@ platform_busy_report() {
             "$platform_lock_state" "$platform_lock_age" "$platform_lock_pid" "$platform_obs_reason"
     else printf '%s\n' '{"ok":false,"errors":["platform_busy"]}'; fi
 }
-# Read-only classification of /tmp/couvrefeu-platform.lock: none | held | stale. The owner pid is the
+# Read-only classification of the platform lock directory: none | held | stale. The owner pid is the
 # record the lock already carries; "started" is the lock directory's mtime; boot is implied by comparing
 # that mtime with this boot's start. Stale means the recorded owner cannot be the holder: it is gone,
 # began after the lock was taken (pid reuse), the record is malformed, or the lock predates this boot.

@@ -931,8 +931,11 @@ class VendorAdmissionTests(unittest.TestCase):
                 (self.root / 'tmp/couvrefeu-platform.lock').rmdir()
 
     def test_malformed_owner_record_is_stale_never_trusted(self):
-        lock = self.make_lock(None, age=self.in_boot_age(600, 30))
+        age = self.in_boot_age(600, 30)
+        lock = self.make_lock(None, age=age)
         (lock / 'pid').write_text('12abc\n'); (lock / 'pid').chmod(0o600)
+        old = time.time() - age
+        os.utime(lock, (old, old))  # writing the record touched the directory; restore its age
         reply = json.loads(self.contended(status_request=True).stdout)
         self.assertEqual(reply['platform_lock']['state'], 'stale')
         self.assertEqual(reply['platform_lock']['reason'], 'owner_record_invalid')
