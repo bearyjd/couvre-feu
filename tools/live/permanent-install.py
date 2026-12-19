@@ -271,6 +271,19 @@ def phase_results(lines, phases):
     return results
 
 
+STATUS_ATTEMPTS = 5  # PI_STATUS_ATTEMPTS in permanent-install.sh
+
+
+def settled_status_healthy(lines):
+    """VERIFY re-reads a not-yet-healthy status a bounded number of times: every earlier read must be announced by a
+    status_settle line, and only the final read has to be the healthy empty shape."""
+    statuses = [line for line in lines if line.startswith('INFO status ')]
+    settles = [line for line in lines if line.startswith('INFO status_settle ')]
+    if not statuses or len(statuses) > STATUS_ATTEMPTS or len(settles) != len(statuses) - 1:
+        return False
+    return FR.status_healthy(statuses[-1:])
+
+
 def completed(lines, remote_exit, timed_out, phases, results, activate):
     """Every planned phase OK once, the single final line, and for an install a healthy status and one generation."""
     end_line = PASS_LINE if activate else VALIDATED_LINE
@@ -282,7 +295,7 @@ def completed(lines, remote_exit, timed_out, phases, results, activate):
         return 'MUTATION_BEGIN' not in lines
     generations = [line.split(' ', 1)[1] for line in lines if line.startswith('PERMANENT_GENERATION ')]
     return (lines.count('MUTATION_BEGIN') == 1 and len(generations) == 1
-            and re.fullmatch(r'[0-9a-f]{64}', generations[0]) is not None and FR.status_healthy(lines))
+            and re.fullmatch(r'[0-9a-f]{64}', generations[0]) is not None and settled_status_healthy(lines))
 
 
 def classify(stdout_text, remote_exit, timed_out, phases=PHASES, activate=True):
@@ -306,9 +319,15 @@ def rollback_lines(stdout_text):
 
 
 def unknown_rollback(details):
-    return (f'ROLLBACK_COMMAND /bin/sh /etc/.couvrefeu-release-{details["releaseId"]}/uninstall.sh '
-            '(only meaningful if the router shows MUTATION_BEGIN effects; separate approval; verify the file first: '
-            f'expected sha256 {details["uninstallSha256"]})')
+    release = f'/etc/.couvrefeu-release-{details["releaseId"]}'
+    return (f'ROLLBACK_COMMAND after a kill or dropped session run, in this order and each under separate approval: '
+            f'1) /bin/sh {release}/cfctl recover-install-lock (from a complete, independently authenticated release source; '
+            'if that directory is absent or partial use another authenticated source, never partial or old helpers; '
+            'it refuses live workers and preserves evidence), then '
+            f'2) /bin/sh {release}/uninstall.sh once, no arguments '
+            '(only meaningful if the router shows MUTATION_BEGIN effects; verify the file first: '
+            f'expected sha256 {details["uninstallSha256"]}; never remove lock directories by hand; see '
+            'docs/runbooks/live-first-rehearsal.md, Stale install lock recovery)')
 
 
 def claim_plan(config, plan_sha):

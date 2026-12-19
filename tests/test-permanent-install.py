@@ -617,6 +617,23 @@ class RemoteRunTests(PermanentBase):
         self.assert_verify_stop('status_not_healthy_empty', ('awk', ('"ok":true,"desiredRevision":0',),
                                                              self.edit_last('s/"ok":true/"ok":false/')))
 
+    def test_status_settles_after_a_transient_unhealthy_read(self):
+        # The first status read is unhealthy (reconcile still settling); a later read is healthy: VERIFY must pass.
+        marker = shlex.quote(str(self.root / 'status-first-read'))
+        edit = self.edit_last('s/"ok":true/"ok":false/')
+        self.hook('awk', ('"ok":true,"desiredRevision":0',), f'[ -e {marker} ] || {{ : > {marker}; {edit}; }}')
+        code, out, err = self.execute()
+        stdout = self.stdout()
+        self.assertEqual(code, 0, out + err + stdout)
+        self.assertIn('status_settle attempt=1 not_yet_healthy', stdout)
+        self.assertIn('PERMANENT_GENERATION', stdout)
+
+    def test_status_that_never_settles_still_stops(self):
+        stdout = self.assert_verify_stop('status_not_healthy_empty', ('awk', ('"ok":true,"desiredRevision":0',),
+                                                                     self.edit_last('s/"drift":false/"drift":true/')))
+        self.assertIn('status_settle attempt=4 not_yet_healthy', stdout)
+        self.assertNotIn('attempt=5 not_yet_healthy', stdout)
+
     def test_release_uninstall_missing_stops(self):
         action = f'rm -f {shlex.quote(str(self.release_dir() / "uninstall.sh"))}'
         stdout = self.assert_verify_stop('release_uninstall_missing', ('grep', ('CF_RELEASE_ID=',), action))
@@ -747,8 +764,11 @@ class RemoteRunTests(PermanentBase):
         self.assertIn('UNKNOWN:', out)
         rid = self.tool.FR.release_id(self.tool.FR.head_source()[1])
         digest = __import__('hashlib').sha256(self.tool.FR.emitted_tree(self.tool.FR.head_source()[1])['uninstall.sh'][1]).hexdigest()
-        rollback = (f'ROLLBACK_COMMAND /bin/sh /etc/.couvrefeu-release-{rid}/uninstall.sh (only meaningful if the router shows '
-                    f'MUTATION_BEGIN effects; separate approval; verify the file first: expected sha256 {digest})')
+        rollback = self.tool.unknown_rollback({'releaseId': rid, 'uninstallSha256': digest})
+        # A kill requires recover-install-lock first, then the single uninstall (runbook: Stale install lock recovery).
+        self.assertLess(rollback.index('recover-install-lock'), rollback.index('uninstall.sh'))
+        self.assertIn(f'/etc/.couvrefeu-release-{rid}/cfctl recover-install-lock', rollback)
+        self.assertIn(f'expected sha256 {digest}', rollback)
         self.assertIn(rollback, summary['rollback'])
         self.assertIn(rollback, out)
         self.assertIn('SIGKILL', out)
@@ -762,7 +782,11 @@ class RemoteRunTests(PermanentBase):
         self.assertEqual(code, 2)
         summary = json.loads((self.evidence() / 'summary.json').read_text())
         self.assertEqual(summary['outcome'], 'UNKNOWN')
-        self.assertTrue(summary['rollback'][0].startswith('ROLLBACK_COMMAND /bin/sh /etc/.couvrefeu-release-'))
+        # An unknown outcome advertises recover-install-lock before the single uninstall (runbook: Stale install lock recovery).
+        rollback = summary['rollback'][0]
+        self.assertTrue(rollback.startswith('ROLLBACK_COMMAND '))
+        self.assertLess(rollback.index('/cfctl recover-install-lock'), rollback.index('/uninstall.sh'))
+        self.assertIn('/bin/sh /etc/.couvrefeu-release-', rollback)
         self.assertIn('ROLLBACK_COMMAND', err)
 
 
@@ -789,6 +813,19 @@ class ClassifyTests(unittest.TestCase):
                 ('no mutation marker', self.lines(drop=('MUTATION_BEGIN',)), 0, False)):
             with self.subTest(label):
                 self.assertNotEqual(SOURCE.classify(text, code, timed)[0], 'PASS')
+
+    def test_settled_status_passes_only_when_announced_and_final_read_is_healthy(self):
+        bad = self.healthy.replace('"ok":true', '"ok":false')
+        settle = 'INFO status_settle attempt=1 not_yet_healthy'
+        def with_reads(*reads):
+            text = self.lines()
+            return text.replace(self.healthy + '\n', ''.join(line + '\n' for line in reads))
+        self.assertEqual(SOURCE.classify(with_reads(bad, settle, self.healthy), 0, False)[0], 'PASS')
+        for label, reads in (('final unhealthy', (self.healthy, settle, bad)), ('unannounced extra read', (bad, self.healthy)),
+                             ('settle without extra read', (settle, self.healthy)),
+                             ('too many reads', (bad, settle, bad, settle, bad, settle, bad, settle, bad, settle, self.healthy))):
+            with self.subTest(label):
+                self.assertNotEqual(SOURCE.classify(with_reads(*reads), 0, False)[0], 'PASS')
 
     def test_stopped_refused_and_unknown(self):
         stopped = self.lines('PHASE VERIFY FAIL x', 'ROLLBACK_COMMAND /bin/sh /etc/.couvrefeu-release-x/uninstall.sh',
