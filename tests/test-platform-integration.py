@@ -827,6 +827,19 @@ class VendorAdmissionTests(unittest.TestCase):
         return subprocess.run(SHELL + ['-c', self.setup + flag + self.admit(), str(self.root / 'cfctl')],
                               capture_output=True, text=True)
 
+    @staticmethod
+    def host_uptime():
+        return float(Path('/proc/uptime').read_text().split()[0])
+
+    def in_boot_age(self, wanted, floor):
+        # The observer reports predates_boot before it looks at the owner, so a fixture lock older than
+        # this host's uptime would get the wrong reason on a freshly booted runner. Keep the age inside
+        # this boot (30 s margin); skip when the host is too young to hold an age of at least `floor`.
+        age = min(wanted, int(self.host_uptime()) - 30)
+        if age < floor:
+            self.skipTest(f'host uptime too short for a {floor}s in-boot lock age')
+        return age
+
     def make_lock(self, pid=None, age=0, token=False):
         lock = self.root / 'tmp/couvrefeu-platform.lock'
         lock.mkdir(mode=0o700)
@@ -843,7 +856,8 @@ class VendorAdmissionTests(unittest.TestCase):
         return child.pid
 
     def test_stale_lock_with_dead_owner_is_reported_not_reclaimed(self):
-        lock = self.make_lock(self.dead_pid(), age=900)
+        age = self.in_boot_age(900, 30)
+        lock = self.make_lock(self.dead_pid(), age=age)
         before = fixtures.full_snapshot(self.root)
         result = self.contended(status_request=True)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -854,12 +868,12 @@ class VendorAdmissionTests(unittest.TestCase):
         self.assertEqual(reply['errors'], ['platform_busy'])
         self.assertEqual(reply['platform_lock']['state'], 'stale')
         self.assertEqual(reply['platform_lock']['reason'], 'owner_dead')
-        self.assertGreaterEqual(reply['platform_lock']['ageSeconds'], 900)
+        self.assertGreaterEqual(reply['platform_lock']['ageSeconds'], age)
         self.assertTrue(lock.is_dir())
         self.assertEqual(fixtures.full_snapshot(self.root), before)
 
     def test_ordinary_command_keeps_the_exact_busy_reply_and_logs_the_state(self):
-        self.make_lock(self.dead_pid(), age=900)
+        self.make_lock(self.dead_pid(), age=self.in_boot_age(900, 30))
         result = self.contended()
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, '{"ok":false,"errors":["platform_busy"]}\n')
@@ -882,15 +896,32 @@ class VendorAdmissionTests(unittest.TestCase):
         # A live process that began long after the lock was taken cannot be the owner.
         child = subprocess.Popen(['sleep', '60'])
         try:
-            self.make_lock(child.pid, age=7200)
+            self.make_lock(child.pid, age=self.in_boot_age(7200, 90))
             reply = json.loads(self.contended(status_request=True).stdout)
             self.assertEqual(reply['platform_lock']['state'], 'stale')
             self.assertEqual(reply['platform_lock']['reason'], 'owner_pid_reused')
         finally:
             child.kill(); child.wait()
 
+    def test_lock_older_than_this_boot_is_stale_predates_boot(self):
+        # Whatever the owner record says (live pid here), a lock older than the current boot is a leftover.
+        child = subprocess.Popen(['sleep', '60'])
+        try:
+            self.make_lock(child.pid, age=int(self.host_uptime()) + 3600)
+            result = self.contended(status_request=True)
+            reply = json.loads(result.stdout)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(reply['platform_lock']['state'], 'stale')
+            self.assertEqual(reply['platform_lock']['reason'], 'predates_boot')
+            self.assertTrue((self.root / 'tmp/couvrefeu-platform.lock').is_dir())
+        finally:
+            child.kill(); child.wait()
+
+    def test_fixture_ages_stay_inside_the_current_boot(self):
+        self.assertLessEqual(self.in_boot_age(10**9, 0), int(self.host_uptime()) - 30)
+
     def test_unpublished_lock_is_held_when_young_and_stale_when_old(self):
-        for age, state in ((1, 'held'), (600, 'stale')):
+        for age, state in ((1, 'held'), (self.in_boot_age(600, 30), 'stale')):
             with self.subTest(age=age):
                 self.make_lock(None, age=age)
                 reply = json.loads(self.contended(status_request=True).stdout)
@@ -900,7 +931,7 @@ class VendorAdmissionTests(unittest.TestCase):
                 (self.root / 'tmp/couvrefeu-platform.lock').rmdir()
 
     def test_malformed_owner_record_is_stale_never_trusted(self):
-        lock = self.make_lock(None, age=600)
+        lock = self.make_lock(None, age=self.in_boot_age(600, 30))
         (lock / 'pid').write_text('12abc\n'); (lock / 'pid').chmod(0o600)
         reply = json.loads(self.contended(status_request=True).stdout)
         self.assertEqual(reply['platform_lock']['state'], 'stale')
@@ -912,7 +943,7 @@ class VendorAdmissionTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), 'none 0', result.stderr)
 
     def test_observed_stale_lock_is_cleared_only_by_explicit_recovery(self):
-        lock = self.make_lock(self.dead_pid(), age=900)
+        lock = self.make_lock(self.dead_pid(), age=self.in_boot_age(900, 30))
         self.assertEqual(self.contended().returncode, 2)
         self.assertEqual(self.contended().returncode, 2)  # still refused: never auto-reclaimed
         self.assertTrue(lock.is_dir())
