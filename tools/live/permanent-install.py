@@ -306,9 +306,15 @@ def rollback_lines(stdout_text):
 
 
 def unknown_rollback(details):
-    return (f'ROLLBACK_COMMAND /bin/sh /etc/.couvrefeu-release-{details["releaseId"]}/uninstall.sh '
-            '(only meaningful if the router shows MUTATION_BEGIN effects; separate approval; verify the file first: '
-            f'expected sha256 {details["uninstallSha256"]})')
+    release = f'/etc/.couvrefeu-release-{details["releaseId"]}'
+    return (f'ROLLBACK_COMMAND after a kill or dropped session run, in this order and each under separate approval: '
+            f'1) /bin/sh {release}/cfctl recover-install-lock (from a complete, independently authenticated release source; '
+            'if that directory is absent or partial use another authenticated source, never partial or old helpers; '
+            'it refuses live workers and preserves evidence), then '
+            f'2) /bin/sh {release}/uninstall.sh once, no arguments '
+            '(only meaningful if the router shows MUTATION_BEGIN effects; verify the file first: '
+            f'expected sha256 {details["uninstallSha256"]}; never remove lock directories by hand; see '
+            'docs/runbooks/live-first-rehearsal.md, Stale install lock recovery)')
 
 
 def claim_plan(config, plan_sha):

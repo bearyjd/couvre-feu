@@ -617,6 +617,23 @@ class RemoteRunTests(PermanentBase):
         self.assert_verify_stop('status_not_healthy_empty', ('awk', ('"ok":true,"desiredRevision":0',),
                                                              self.edit_last('s/"ok":true/"ok":false/')))
 
+    def test_status_settles_after_a_transient_unhealthy_read(self):
+        # The first status read is unhealthy (reconcile still settling); a later read is healthy: VERIFY must pass.
+        marker = shlex.quote(str(self.root / 'status-first-read'))
+        edit = self.edit_last('s/"ok":true/"ok":false/')
+        self.hook('awk', ('"ok":true,"desiredRevision":0',), f'[ -e {marker} ] || {{ : > {marker}; {edit}; }}')
+        code, out, err = self.execute()
+        stdout = self.stdout()
+        self.assertEqual(code, 0, out + err + stdout)
+        self.assertIn('status_settle attempt=1 not_yet_healthy', stdout)
+        self.assertIn('PERMANENT_GENERATION', stdout)
+
+    def test_status_that_never_settles_still_stops(self):
+        stdout = self.assert_verify_stop('status_not_healthy_empty', ('awk', ('"ok":true,"desiredRevision":0',),
+                                                                     self.edit_last('s/"drift":false/"drift":true/')))
+        self.assertIn('status_settle attempt=4 not_yet_healthy', stdout)
+        self.assertNotIn('attempt=5 not_yet_healthy', stdout)
+
     def test_release_uninstall_missing_stops(self):
         action = f'rm -f {shlex.quote(str(self.release_dir() / "uninstall.sh"))}'
         stdout = self.assert_verify_stop('release_uninstall_missing', ('grep', ('CF_RELEASE_ID=',), action))
@@ -747,8 +764,11 @@ class RemoteRunTests(PermanentBase):
         self.assertIn('UNKNOWN:', out)
         rid = self.tool.FR.release_id(self.tool.FR.head_source()[1])
         digest = __import__('hashlib').sha256(self.tool.FR.emitted_tree(self.tool.FR.head_source()[1])['uninstall.sh'][1]).hexdigest()
-        rollback = (f'ROLLBACK_COMMAND /bin/sh /etc/.couvrefeu-release-{rid}/uninstall.sh (only meaningful if the router shows '
-                    f'MUTATION_BEGIN effects; separate approval; verify the file first: expected sha256 {digest})')
+        rollback = self.tool.unknown_rollback({'releaseId': rid, 'uninstallSha256': digest})
+        # A kill requires recover-install-lock first, then the single uninstall (runbook: Stale install lock recovery).
+        self.assertLess(rollback.index('recover-install-lock'), rollback.index('uninstall.sh'))
+        self.assertIn(f'/etc/.couvrefeu-release-{rid}/cfctl recover-install-lock', rollback)
+        self.assertIn(f'expected sha256 {digest}', rollback)
         self.assertIn(rollback, summary['rollback'])
         self.assertIn(rollback, out)
         self.assertIn('SIGKILL', out)
