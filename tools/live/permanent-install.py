@@ -271,6 +271,19 @@ def phase_results(lines, phases):
     return results
 
 
+STATUS_ATTEMPTS = 5  # PI_STATUS_ATTEMPTS in permanent-install.sh
+
+
+def settled_status_healthy(lines):
+    """VERIFY re-reads a not-yet-healthy status a bounded number of times: every earlier read must be announced by a
+    status_settle line, and only the final read has to be the healthy empty shape."""
+    statuses = [line for line in lines if line.startswith('INFO status ')]
+    settles = [line for line in lines if line.startswith('INFO status_settle ')]
+    if not statuses or len(statuses) > STATUS_ATTEMPTS or len(settles) != len(statuses) - 1:
+        return False
+    return FR.status_healthy(statuses[-1:])
+
+
 def completed(lines, remote_exit, timed_out, phases, results, activate):
     """Every planned phase OK once, the single final line, and for an install a healthy status and one generation."""
     end_line = PASS_LINE if activate else VALIDATED_LINE
@@ -282,7 +295,7 @@ def completed(lines, remote_exit, timed_out, phases, results, activate):
         return 'MUTATION_BEGIN' not in lines
     generations = [line.split(' ', 1)[1] for line in lines if line.startswith('PERMANENT_GENERATION ')]
     return (lines.count('MUTATION_BEGIN') == 1 and len(generations) == 1
-            and re.fullmatch(r'[0-9a-f]{64}', generations[0]) is not None and FR.status_healthy(lines))
+            and re.fullmatch(r'[0-9a-f]{64}', generations[0]) is not None and settled_status_healthy(lines))
 
 
 def classify(stdout_text, remote_exit, timed_out, phases=PHASES, activate=True):
