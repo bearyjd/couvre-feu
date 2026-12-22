@@ -6,7 +6,7 @@
 .schedule-item { display:flex; flex-wrap:wrap; gap:12px; justify-content:space-between; align-items:flex-start; padding:12px 0; border-bottom:1px solid var(--line) }
 .schedule-summary { display:grid; gap:4px; min-width:0; flex:1 1 220px; overflow-wrap:anywhere }
 .schedule-summary span { color:var(--muted); font-size:14px }
-.schedule-summary summary { font-size:12px; color:var(--muted); cursor:pointer }
+.schedule-summary summary { box-sizing:border-box; min-height:44px; padding:13px 0; font-size:12px; color:var(--muted); cursor:pointer }
 .window-list li { font-size:13px; padding:2px 0 }
 .schedule-actions,.schedule-buttons { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px }
 .schedule-form { margin-top:16px; padding:16px; border:1px solid var(--line); border-radius:12px; background:var(--paper) }
@@ -24,3 +24,9 @@
 .form-error { background:var(--red-soft); padding:8px 10px; border-radius:8px }
 .schedule-confirm { margin:12px 0; padding:12px; border-radius:8px; background:var(--amber-soft); color:var(--amber) }
 input[aria-invalid] { border-color:var(--red) }
+[data-part="form"] > .button { margin-top:12px }
+.schedule-status { margin:12px 0 0; font-size:14px; overflow-wrap:anywhere; scroll-margin:16px 0 }
+/* The empty status line stays in the page: a live region that only appears with its text is often not announced. */
+.schedule-status:empty { margin:0 }
+[data-allowance-reason]:empty { display:none }
+.schedule-status.error { color:var(--red) }

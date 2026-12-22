@@ -10,7 +10,7 @@
 | children.js | children, devices, Block all/Unblock all, bulk and inventory panels (changes behind step-up) |
 | kids-card.js, kids-model.js | Kids tab cards (PR #172); `replacedMacs` |
 | inventory-wizard.js, -wizard-model.js, inventory-triage.js | find-a-device wizard and triage for "Devices on the network" |
-| schedule-editor.js/.css | schedule CRUD UI (shared/src/schedule-edit.ts rules); `schedules.editable` |
+| schedule-editor.js/.css | schedule CRUD UI (shared/src/schedule-edit.ts rules); per-card status line, reasons for unavailable controls (`changeInProgress` is the evidence rule, also used by app.js), "End extra time" (the existing 15-minute pause); `schedules.editable` |
 | schedule-templates.js | pure age-band template model (D1; four bands x school-night/weekend); wired into the schedule editor's add form as an "Age band (optional)" select (create mode only); `schedules.editable` |
 | activity.js | per-child estimated activity (DOM + textContent only) |
 | parent-alerts.js | server-persisted alerts + badge |

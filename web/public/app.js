@@ -1,6 +1,6 @@
 import { createPasskey, getPasskey } from './auth-client.js';
 import { actorScope, clearStatusCache, saveStatus, readStatus, needsServerLogout, setServerLogoutNeeded, broadcastLogout, broadcastScope, LOGOUT_EVENT, LOGOUT_REQUIRED, SCOPE_EVENT } from './status-cache.js';
-import { createScheduleEditor, actionVerb } from './schedule-editor.js';
+import { createScheduleEditor, actionVerb, changeInProgress } from './schedule-editor.js';
 import { createParentAlerts } from './parent-alerts.js';
 import { createActivityPanel } from './activity.js';
 import { createTimeRequests } from './time-requests.js';
@@ -135,7 +135,8 @@ function unsettled() { return state.localUnknown || state.operation && ['pending
 // Why mutating controls are unavailable right now (null = available). One source for per-person controls and the bulk panel.
 function controlBlock() {
   if (state.offline) return state.serviceDown ? 'Couvre-feu is not responding' : 'Offline';
-  if (state.busy || unsettled()) return 'A change is already in progress';
+  if (state.busy || state.operation?.state === 'pending' || changeInProgress(state.people)) return 'A change is already in progress';
+  if (unsettled()) return 'Status is not confirmed — refresh'; // an unknown status alone does not say that a change is under way
   const fresh = state.session && state.people && !state.refreshing && !state.needsRefresh && age() <= FRESH_SECONDS && typeof state.people.revisionToken === 'string' && state.people.routerDesiredRevision !== null && state.session.expiresAt > now();
   return fresh ? null : 'Status is out of date — refresh';
 }
@@ -310,7 +311,8 @@ async function logout() {
 }
 
 // Resolves {sent, reason}: sent is true only once the service accepted the request (never a confirmation of the outcome).
-async function mutate(personId, action, presetSeconds, minutes) {
+// refuse, when given, is asked after the status read of this click and answers why the action no longer applies (null = it does).
+async function mutate(personId, action, presetSeconds, minutes, refuse) {
   if (!canControl()) return { sent: false, reason: controlBlock() };
   const beforeRevision = state.people.revisionToken;
   const beforeScope = actorScope(state.session.actor);
@@ -323,6 +325,8 @@ async function mutate(personId, action, presetSeconds, minutes) {
     announce('The revision or your permissions changed. Status has been refreshed; review it and choose the action again.', true);
     return { sent: false, reason: 'The revision or your permissions changed. Review the status and try again.' };
   }
+  const refusal = refuse?.();
+  if (refusal) { announce(refusal, true); return { sent: false, reason: refusal }; }
   let outcome = { sent: false, reason: 'Your session changed.' };
   state.busy = true;
   renderControlState();
@@ -352,8 +356,9 @@ async function mutate(personId, action, presetSeconds, minutes) {
       state.needsRefresh = error.code === 'revision_conflict'; // every other refusal changed nothing
       announce(''); // the per-child status line says what happened; drop the stale "Sending" notice
     } else if (error instanceof APIError && error.status === 409) {
-      outcome = { sent: false, reason: 'Revision conflict. Nothing was sent again; review the status and try again.' };
-      announce('Revision conflict. No retry was sent. Refresh status, review the change, then choose the action again.', true);
+      const busy = error.code === 'operation_in_progress';
+      outcome = { sent: false, code: error.code, reason: busy ? 'Another change is in progress. Refresh status and try again.' : 'Revision conflict. Nothing was sent again; review the status and try again.' };
+      announce(busy ? 'Another change is in progress. Nothing was changed. Refresh status, then choose the action again.' : 'Revision conflict. No retry was sent. Refresh status, review the change, then choose the action again.', true);
     } else if (error instanceof APIError && [401, 403].includes(error.status)) {
       outcome = { sent: false, reason: 'This action is not authorized.' };
       resetView();
@@ -475,7 +480,7 @@ function renderPeople() {
       <p class="devices-label">Assigned devices</p><ul class="devices" aria-label="${label} assigned devices">${person.devices.length ? person.devices.map((device) => `<li>${escape(device.label)}${device.change ? ` · ${device.change === 'adding' ? 'being added' : device.change === 'moving' ? 'being moved' : 'being removed'}` : ''}<span class="reason-detail" data-device-evidence="${escape(device.id)}">${escape(deviceEvidenceLabel(device))}</span></li>`).join('') : '<li>No assigned devices</li>'}</ul>
       <div class="quick-pauses" role="group" aria-label="Quick pause for ${label}">${[[900, '15'], [1800, '30'], [3600, '60']].map(([seconds, minutes]) => `<button class="button primary" type="button" data-quick-pause="${seconds}" data-person-id="${id}" data-focus-key="quick-${seconds}-${id}" aria-label="Pause ${label} for ${minutes} minutes">Pause ${minutes} min</button>`).join('')}</div>
       ${timedPause ? `<p class="remaining" role="timer" aria-label="Time remaining on ${label} timed pause">Time left: <strong data-remaining="${effectiveManual.until}"></strong></p>` : ''}
-      ${rewardTime.offered() ? '' : `<p class="extra-time" data-extra-time="${id}"><button class="button secondary" type="button" disabled aria-describedby="extra-note-${id}">Extra time 15 / 30 / 60 min</button><span class="reason-detail" id="extra-note-${id}">Unavailable: extra time is not turned on for your account in this installation. Pausing and ending a pause work as shown.</span></p>`}
+      ${rewardTime.offered() ? '' : isReal() && person.schedulesEditable === true && person.schedules?.length ? `<p class="extra-time" data-extra-time="${id}"><span class="reason-detail">While a schedule window is active, extra time for ${label} is under <a href="#more/schedules">Schedules on the More tab</a>.</span></p>` : `<p class="extra-time" data-extra-time="${id}"><button class="button secondary" type="button" disabled aria-describedby="extra-note-${id}">Extra time 15 / 30 / 60 min</button><span class="reason-detail" id="extra-note-${id}">Unavailable: extra time is not turned on for your account in this installation. Pausing and ending a pause work as shown.</span></p>`}
       <div class="person-controls"><div class="duration-field"><label for="duration-${id}">Pause duration for ${label}</label><select id="duration-${id}" data-duration="${id}" data-focus-key="duration-${id}">${choices.map(([value, text]) => `<option value="${value}" ${value === (state.durations.get(person.id) ?? '0') ? 'selected' : ''}>${text}</option>`).join('')}</select></div><button class="button primary" type="button" data-control="pause" data-person-id="${id}" data-focus-key="pause-${id}" aria-label="Pause ${label}">Pause</button><button class="button secondary" type="button" data-control="resume" data-person-id="${id}" data-focus-key="resume-${id}" aria-label="${timedPause ? `End ${label} timed pause now` : `Resume ${label} manual pause`}">${timedPause ? 'End now' : 'Resume'}</button></div>
       ${rewardTime.markup(person)}
       ${focusWindow.markup(person)}
@@ -619,6 +624,7 @@ function tick() {
 
 const scheduleEditor = createScheduleEditor({
   root: $('#schedule-editor'), state, api, announce, canControl, refresh, render, operationText, followOperation,
+  pause: (personId, seconds, refuse) => mutate(personId, 'pause', String(seconds), undefined, refuse),
   setBusy: (value) => { state.busy = value; renderControlState(); },
   unauthorized: () => { resetView(); announce('This action is not authorized. Sign in again; local status has been cleared.', true); },
 });

@@ -235,7 +235,7 @@ test('choosing a starting point after a refused save clears the error, refills t
   await chooser.selectOption('10to12:weekend');
   await save.click();
   await expect(startError).toHaveText('Fictional clock refusal.');
-  await expect(start).toHaveAttribute('aria-invalid', '');
+  await expect(start).toHaveAttribute('aria-invalid', 'true');
   await expect(chooser).toBeEnabled();
   await expect(chooser).toHaveValue('10to12:weekend');
   const liveRegion = await note.elementHandle();
