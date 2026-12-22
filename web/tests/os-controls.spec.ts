@@ -137,7 +137,7 @@ test('refused and unanswered saves say so, keep the entries and never claim a re
   await expect(rows(page, 'kid2')).toHaveText(['1 device', 'Not recorded, so unknown: 1']);
 });
 
-test('a double click saves once, and an answer that arrives after sign-out is dropped', async ({ page, integration: f }) => {
+test('a double click saves once, and an answer that arrives in a later session is dropped', async ({ page, integration: f }) => {
   f.config.osControls = { enabled: true };
   await signIn(page, f, 'operator');
   await openMore(page);
@@ -150,9 +150,24 @@ test('a double click saves once, and an answer that arrives after sign-out is dr
   expect(writes).toBe(1);
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.locator('#auth-view')).toBeVisible();
-  release();
   await expect(panel(page)).toBeEmpty();
   await expect(panel(page)).toBeHidden();
+  // The same page signs in again, so a late answer has a new form it could wrongly empty and a new status line it could wrongly fill.
+  await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
+  await expect(page.locator('#status-view')).toBeVisible();
+  await openMore(page);
+  await fill(page, 'd_kid3', { platform: 'ios', osControl: 'screen_time', approval: 'false', dns: 'true' });
+  const before = await panel(page).textContent(), reads: string[] = [];
+  page.on('request', (r) => { if (new URL(r.url()).pathname === '/coverage/os-controls') reads.push(r.url()); });
+  const answered = page.waitForResponse('**/coverage/os-controls/*');
+  release();
+  expect(await (await answered).finished()).toBeNull();
+  await page.waitForTimeout(500); // nothing may happen, so there is nothing to wait for: give the page time to act on the answer
+  await expect(message(page)).toHaveText('');
+  expect(await panel(page).textContent()).toBe(before);
+  const entered = ['d_kid3', 'ios', 'screen_time', 'false', 'true'];
+  for (const [i, name] of FIELDS.entries()) await expect(field(page, name)).toHaveValue(entered[i]!);
+  expect(reads).toEqual([]);
 });
 
 test('the panel is emptied offline, entries included', async ({ page, context, integration: f }) => {
