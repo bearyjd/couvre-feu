@@ -2105,8 +2105,8 @@ class CoreTests(unittest.TestCase):
                 for row in rows if "REJECT" in row and "-d" in row
                 and row[row.index("-d") + 1].split("/")[0] == address]
 
-    def assert_expire_refuses_coverage(self):
-        result = self.fixture.run("expire")
+    def assert_expire_refuses_coverage(self, command="expire"):
+        result = self.fixture.run(command)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         status = json.loads(result.stdout)
         self.assertIs(status["ok"], False, status)
@@ -2193,6 +2193,60 @@ class CoreTests(unittest.TestCase):
             process.communicate(timeout=10)
         self.assert_expire_refuses_coverage()
         self.assertEqual(self.rejects_to("192.168.1.20"), [])
+        self.success_removed(self.fixture.run("remove-fw"))
+
+    def without_addresses(self, rules, *addresses):
+        return {family: {chain: [row for row in rows if not any(
+                    token.split("/")[0] in addresses for token in row)] for chain, rows in chains.items()}
+                for family, chains in rules.items()}
+
+    def test_protected_claim_of_child_ipv6_is_released_while_child_is_away(self):
+        self.pause_then_child_leaves(PROTECTED, ip="2001:db8::20", lease=False)
+        before = self.owned_rules()
+        self.assertTrue(self.rejects_to("2001:db8::20"))
+        self.assert_expire_refuses_coverage()
+        self.assertEqual(self.rejects_to("2001:db8::20"), [])
+        self.assertEqual(self.owned_rules(), self.without_addresses(before, "2001:db8::20"))
+        for kept in ("2001:db8::21", "192.168.1.20", "192.168.1.21"):
+            self.assertTrue(self.rejects_to(kept), kept)
+        self.success_removed(self.fixture.run("remove-fw"))
+
+    def test_several_reassigned_rejects_are_released_in_one_run(self):
+        document = policy()
+        document["pauses"] = [{"person": "alice", "until": 0}]
+        # A schedule adds a second inbound reject, with a different body, per address.
+        document["schedules"] = [{"person": "alice", "id": "sunday", "weekdays": ["Sun"], "start": "01:00", "stop": "02:00"}]
+        self.sync(document)
+        released = ("192.168.1.20", "192.168.1.21", "2001:db8::20", "2001:db8::21")
+        neighbors = [row for row in self.fixture.backend()["neighbors"] if row["mac"] != KID]
+        neighbors += [{"ip": ip, "mac": UNRELATED if "." in ip else PROTECTED, "state": "REACHABLE"}
+                      for ip in released]
+        self.fixture.update_backend(neighbors=neighbors)
+        (self.fixture.root / "tmp/dhcp.leases").write_text(f"0 {OTHER_KID} 192.168.1.22 fixture2 *\n")
+        before = self.owned_rules()
+        for address in released:
+            self.assertEqual(len(self.rejects_to(address)), 2, address)
+        offset = len(self.fixture.mutation_calls())
+        self.assert_expire_refuses_coverage()
+        for address in released:
+            self.assertEqual(self.rejects_to(address), [], address)
+        self.assertEqual(self.owned_rules(), self.without_addresses(before, *released))
+        self.assertTrue(self.rejects_to("192.168.1.22"))
+        self.assertEqual([call["argv"].count("-D") for call in self.fixture.mutation_calls()[offset:]], [1] * 8)
+        self.success_removed(self.fixture.run("remove-fw"))
+
+    # apply-fw is the fw3 include: it shares expire's release when the owned rules are intact.
+    def test_apply_fw_releases_reassigned_address_and_still_refuses(self):
+        self.pause_then_child_leaves(UNRELATED)
+        before = self.owned_rules()
+        self.assertTrue(self.rejects_to("192.168.1.20"))
+        self.assert_expire_refuses_coverage("apply-fw")
+        self.assertEqual(self.rejects_to("192.168.1.20"), [])
+        self.assertEqual(self.owned_rules(), self.without_addresses(before, "192.168.1.20"))
+        offset = len(self.fixture.mutation_calls())
+        self.assert_expire_refuses_coverage("apply-fw")
+        self.assertEqual(self.fixture.mutation_calls()[offset:], [])
+        self.assertFalse((self.fixture.root / "etc/couvrefeu/runtime/firewall.intent").exists())
         self.success_removed(self.fixture.run("remove-fw"))
 
     def test_wholly_absent_interrupted_initial_staging_recovers_old_policy(self):
