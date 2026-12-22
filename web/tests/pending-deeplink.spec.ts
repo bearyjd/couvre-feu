@@ -90,23 +90,35 @@ test('MOCK: offline and a failed refresh hide the count; a good answer brings it
   await page.context().setOffline(true);
   await expectNoCount(page);
   await page.context().setOffline(false);
+  await expect(badge(page)).toHaveText('1', { timeout: 15000 }); // back with the next answer, not with the old list
   await expectWaiting(page, 1);
   status = 500;
   await expect(badge(page)).toBeHidden({ timeout: 15000 });
   await expectNoCount(page);
   status = 200;
+  await expect(badge(page)).toHaveText('1', { timeout: 15000 }); // the next 5 second poll brings it back
   await expectWaiting(page, 1);
 });
 
-test('MOCK: a list that stops being refreshed goes stale and loses its count', async ({ page, demo }) => {
-  let hang = false;
+// Only the age limit may hide the count here: a hidden page stops reading, so nothing fails and the app stays online.
+test('MOCK: a list that stops being refreshed keeps its count for 30 seconds, then loses it', async ({ page, demo }) => {
+  let reads = 0;
   await page.clock.install();
-  await mockList(page, () => ({ hang, requests: [item(1)] }));
+  await mockList(page, () => { reads += 1; return { requests: [item(1)] }; });
   await enroll(page, demo, 'bryn');
   await expectWaiting(page, 1);
-  hang = true;
-  await page.clock.runFor(40000);
+  await page.evaluate(() => Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }));
+  await page.waitForTimeout(500); // let a read that was already on its way land
+  const readsWhenHidden = reads;
+  const later = async (ms: number) => {
+    await page.clock.setSystemTime(await page.evaluate(() => Date.now()) + ms); // moves the date without firing timers
+    await page.clock.runFor(5000); // one poll, which checks the age
+  };
+  await later(15000); // the answer is now 20 to 30 seconds old
+  await expectWaiting(page, 1);
+  await later(10000); // and now more than 30
   await expectNoCount(page);
+  expect(reads).toBe(readsWhenHidden);
 });
 
 test('MOCK: the count does not carry over to the next session', async ({ page, demo }) => {
