@@ -85,6 +85,10 @@ Run L1 to L5 first in the state found in row 4. Then make **one** change, run th
 
 This is a change to the household router and needs its own approval, separate from every read above:
 
+- **Uninstall refuses from row 10 until row 13 has put the file back.** The installer journals `/etc/config/firewall` by its exact bytes, mode and owner. Any other content stops the uninstaller with `drift at /etc/config/firewall`, before it removes anything. So during this phase uninstall is not a way out: the way out is row 13, then row 14, and only then uninstall.
+- **Schedule changes refuse too.** They rewrite the same file behind the same check, so the apply stops partway with an error (`native_journal_failed`). Agree with every parent beforehand: no schedule edit, and no adding or removing a device, until row 14 passes. `cfctl status` does not check the whole file, so "ok, no drift" does not mean that uninstall would work.
+- Setting the option back with `uci` is not a restore. `uci commit` rewrites the whole file and can reorder or re-quote it, so the values can match while the bytes do not. Row 13 therefore puts back a byte-for-byte copy, and row 14 compares it with the installer's own record.
+- Do not save anything in the router's own admin pages and do not upgrade the firmware during this phase. Row 13 would discard a setting saved there, and an upgrade could remove the copy.
 - It affects every device in the house, not only the test device.
 - With offload on, connections already open can escape a pause or schedule until the router's next minute job ([enforcement contract](../enforcement-contract.md)); how this behaves live is unproven. Do not rely on enforcement during this phase.
 - It reloads the firewall. On this firmware a reload also copies Couvre-feu's DNS chains into the IPv6 table ([details](router-admission-facts.md#ipv6-copy-of-the-dns-chains-glinet-profile)). An installed release without the fix described there can then refuse to uninstall, so check which release is installed first.
@@ -92,21 +96,39 @@ This is a change to the household router and needs its own approval, separate fr
 - The vendor's own acceleration may not follow these settings. If so, both phases measure the same state; say so in the result.
 - If row 4 showed offload **on**, this step turns acceleration off for the house. Get approval for that by name.
 
+Commands A to D, used by the table below:
+
+```sh
+# A: the installer's record of the file, then the file as it is now (read-only)
+cf_ssh 'cat /etc/couvrefeu/backup/etc_config_firewall.after && echo "$(sha256sum /etc/config/firewall | cut -d " " -f 1):$(stat -c %a:%u:%g /etc/config/firewall)"'
+# B: keep an exact private copy on the router; refuses if one is already there
+cf_ssh 'mkdir -m 700 /root/cf-spike && cp -p /etc/config/firewall /root/cf-spike/firewall && cmp /root/cf-spike/firewall /etc/config/firewall'
+# C: the change; refuses if the file no longer matches the copy
+cf_ssh 'cmp /root/cf-spike/firewall /etc/config/firewall && uci set firewall.@defaults[0].flow_offloading=<0 or 1> && uci commit firewall && /etc/init.d/firewall reload'
+# D: the restore; the copy stays until row 16
+cf_ssh 'cp -p /root/cf-spike/firewall /root/cf-spike/restore && cmp /root/cf-spike/firewall /root/cf-spike/restore && mv -f /root/cf-spike/restore /etc/config/firewall && /etc/init.d/firewall reload'
+```
+
 | # | Exact command | Expected | Changes the router? |
 |---|---|---|---|
-| 7 | `cf_ssh 'uci set firewall.@defaults[0].flow_offloading=<0 or 1> && uci commit firewall && /etc/init.d/firewall reload'` | exit 0 | **yes** |
-| 8 | wait two minutes, then repeat rows 1 and 2, one approval each | ok, no drift, `errors` empty, `offload` shows the new state | no |
-| 9 | reconnect the test device to Wi-Fi, then repeat step 2 for each case (`cf_capture on-L1`, and so on) | as step 2 | no |
-| 10 | restore, using the form that matches row 4 (below) | exit 0 | **yes** |
-| 11 | repeat rows 1, 2, 3 and 4, one approval each | row 4 is identical to the first time | no |
+| 7 | A | two **identical** lines; keep them privately. If they differ, or the record is missing, uninstall may already refuse: stop, do not go on to row 9 | no |
+| 8 | repeat row 3 | no output | no |
+| 9 | B | exit 0, no output | writes only the private copy |
+| 10 | C | exit 0 | **yes** |
+| 11 | wait two minutes, then repeat rows 1 and 2, one approval each | ok, no drift, `errors` empty, `offload` shows the new state | no |
+| 12 | reconnect the test device to Wi-Fi, then repeat step 2 for each case (`cf_capture on-L1`, and so on) | as step 2 | no |
+| 13 | D | exit 0 | **yes** |
+| 14 | A | the same two identical lines as in row 7 | no |
+| 15 | repeat rows 1, 2, 3 and 4, one approval each | row 4 is identical to the first time | no |
+| 16 | only after rows 14 and 15 pass: `cf_ssh 'rm /root/cf-spike/firewall && rmdir /root/cf-spike'` | exit 0 | removes only the private copy |
 
-Restore if the option was present: `cf_ssh 'uci set firewall.@defaults[0].flow_offloading=<ORIGINAL> && uci commit firewall && /etc/init.d/firewall reload'`
+Approve rows 10, 13 and 14 together, so a restore never waits for approval. If row 11 shows drift or errors, go straight to rows 13 and 14, then stop. If `flow_offloading_hw` was `1`, leave it alone and record it: `cfctl` reports `on` while either option is on, so the "off" phase is then not available without a separate decision.
 
-Restore if it was absent: `cf_ssh 'uci delete firewall.@defaults[0].flow_offloading && uci commit firewall && /etc/init.d/firewall reload'`
+**The phase is finished only when row 14 passes.** Matching captures and matching `uci` values are not enough. If row 14 differs from row 7, uninstall and schedule changes still refuse: keep `/root/cf-spike`, do not edit the installer's journal, do not try to uninstall, and work out a repair that gets its own approval.
 
-Approve row 7 and its matching restore together, so a restore never waits for approval. If row 8 shows drift or errors, restore at once and stop. If `flow_offloading_hw` was `1`, leave it alone and record it: `cfctl` reports `on` while either option is on, so the "off" phase is then not available without a separate decision.
+If row 10 or 13 is cut off or times out, its outcome is unknown. Run A and rows 1, 3 and 4 before anything else. Do not send row 10 again. Row 13 puts back the same bytes each time, so it may be repeated, with a new approval.
 
-If row 7 or 10 is cut off or times out, its outcome is unknown. Read rows 1, 3 and 4 before anything else. Do not send it again blindly.
+The refusals are how the current code behaves (`preflight` in `router/lib/install-common.sh`). That commands A to D work on this firmware has not been checked on a router.
 
 ## Pass/fail table
 
@@ -125,12 +147,13 @@ The limits are **proposals**. The owner confirms or replaces them before the fir
 | L4 short bursts | record; `possiblyUndercounted` must be true | | on | | | | | | | | |
 | L5 IPv6 only | record; `possiblyUndercounted` must be true | | on | | | | | | | | |
 
-Also record: release id, firmware version, the median time between reads, whether the offload state really changed, and whether the counters survived the reload in row 7.
+Also record: release id, firmware version, the median time between reads, whether the offload state really changed, whether the counters survived the reload in row 10, and whether row 14 passed.
 
 One run per case is a first look, not a distribution. Repeat a case before drawing a conclusion from it. A failed limit is a finding: it does not by itself justify a new threshold, and changing one is a separate reviewed PR.
 
 ## Afterwards
 
+- If step 4 was started, check that row 14 passed and row 16 removed the copy from the router. The copy holds household device addresses.
 - Publish only the table: minutes, counts and flags. No MAC, address, hostname, child's name or time of day.
 - Captures hold the test device's MAC, address and byte counts over time. Delete them when the table is agreed: `rm -- "${CF_DIR:?}"/*.capture "${CF_MAC_FILE:?}"`.
 - This run reads the router by hand every 30 s. The service has no such continuous reading today ([collection paths](../activity-service.md#collection-paths)), so a pass says the estimate can work, not that the live page has data.
