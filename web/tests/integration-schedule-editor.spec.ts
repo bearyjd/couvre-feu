@@ -1138,7 +1138,7 @@ test('audit 3: End extra time says what it does, sends one 15 minute pause and i
   expect(await focusedKey(page)).toBe('sched-title-pilot');
 });
 
-test('audit 3: End is not offered over a manual pause or outside a window', async ({ page, integration: f }) => {
+test('audit 3: End is not offered over a manual pause or without extra time', async ({ page, integration: f }) => {
   f.router.policy = normalizePolicy({ ...f.router.policy, pauses: [{ person: 'pilot', until: 0 }], allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
   await openAllowanceEditor(page, f);
   await expect(pilotSchedules(page)).toContainText('Router reported extra time until');
@@ -1171,6 +1171,33 @@ test('audit 3: extra time that ended before the pause was sent stops the pause',
   });
   await endButton(page).click();
   await expect(statusLine(page)).toContainText('Extra time is no longer reported over an active window. Nothing was sent.');
+  expect(sent).toBe(0);
+  expect(f.store.integrationState().active_operation_id).toBeNull();
+});
+
+test('audit 3: End is not offered for live extra time while no window is active', async ({ page, integration: f }) => {
+  f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+  await openAllowanceEditor(page, f, { active: false });
+  await expect(pilotSchedules(page)).toContainText('Router reported extra time until');
+  await expect(endButton(page)).toHaveCount(0);
+});
+
+test('audit 3: a window that ended before the pause was sent stops the pause while extra time is still live', async ({ page, integration: f }) => {
+  f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+  await openAllowanceEditor(page, f);
+  await expect(endButton(page)).toBeEnabled();
+  let sent = 0;
+  page.on('request', (request) => { if (request.method() === 'POST') sent++; });
+  await page.route('**/people', async (route) => {
+    const response = await route.fetch(), body = await response.json();
+    body.people[0].scheduleAllowanceValidUntil = null;
+    await page.clock.setSystemTime(new Date(f.now() * 1000));
+    await route.fulfill({ response, json: body });
+  });
+  await endButton(page).click();
+  await expect(statusLine(page)).toContainText('Extra time is no longer reported over an active window. Nothing was sent.');
+  await expect(pilotSchedules(page)).toContainText('Router reported extra time until');
+  await expect(endButton(page)).toHaveCount(0);
   expect(sent).toBe(0);
   expect(f.store.integrationState().active_operation_id).toBeNull();
 });
@@ -1328,6 +1355,44 @@ test('audit 5: a typed name is kept while another window settles', async ({ page
   await expect(editor(page).locator('[data-schedule-id=window_1]')).toBeVisible();
   await expect(editor(page).getByLabel('Name', { exact: true })).toHaveValue('window_9');
 });
+
+for (const outcome of ['lost', 'answered after a session key rotation'] as const) {
+  test(`audit 5: a create whose answer was ${outcome} keeps its name, so saving again cannot add the window twice`, async ({ page, integration: f }) => {
+    // As in the proof rotation test above: the page's state is exposed to change the session key while the write is out.
+    await page.route('**/schedule-editor.js', async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace('const { root, state } = deps;', 'const { root, state } = deps; window.fixtureScheduleState = state;');
+      await route.fulfill({ response, body });
+    });
+    await openEditor(page, f);
+    const calls = requests(page), save = editor(page).getByRole('button', { name: 'Save schedule' }), name = editor(page).getByLabel('Name', { exact: true });
+    let status: number | undefined;
+    await page.route('**' + schedulesPath, async (route) => {
+      const response = await route.fetch();
+      status = response.status();
+      if (outcome === 'lost') return route.abort('connectionreset');
+      await page.evaluate(() => {
+        const { fixtureScheduleState: state } = window as unknown as { fixtureScheduleState: { session: { csrfToken: string } } };
+        state.session = { ...state.session, csrfToken: 'rotated-fixture-session' };
+      });
+      await route.fulfill({ response });
+    });
+    await addButton(page).click();
+    await fillDraft(page);
+    await save.click();
+    await expect(statusLine(page)).toContainText('Outcome unknown');
+    expect(status).toBe(202);
+    await dispatchPending(f);
+    await page.locator('#panel-more [data-refresh]').click();
+    await expect(editor(page).locator('[data-schedule-id=window_1]')).toBeVisible();
+    await expect(save).toBeEnabled();
+    await expect(name).toHaveValue('window_1');
+    await save.click();
+    await expect(editor(page).locator('[data-error="id"]')).toHaveText('A schedule with this name already exists.');
+    expect(calls.attempts.map((request) => request.postDataJSON().id)).toEqual(['window_1']);
+    expect(f.router.policy.schedules!.map((window) => window.id).sort()).toEqual(['bedtime', 'window_1']);
+  });
+}
 
 test('audit 6: Home points to schedule extra time, Each window is a full target and Add starts at the age band', async ({ page, integration: f }) => {
   await openEditor(page, f);

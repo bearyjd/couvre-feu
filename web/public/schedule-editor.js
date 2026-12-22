@@ -479,7 +479,7 @@ export function createScheduleEditor(deps) {
     settleFocus();
   }
 
-  /** An offered name follows the windows that exist, so a draft opened while window_1 was pending does not repeat it. A typed name is kept. */
+  /** An offered name follows the windows that exist, so a draft opened while window_1 was pending does not repeat it. A typed name is kept, and so is one a create may already have used. */
   function renameDraft() {
     if (view.open?.mode !== 'create' || view.open.named || active) return;
     const { draft } = view.open, id = nextId(person(view.open.person));
@@ -594,8 +594,11 @@ export function createScheduleEditor(deps) {
       say(personId, message, { error: true, live });
       if (draft) fail(null, message, live);
     };
+    // The service may hold this name now. Following the windows would offer the same draft a new one and add the window twice.
+    const keepName = () => { if (mode === 'create') opened.named = true; };
     function writeSessionCurrent() {
       if (sameSession()) return true;
+      keepName();
       // Keep old-session operation details out of the new scope, but require observation before another write.
       if (generation === state.generation) {
         state.needsRefresh = true;
@@ -746,6 +749,7 @@ export function createScheduleEditor(deps) {
         state.needsRefresh = true;
         state.localUnknown = true;
         state.offline = !navigator.onLine;
+        keepName();
         notice('Outcome unknown. The change may have reached the router. No retry is queued. Refresh status before another action.');
       }
     } finally {
