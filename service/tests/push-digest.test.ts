@@ -63,7 +63,7 @@ test('payloads are content-free: fixed alert text, digest numbers only', async (
         assert.equal(ntfy.seen[0].body, 'New alert. Open the app to see it.');
         assert.equal(ntfy.seen[0].url, '/' + TOPIC);
         assert.equal(ntfy.seen[0].headers.authorization, `Bearer ${TOKEN}`);
-        assert.equal(ntfy.seen[0].headers.click, 'http://localhost:4273/');
+        assert.equal(ntfy.seen[0].headers.click, 'http://localhost:4273/#home/requests', 'a fixed route: no id, name, kind or count');
         // Digest counts are bare integers drawn from the hostile database.
         const counts = weeklyCounts(f.store, f.now() - 86400, f.now() + 1);
         assert.deepEqual(counts, {requests: 1, grants: 1, pauses: 0});
@@ -73,6 +73,15 @@ test('payloads are content-free: fixed alert text, digest numbers only', async (
         assert.equal(text.body, 'Last 7 days: 3 requests, 2 grants, 1 pauses.');
         assert.equal(pushText({kind: 'digest', counts: {requests: -1, grants: NaN, pauses: 1.5}}).body, 'Last 7 days: 0 requests, 0 grants, 0 pauses.');
     } finally { ntfy.close(); f.cleanup(); }
+});
+
+test('the Click link is a fixed route: alerts open the pending requests, the digest and test push open the app', async () => {
+    const ntfy = await fakeNtfy();
+    try {
+        const push = new NtfyPush(ntfySettings(ntfy.env), 'http://localhost:4273', {sleep: noSleep, log: () => undefined});
+        await push.send({kind: 'alert'}); await push.send({kind: 'digest', counts: {requests: 1, grants: 1, pauses: 1}}); await push.send({kind: 'test'});
+        assert.deepEqual(ntfy.seen.map(s => s.headers.click), ['http://localhost:4273/#home/requests', 'http://localhost:4273/', 'http://localhost:4273/']);
+    } finally { ntfy.close(); }
 });
 
 test('retries: 5xx retried and bounded, 4xx not, success stops, token never logged', async () => {
