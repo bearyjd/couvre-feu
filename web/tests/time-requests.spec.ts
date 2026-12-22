@@ -168,6 +168,8 @@ test('child page shows the focus notice in place of "Not supported" and ignores 
     if (process.env.CF_SHOTS) await child.screenshot({ path: `${process.env.CF_SHOTS}/focus-ask.png` });
     // An earlier grant that is over must not sit next to the notice as if it still applied.
     await next({ state: 'approved', grantedMinutes: 15, allowanceUntil: base - 60, focusUntil: base + 1800 });
+    // The previous render also matches the checks below; the form hides only once this status is drawn.
+    await expect(child.locator('#child-form')).toBeHidden();
     await expect(state).not.toContainText('Approved');
     await expect(state).toHaveText(NOTICE);
     // Missing (older service), malformed or past: the page reads as before.

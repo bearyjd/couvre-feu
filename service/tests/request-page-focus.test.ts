@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { actor } from './fixtures/integration.ts';
 import { world, bedtime } from './fixtures/grant-world.ts';
+import { RouterTransportError } from '../src/router-transport.ts';
 import { Auth } from '../src/auth.ts';
 import { appServer } from '../src/http.ts';
 
@@ -41,7 +42,13 @@ test('the end time disappears at expiry, on a parent Resume and when a manual pa
     const w = await world();
     try {
         const until = await startFocus(w, 15);
-        w.f.advance(until - w.f.now());
+        // Observed 5 s before the end, read 5 s after it: the observation is still fresh and still lists the window.
+        w.f.advance(until - 5 - w.f.now());
+        await w.f.observe();
+        assert.equal(status(w).focusUntil, until);
+        w.f.advance(10);
+        assert.equal(w.f.policy.routerHealthy(), true, 'only the deadline can hide the window here');
+        assert.equal(w.f.store.observation().value!.status.effectivePauses[0].until, until);
         assert.equal(status(w).focusUntil, undefined, 'over by the service clock before the next observation');
         await w.f.observe();
         assert.equal(status(w).focusUntil, undefined);
@@ -109,6 +116,27 @@ test('"approving" stays hidden: the focus field does not change between the ask 
         w.f.advance(15 * 60 + 1); await w.f.observe();
         assert.equal(status(w).focusUntil, until, 'the window blocks again when the grant ends');
     } finally { w.f.cleanup(); }
+});
+
+test('an unconfirmed apply of the grant drops the field while the request is still approving, and reports no allowance', async () => {
+    const faults: [string, (w: World) => void][] = [
+        ['apply timeout', w => { w.f.router.failure = new RouterTransportError('ssh_timeout'); }],
+        ['confirmation one revision behind', w => { w.f.router.transform = o => ({...o, status: {...o.status, confirmedRevision: o.status.desiredRevision! - 1}}); }],
+    ];
+    for (const [name, fault] of faults) {
+        const w = await world();
+        try {
+            const until = await startFocus(w), id = w.ask(15);
+            await w.service.approve(actor, id, 15);
+            assert.equal(status(w).focusUntil, until, name);
+            fault(w);
+            await w.dispatch(w.row(id).grant_operation_id!);
+            assert.equal(w.row(id).state, 'approving', name);
+            const after = status(w);
+            assert.equal(after.state, 'pending', name); assert.equal(after.allowanceUntil, null, name);
+            assert.equal(after.focusUntil, undefined, name);
+        } finally { w.f.cleanup(); }
+    }
 });
 
 test('HTTP: /child/status carries focusUntil only with time requests on; off is 404', async () => {
