@@ -137,6 +137,29 @@ test('equal coverage is a tie and the current samples win; more coverage replace
     } finally { f.cleanup(); }
 });
 
+test('unassigning a device can lower a kept total: the remaining devices cover as much and its online minutes are gone', () => {
+    const f = integrationFixture();
+    const assign = (macs: string[]) => {
+        const policy = JSON.parse(f.store.get<{desired_json: string}>('SELECT desired_json FROM service_state WHERE singleton=1')!.desired_json);
+        policy.people.find((p: {id: string}) => p.id === 'pilot').macs = macs;
+        f.store.run('UPDATE service_state SET desired_json=? WHERE singleton=1', JSON.stringify(policy));
+    };
+    try {
+        const start = today(f) - 2 * DAY + 36000, second = '02:10:20:30:40:51';
+        assign([PILOT, second]);
+        active(f, start, 12);
+        f.store.run('UPDATE activity_samples SET mac=?', second);
+        active(f, start, 12, 10);
+        rollupOnlineTime(f.store, f.worker.activity);
+        assert.deepEqual({...row(f, 2)}, {covered_minutes: 12, online_minutes: 12});
+        assign([PILOT]);
+        assert.equal(f.worker.activity.purgeUnenrolled(), 12);
+        rollupOnlineTime(f.store, f.worker.activity);
+        assert.deepEqual({...row(f, 2)}, {covered_minutes: 12, online_minutes: 0});
+        assert.deepEqual(figures(f, 2), ['live', 12, 0]);
+    } finally { f.cleanup(); }
+});
+
 test('a total stored while its day was still running never reads as complete once more of the day has passed', () => {
     const f = integrationFixture();
     try {

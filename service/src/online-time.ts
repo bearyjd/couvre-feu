@@ -34,8 +34,8 @@ function fromStored(r: StoredDay, elapsed: number): OnlineTimeDayDTO {
 
 /**
  * Keeps the daily totals: upserts every recent day that has coverage, from the stored samples. A stored day is replaced only by one
- * covering at least as many minutes (a tie takes the newer figures), so losing samples or assigning another device never worsens it,
- * and a day with no coverage now is left as it was. Returns rows written.
+ * covering at least as many minutes (a tie takes the newer figures), so its covered minutes never go down. Its online minutes can,
+ * for example after a device is unassigned. A day with no coverage now is left as it was. Returns rows written.
  */
 export function rollupOnlineTime(store: Store, activity: ActivityStore, at: number = activity.now()): number {
     let written = 0;
