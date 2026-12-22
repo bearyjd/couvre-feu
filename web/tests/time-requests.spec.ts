@@ -183,3 +183,85 @@ test('child page shows the focus notice in place of "Not supported" and ignores 
     await expect(state).toContainText('Not supported yet');
   } finally { await context.close(); }
 });
+
+test('at night the child page promises no answer and says to ask in the morning once a request expired; the daytime text is unchanged', async ({ browser, demo }) => {
+  const { page: child, context } = await childPage(browser);
+  try {
+    // The device clock says noon: only the field from the service makes it night.
+    await child.clock.install({ time: new Date('2030-01-01T17:00:00Z') });
+    const base = 1_800_000_000, state = child.locator('#child-state');
+    const next = async (status: Record<string, unknown>) => {
+      await child.unroute('**/child/status');
+      await mockStatus(child, status, base);
+      await child.clock.fastForward(6000);
+    };
+    await mockStatus(child, { state: 'pending', minutes: 30, expiresAt: base + 600, quietHours: true }, base);
+    await child.goto(`${demo.origin}/request.html#${TOKEN}`);
+    await expect(state).toHaveText('Waiting for a parent. It is night-time, so a parent may not see this in time. You asked for 30 minutes. This request stays open for about 10 minutes more.');
+    if (process.env.CF_SHOTS) await child.screenshot({ path: `${process.env.CF_SHOTS}/night-pending.png` });
+    await next({ state: 'expired', minutes: 30, canRequest: true, quietHours: true });
+    await expect(state).toHaveText('Nobody answered. Please ask a parent in the morning.');
+    await expect(child.locator('#child-form')).toBeVisible();
+    if (process.env.CF_SHOTS) await child.screenshot({ path: `${process.env.CF_SHOTS}/night-expired.png` });
+    // Missing (older service, or daytime) or malformed: the page reads as before.
+    for (const extra of [{}, { quietHours: null }, { quietHours: 'yes' }, { quietHours: false }]) {
+      await next({ state: 'pending', minutes: 30, expiresAt: base + 600, ...extra });
+      await expect(state).toHaveText('Waiting for a parent. A parent will see this. You asked for 30 minutes. This request stays open for about 10 minutes more.');
+      await next({ state: 'expired', minutes: 30, canRequest: true, ...extra });
+      await expect(state).toHaveText('Nobody answered in time. You can ask again.');
+    }
+  } finally { await context.close(); }
+});
+
+test('when nobody can decide, the child page says to ask a parent directly, offers no form, and recovers by itself', async ({ browser, demo }) => {
+  const { page: child, context } = await childPage(browser);
+  try {
+    await child.clock.install({ time: new Date('2030-01-01T17:00:00Z') });
+    const base = 1_800_000_000, state = child.locator('#child-state'), form = child.locator('#child-form');
+    const DIRECT = 'Requests cannot be answered here right now. Ask a parent directly.';
+    const next = async (status: Record<string, unknown>) => {
+      await child.unroute('**/child/status');
+      await mockStatus(child, status, base);
+      await child.clock.fastForward(6000);
+    };
+    await mockStatus(child, { canRequest: true, askDirectly: true }, base);
+    await child.goto(`${demo.origin}/request.html#${TOKEN}`);
+    await expect(state).toHaveText(DIRECT);
+    await expect(form).toBeHidden();
+    if (process.env.CF_SHOTS) await child.screenshot({ path: `${process.env.CF_SHOTS}/ask-directly.png` });
+    for (const [status, text] of [
+      [{ state: 'declined', canRequest: true }, `Not this time. A parent said no. ${DIRECT}`],
+      [{ state: 'pending', minutes: 15, expiresAt: base + 600, quietHours: true }, DIRECT],
+      [{ state: 'apply_failed', canRequest: true }, 'A parent approved, but the change could not be applied. Please ask a parent directly.'],
+      [{ state: 'expired', canRequest: true, quietHours: true }, DIRECT],
+      [{ state: 'cancelled', retryAfter: 200 }, DIRECT],
+    ] as const) {
+      await next({ ...status, askDirectly: true });
+      await expect(state).toHaveText(text);
+      await expect(form).toBeHidden();
+    }
+    await next({ state: 'approved', grantedMinutes: 30, allowanceUntil: base + 1500, canRequest: true, askDirectly: true });
+    await expect(state).toHaveText(new RegExp(`^Approved: 30 minutes, .*${DIRECT}$`));
+    await next({ focusUntil: base + 1800, canRequest: true, askDirectly: true });
+    await expect(state).toHaveText(/^Paused for focus until .* a parent decides\. Requests cannot be answered here right now\. Ask a parent directly\.$/);
+    await next({ canRequest: true });
+    await expect(state).toHaveText('Choose how much time you would like to ask for.');
+    await expect(form).toBeVisible();
+  } finally { await context.close(); }
+});
+
+test('a real request made at night by the service clock expires with the morning text', async ({ page, browser, demo }) => {
+  await enroll(page, demo, 'bryn');
+  const url = await createLink(page);
+  // 07:00 UTC is 02:00 or 03:00 in New York all year.
+  const now = Date.now() / 1000;
+  demo.advanceRouterClock(Math.ceil(((7 * 3600 - now % 86400) + 86400) % 86400));
+  const { page: child, context } = await childPage(browser);
+  try {
+    await child.goto(url);
+    await child.getByRole('button', { name: 'Send request' }).click();
+    await expect(child.locator('#child-state')).toContainText('a parent may not see this in time');
+    demo.advanceRouterClock(901);
+    await expect(child.locator('#child-state')).toHaveText('Nobody answered. Please ask a parent in the morning.', { timeout: 15000 });
+  } finally { await context.close(); }
+});

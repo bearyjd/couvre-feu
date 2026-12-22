@@ -29,18 +29,23 @@ function approvedText(status) {
 }
 // A parent-started focus window. Older services send no focusUntil, and one that is over by server time is ignored.
 const inFocus = (status) => Number.isSafeInteger(status.focusUntil) && status.focusUntil > (status.serverNow ?? 0);
+// Quiet hours come from the service, never from this device's clock. Older services send no field, and the daytime text stays.
+const night = (status) => status.quietHours === true;
+// Nobody can decide requests for now. The service does not say why, and neither does this page.
+const DIRECT = 'Requests cannot be answered here right now. Ask a parent directly.';
+const UNANSWERED = ['none', 'pending', 'expired', 'cancelled'];
 function describe(status) {
   switch (status.state) {
     case 'pending': {
       const open = left(status, status.expiresAt);
-      return `Waiting for a parent. A parent will see this. You asked for ${minutes(status.minutes)}. ${open === null ? `This request expires at ${clock(status.expiresAt)}.` : open > 0 ? `This request stays open for ${about(open)} more.` : 'This request is about to expire.'}`;
+      return `Waiting for a parent. ${night(status) ? 'It is night-time, so a parent may not see this in time.' : 'A parent will see this.'} You asked for ${minutes(status.minutes)}. ${open === null ? `This request expires at ${clock(status.expiresAt)}.` : open > 0 ? `This request stays open for ${about(open)} more.` : 'This request is about to expire.'}`;
     }
     case 'approved':
       // A pause during the grant keeps the request approved but ends the extra time: never keep promising it.
       if (status.code === 'grant_ended') return 'A parent paused access, so the extra time has ended.';
       return approvedText(status);
     case 'declined': return 'Not this time. A parent said no.';
-    case 'expired': return 'Nobody answered in time. You can ask again.';
+    case 'expired': return night(status) ? 'Nobody answered. Please ask a parent in the morning.' : 'Nobody answered in time. You can ask again.';
     case 'cancelled': return 'This request was cancelled.';
     case 'unsupported': return 'Not supported yet: a schedule is blocking access and cannot be overridden here. Please ask a parent directly.';
     case 'apply_failed': return 'A parent approved, but the change could not be applied. Please ask a parent directly.';
@@ -49,15 +54,17 @@ function describe(status) {
 }
 function render(status) {
   const form = $('#child-form');
-  let text = describe(status);
+  const direct = status.askDirectly === true;
+  let text = direct && UNANSWERED.includes(status.state) ? DIRECT : describe(status);
   if (inFocus(status)) {
     const notice = `Paused for focus until ${clock(status.focusUntil)}, a parent decides.`;
     // The notice replaces "Not supported" and a grant that no longer applies; any other request state stays readable after it.
     text = status.state === 'unsupported' || (status.state === 'approved' && status.code !== 'grant_ended') ? notice : `${notice} ${text}`;
   }
-  if (status.state !== 'pending' && status.retryAfter > 0) text += ` You can ask again in ${wait(status.retryAfter)}.`;
+  if (direct) { if (!text.includes('a parent directly')) text += ` ${DIRECT}`; }
+  else if (status.state !== 'pending' && status.retryAfter > 0) text += ` You can ask again in ${wait(status.retryAfter)}.`;
   $('#child-state').textContent = text;
-  form.hidden = !status.canRequest;
+  form.hidden = direct || !status.canRequest;
   clearTimeout(timer);
   timer = setTimeout(() => void poll(), POLL_MS);
 }

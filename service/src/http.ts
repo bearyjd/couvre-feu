@@ -22,6 +22,7 @@ import type { ActivityStore } from './activity-store.ts';
 import { provenance } from '../../shared/src/contracts.ts';
 import type { Actor } from '../../shared/src/contracts.ts';
 import { timeRequestMode } from './integration-config.ts';
+import { ownerCanDecide } from './owner-account.ts';
 import { AppError } from '../../shared/src/errors.ts';
 import { object, parseJSON } from '../../shared/src/json.ts';
 import type { ParentAlerts } from './parent-alerts.ts';
@@ -129,7 +130,9 @@ export function appServer(auth: Auth, policy: PolicyAPI, config: DemoConfig, ale
     // Reward time: off (the manifest default), time requests off, or a parent the owner-mode gate excludes is a route that does not exist.
     const focusOn = (actor: Actor) => Boolean(grants && timeRequestsEnabled && mayDecide(actor) && grants.policy.store.config.focus?.enabled === true);
     const rewardOn = (actor: Actor) => Boolean(grants && timeRequestsEnabled && mayDecide(actor) && grants.policy.store.config.rewardTime?.enabled === true);
-    const requests = !timeRequestsEnabled ? null : timeRequests ?? new TimeRequestService(auth.store, policy, clock, undefined, grants);
+    // Owner mode only: false once the one account that may decide cannot. Everywhere else the child page makes no claim.
+    const canDecide = gated && mode === 'owner' && ownerAccountId !== undefined ? (person: string) => ownerCanDecide(auth.store, ownerAccountId, person) : undefined;
+    const requests = !timeRequestsEnabled ? null : timeRequests ?? new TimeRequestService(auth.store, policy, clock, undefined, grants, canDecide);
     // Switched off after approvals were made: no routes, but owed restores of lifted pauses still drain (fail-closed).
     const drain = requests ? null : new TimeRequestService(auth.store, policy, clock, undefined, grants);
     // The demo feeds its alerts from main.ts; on the real path only the time-request rule is reconciled here, nothing else.

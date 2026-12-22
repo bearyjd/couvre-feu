@@ -4,6 +4,7 @@ import type { Store } from './db.ts';
 import { AppError } from '../../shared/src/errors.ts';
 import type { Actor, OperationResult, PeopleDTO } from '../../shared/src/contracts.ts';
 import { applyGrant, followGrants } from './time-request-grants.ts';
+import { inQuietHours } from './digest.ts';
 import { audited } from './parent-audit.ts';
 import { hasObligation } from './time-request-obligations.ts';
 import type { GrantContext } from './time-request-grants.ts';
@@ -71,6 +72,10 @@ export interface ChildStatusDTO {
     expiresAt: number | null; code: string | null; canRequest: boolean; retryAfter: number;
     /** End (epoch seconds) of a parent-started focus window in force. Absent otherwise; no other pause is ever disclosed here. */
     focusUntil?: number;
+    /** Present (true) only while it is quiet hours, 21:00 to 07:00 New York, by the service clock. */
+    quietHours?: true;
+    /** Present (true) only while no account can decide this child's requests (owner mode). Never which account or why. */
+    askDirectly?: true;
 }
 const CODES: Partial<Record<RequestState, string>> = {unsupported: 'schedule_override_unsupported', apply_failed: 'approval_not_applied'};
 
@@ -93,6 +98,8 @@ export class TimeRequestService {
     readonly now: () => number;
     readonly scheduleOverride?: ScheduleOverride;
     readonly grants?: GrantPort;
+    /** Whether anyone can decide this child's requests. Absent: the service cannot tell, and claims nothing. */
+    readonly canDecide?: (person: string) => boolean;
     private readonly inFlight = new Set<string>();
     /** Per-client buckets: one hostile client can only rate-limit itself, never another client or any valid link. */
     private badTokens = new Map<string, number[]>();
@@ -100,8 +107,8 @@ export class TimeRequestService {
     private statusPolls = new Map<string, number[]>();
     private submitCalls = new Map<string, number[]>();
     private lastBadTokenSweep = 0;
-    constructor(store: Store, policy: PolicyPort, now = () => Math.floor(Date.now() / 1000), scheduleOverride?: ScheduleOverride, grants?: GrantPort) {
-        this.store = store; this.policy = policy; this.now = now; this.scheduleOverride = scheduleOverride; this.grants = grants;
+    constructor(store: Store, policy: PolicyPort, now = () => Math.floor(Date.now() / 1000), scheduleOverride?: ScheduleOverride, grants?: GrantPort, canDecide?: (person: string) => boolean) {
+        this.store = store; this.policy = policy; this.now = now; this.scheduleOverride = scheduleOverride; this.grants = grants; this.canDecide = canDecide;
     }
     private grantContext(grants: GrantPort): GrantContext {
         return {store: this.store, grants, now: this.now, inFlight: this.inFlight, audit: (...args) => this.audit(...args)};
@@ -435,16 +442,17 @@ export class TimeRequestService {
             canRequest: state !== 'pending' && retryAfter === 0, retryAfter: state === 'pending' ? 0 : retryAfter};
     }
     /** Display only: it decides nothing about the request, and a failed read never breaks an ask or a poll. */
-    private withFocus(link: LinkRow, status: ChildStatusDTO): ChildStatusDTO {
-        let until: number | null = null;
+    private withNotices(link: LinkRow, status: ChildStatusDTO): ChildStatusDTO {
+        let until: number | null = null, nobody = false;
         try { until = this.policy.focusUntil?.(link.person_id) ?? null; } catch { /* No notice. */ }
-        return until === null ? status : {...status, focusUntil: until};
+        try { nobody = this.canDecide?.(link.person_id) === false; } catch { /* No claim. */ }
+        return {...status, ...(until === null ? {} : {focusUntil: until}), ...(inQuietHours(this.now()) ? {quietHours: true as const} : {}), ...(nobody ? {askDirectly: true as const} : {})};
     }
     status(token: unknown, client?: string): ChildStatusDTO {
         const link = this.link(token, client);
         this.pollLimit(link, this.statusPolls);
         this.expire();
-        return this.withFocus(link, this.childStatus(link));
+        return this.withNotices(link, this.childStatus(link));
     }
     submit(token: unknown, minutes: unknown, reason: unknown, client?: string): ChildStatusDTO {
         const link = this.link(token, client), granted = minutesOf(minutes), text = normalizeReason(reason);
@@ -458,6 +466,6 @@ export class TimeRequestService {
             this.store.run("INSERT INTO time_requests(id,link_id,person_id,minutes,reason,state,created_at,expires_at) VALUES(?,?,?,?,?,'pending',?,?)", randomUUID(), link.id, link.person_id, granted, text, now, now + REQUEST_TTL_SECONDS);
             this.audit(`child:${link.person_id}`, 'time_request_create', 'pending');
         });
-        return this.withFocus(link, this.childStatus(link));
+        return this.withNotices(link, this.childStatus(link));
     }
 }

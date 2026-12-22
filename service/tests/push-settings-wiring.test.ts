@@ -9,7 +9,7 @@ const ENV = {COUVRE_NTFY_URL: 'http://127.0.0.1:2586', COUVRE_NTFY_TOPIC: 'couvr
 const admin = {dto: {actor: {id: 'operator', role: 'admin'}}} as unknown as AuthSession;
 type Cfg = Parameters<typeof pushSettingsRoutes>[0];
 const cfg = (extra: Record<string, unknown>) => ({origin: 'http://localhost:4273', ...extra}) as unknown as Cfg;
-const snapshot = (routes: ReturnType<typeof pushSettingsRoutes>) => (routes!.get(admin, '/push/settings')!.body as {push: {configured: boolean; digest: {enabled: boolean}}}).push;
+const snapshot = (routes: ReturnType<typeof pushSettingsRoutes>) => (routes!.get(admin, '/push/settings')!.body as {push: {configured: boolean; heldKinds: string[]; digest: {enabled: boolean}}}).push;
 
 test('push.enabled absent or false: no routes at all', () => {
     const f = integrationFixture();
@@ -37,6 +37,16 @@ test('bad ntfy settings keep the digest flag, answer not_configured and log only
         process.stderr.write = original;
         assert.deepEqual([snap.configured, snap.digest.enabled], [false, true]);
         assert.deepEqual(written, ['push_settings_init_failed\n']);
+    } finally { process.stderr.write = original; f.cleanup(); }
+});
+
+test('heldKinds follows push.requestsAtNight, also when the ntfy settings are bad', () => {
+    const f = integrationFixture(), original = process.stderr.write;
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    try {
+        for (const env of [ENV, {}]) for (const [option, expected] of [[{}, ['time_request_pending', 'repeated_blocked_attempts']], [{requestsAtNight: false}, ['time_request_pending', 'repeated_blocked_attempts']], [{requestsAtNight: true}, ['repeated_blocked_attempts']]] as const) {
+            assert.deepEqual(snapshot(pushSettingsRoutes(cfg({push: {enabled: true, ...option}}), f.store, env)).heldKinds, expected);
+        }
     } finally { process.stderr.write = original; f.cleanup(); }
 });
 

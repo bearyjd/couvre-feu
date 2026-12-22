@@ -30,6 +30,8 @@ const usable = (body) => {
     && Array.isArray(push.heldKinds) && push.heldKinds.length <= 20 && push.heldKinds.every((kind) => typeof kind === 'string')
     && typeof push.digest?.enabled === 'boolean' && push.digest.audience === 'admins' && push.digest.day === 'sunday' && clock(push.digest.time) !== null && push.digest.zone === ZONE;
 };
+// There is one shared topic and no per-parent subscription, so neither text may read as a personal choice.
+const nightText = (heldKinds) => `${heldKinds.includes('time_request_pending') ? 'Held. A request expires after 15 minutes, so one made at night is usually over before morning and sends nothing.' : 'Sent at any hour, to every phone on the shared push topic.'} One setting for the whole installation, not per parent.`;
 const LAST_LABELS = { alert: 'Last alert push', digest: 'Last digest push' };
 const epochSeconds = (value) => Number.isSafeInteger(value) && value > 0 && value < 1e11 ? value : null;
 const moment = (value) => `${new Date(value * 1000).toLocaleString('en-US', { timeZone: ZONE, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} (New York time)`;
@@ -108,6 +110,7 @@ export function createPushSettings({ session, offline }) {
           el('div', {}, el('dt', { textContent: 'Push service' }), el('dd', { 'data-provider': '', textContent: `${provider}: ${configured ? 'set up' : 'not set up'}` })),
           el('div', {}, el('dt', { textContent: 'Quiet hours' }), el('dd', { 'data-quiet': '', textContent: `${clock(quietHours.start)} to ${clock(quietHours.end)} (New York time). ${quietHours.activeNow ? 'Quiet right now.' : 'Not quiet right now.'}` })),
           el('div', {}, el('dt', { textContent: 'Held until morning' }), el('dd', {}, el('ul', { 'data-held': '' }, ...heldKinds.map((kind) => el('li', { textContent: known(kind) }))))),
+          el('div', {}, el('dt', { textContent: 'Extra-time requests at night' }), el('dd', { 'data-night-requests': '', textContent: nightText(heldKinds) })),
           el('div', {}, el('dt', { textContent: 'Weekly digest' }), el('dd', { 'data-digest': '', textContent: digest.enabled ? `Sundays at ${clock(digest.time)} (New York time), to admins` : 'Off' })),
           ...outcomes.map(([kind, last]) => el('div', {}, el('dt', { textContent: LAST_LABELS[kind] }),
             el('dd', { 'data-last': kind, textContent: outcomeText(kind, last, configured && digest.enabled) })))),
