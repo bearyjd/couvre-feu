@@ -7,7 +7,7 @@ Evidence labels:
 - **[E-code]**: static read of the repo. No demo was run and tap counts are estimates.
 - **[Inference]**: hypotheses to test with a short parent and child walkthrough.
 
-Input gaps: the schedule-editor audit stopped after parent task 4, and the Bark, Qustodio and Net Nanny takeaways stopped after the structural-weakness point. Items built on missing parts are marked "audit incomplete" and must be re-audited before build.
+Input gaps: the schedule-editor audit first stopped after parent task 4 and is now complete ([schedule-editor-audit.md](schedule-editor-audit.md)). The Bark, Qustodio and Net Nanny takeaways stopped after the structural-weakness point. Items built on missing parts are marked "audit incomplete" and must be re-audited before build.
 
 ## 1. Scope and base
 
@@ -89,10 +89,13 @@ Categories: **A** client or copy only; **B** needs a service contract change; **
 ### 5.8 Soft extension budget and "granted today" chip (deferred)
 - Based on one UNVERIFIED anecdote, adds a nag against the decided "no daily limit", and has no enforcement. Defer. Measure first: audit rows and the digest already count grants.
 
-### 5.9 Schedule editor and Extra time / Skip tonight (D, audit incomplete)
-- Findings from the static read, unverified on this router: loosening step-up is sound and the classifier fails closed; setting two windows takes about 6 taps and the second waits for the first.
-- Claim withdrawn: "no End for Extra time or Skip tonight is a safety gap". Not established. Extra time and Skip tonight are decided as an allowance with the 60-minute cap, and may already be endable through the existing allowance-end path used by request grants. A mis-tap costs at most 60 minutes for one child. Check the allowance code before claiming a router contract change. ROADMAP states S1 to S4 need no router change, so a router release is not assumed.
-- Re-audit the remaining parent tasks before scoping.
+### 5.9 Schedule editor and Extra time / Skip tonight (A, audit complete)
+Full evidence and the sorted findings: [schedule-editor-audit.md](schedule-editor-audit.md). Checked in code and in the browser fixture; unverified on this router.
+- Loosening step-up is sound and the classifier fails closed.
+- Two windows with different times take 8 taps on the editor (9 from Home), counting a select as two. The second must wait until the first settles, because the service holds one unsettled change at a time. One window already covers several days with the same times.
+- Extra time and Skip tonight **can already be ended**: any manual pause removes the allowance. "Pause 15 min" on Home ends it and the schedule applies again by itself. The editor has no End control. The claim that this is a safety gap stays withdrawn, and no router change is needed.
+- Build-ready, web only: stop the 10-second refresh rebuilding an open form (it erases a half-typed time); show results and reasons in the child's card (a missing `revisionToken` is not proof of a pending change); an End control using the existing 15-minute pause; focus and error semantics.
+- Needs a contract change: saving both windows at once; ending an allowance without a pause. Needs an owner decision: Skip tonight beyond 60 minutes; Extra time before a window starts; whether the request card's End becomes a timed pause.
 
 ### 5.10 Bypass detection (D, premature)
 - PR #257 added signals behind `bypassDetection`, but per ROADMAP item 13 there is no live producer: the C3 DNS counter, scoped conntrack read and reject rules are unbuilt router changes, thresholds are placeholders, and the C0 probe awaits approval. Tuning and a sensitivity control are premature. The coverage matrix has no web panel or audit entry yet.
@@ -114,7 +117,7 @@ Categories: **A** client or copy only; **B** needs a service contract change; **
 | 5.4 | owner sign-off; live focus and reward tests |
 | 5.5 | privacy review for chips; dependency review for QR |
 | 5.6 | RD1 before push is enabled for real use |
-| 5.9 | completed audit; allowance code check |
+| 5.9 | none beyond flags for the web-only items; the rest needs a contract change or an owner decision (audit complete) |
 | 5.10 | Phase 4 router release, C0 probe approval |
 
 Global gate: Phase 0 and the scoped grant, reward and focus live tests.
@@ -123,9 +126,9 @@ Global gate: Phase 0 and the scoped grant, reward and focus live tests.
 
 1. Phase 0 live proof (Section 2). Nothing below changes what must come first.
 2. RD1 owner decision, asked now because D3's hold is already built and push is not yet enabled.
-3. Re-audit schedule editor and read the child status states (small, unblocks 5.2 and 5.9).
+3. Read the child status states (small, unblocks 5.2). The schedule editor audit is done.
 4. 5.3 and 5.5 (client only), then 5.1 once push receipt is proven, then 5.2.
-5. 5.4 after owner sign-off; 5.9 after audit.
+5. 5.4 after owner sign-off; the web-only items of 5.9 at any time.
 6. 5.10 rides the Phase 4 release.
 
 ## 8. Success measures and kill criteria
