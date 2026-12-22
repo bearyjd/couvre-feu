@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
+import { ActivityStore } from '../src/activity-store.ts';
 import { Auth, issueOperatorBootstrap } from '../src/auth.ts';
 import { appServer } from '../src/http.ts';
 import { ONLINE_TIME_RETENTION_DAYS, pruneOnlineTime, readOnlineTime, rollupOnlineTime } from '../src/online-time.ts';
@@ -88,6 +89,88 @@ test('totals are kept 8 weeks as daily rows after the samples are gone; older da
         assert.equal(pruneOnlineTime(f.store, f.now()), 2, 'older than 8 weeks, and a person who is not an active child');
         const left = f.store.all<{person_id: string; day: string}>('SELECT person_id,day FROM online_time_days ORDER BY day').map(r => `${r.person_id} ${r.day}`);
         assert.deepEqual(left, [`pilot ${dateOf(today(f) - 40 * DAY)}`, `pilot ${dateOf(today(f) - 3 * DAY)}`]);
+    } finally { f.cleanup(); }
+});
+
+test('a day the sample retention has partly cut is not written: it would read as a complete, shorter day', () => {
+    const f = integrationFixture();
+    try {
+        // The fixture clock is 04:00 UTC, so with 3 days of samples the day 3 days ago starts before the window.
+        const short = new ActivityStore(f.store, {retentionDays: 3, now: f.now});
+        active(f, today(f) - 3 * DAY + 36000, 6);
+        active(f, today(f) - 2 * DAY + 36000, 7);
+        rollupOnlineTime(f.store, short);
+        assert.deepEqual(f.store.all<{day: string}>('SELECT day FROM online_time_days').map(r => r.day), [dateOf(today(f) - 2 * DAY)]);
+    } finally { f.cleanup(); }
+});
+
+const row = (f: Fixture, daysAgo: number) => f.store.get<{covered_minutes: number; online_minutes: number}>('SELECT covered_minutes,online_minutes FROM online_time_days WHERE day=?', dateOf(today(f) - daysAgo * DAY))!;
+const figures = (f: Fixture, daysAgo: number) => { const d = dayOf(f, daysAgo); return [d.source, d.coveredMinutes, d.estimatedOnlineMinutes]; };
+
+test('a stored day that covers more minutes than the samples now do is kept, by the read and by the rollup', () => {
+    const f = integrationFixture();
+    try {
+        const start = today(f) - 2 * DAY + 36000;
+        active(f, start, 12);
+        rollupOnlineTime(f.store, f.worker.activity);
+        f.store.run('DELETE FROM activity_samples WHERE sampled_at>?', start + 5 * 60);
+        assert.deepEqual(figures(f, 2), ['stored', 12, 12]);
+        rollupOnlineTime(f.store, f.worker.activity);
+        assert.deepEqual({...row(f, 2)}, {covered_minutes: 12, online_minutes: 12});
+    } finally { f.cleanup(); }
+});
+
+test('equal coverage is a tie and the current samples win; more coverage replaces the stored day', () => {
+    const f = integrationFixture();
+    try {
+        const start = today(f) - 2 * DAY + 36000;
+        active(f, start, 12);
+        rollupOnlineTime(f.store, f.worker.activity);
+        f.store.run('UPDATE activity_samples SET delta_bytes=10');
+        assert.deepEqual(figures(f, 2), ['live', 12, 0]);
+        rollupOnlineTime(f.store, f.worker.activity);
+        assert.deepEqual({...row(f, 2)}, {covered_minutes: 12, online_minutes: 0});
+        active(f, start + 3600, 3);
+        assert.deepEqual(figures(f, 2), ['live', 15, 3]);
+        rollupOnlineTime(f.store, f.worker.activity);
+        assert.deepEqual({...row(f, 2)}, {covered_minutes: 15, online_minutes: 3});
+    } finally { f.cleanup(); }
+});
+
+test('unassigning a device can lower a kept total: the remaining devices cover as much and its online minutes are gone', () => {
+    const f = integrationFixture();
+    const assign = (macs: string[]) => {
+        const policy = JSON.parse(f.store.get<{desired_json: string}>('SELECT desired_json FROM service_state WHERE singleton=1')!.desired_json);
+        policy.people.find((p: {id: string}) => p.id === 'pilot').macs = macs;
+        f.store.run('UPDATE service_state SET desired_json=? WHERE singleton=1', JSON.stringify(policy));
+    };
+    try {
+        const start = today(f) - 2 * DAY + 36000, second = '02:10:20:30:40:51';
+        assign([PILOT, second]);
+        active(f, start, 12);
+        f.store.run('UPDATE activity_samples SET mac=?', second);
+        active(f, start, 12, 10);
+        rollupOnlineTime(f.store, f.worker.activity);
+        assert.deepEqual({...row(f, 2)}, {covered_minutes: 12, online_minutes: 12});
+        assign([PILOT]);
+        assert.equal(f.worker.activity.purgeUnenrolled(), 12);
+        rollupOnlineTime(f.store, f.worker.activity);
+        assert.deepEqual({...row(f, 2)}, {covered_minutes: 12, online_minutes: 0});
+        assert.deepEqual(figures(f, 2), ['live', 12, 0]);
+    } finally { f.cleanup(); }
+});
+
+test('a total stored while its day was still running never reads as complete once more of the day has passed', () => {
+    const f = integrationFixture();
+    try {
+        rollupOnlineTime(f.store, f.worker.activity); // creates the table
+        for (const daysAgo of [0, 1, 20]) {
+            f.store.run("INSERT INTO online_time_days(person_id,day,expected_minutes,covered_minutes,online_minutes,undercounted,updated_at) VALUES('pilot',?,60,60,9,0,?)", dateOf(today(f) - daysAgo * DAY), f.now());
+        }
+        for (const [daysAgo, expected] of [[0, (f.now() - today(f)) / 60], [1, 1440], [20, 1440]]) {
+            const d = dayOf(f, daysAgo);
+            assert.deepEqual([d.source, d.expectedMinutes, d.unknownMinutes, d.coverage, d.atLeast], ['stored', expected, expected - 60, 'partial', true], `${daysAgo} days ago`);
+        }
     } finally { f.cleanup(); }
 });
 

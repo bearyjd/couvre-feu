@@ -24,13 +24,18 @@ const dateOf = (start: number): string => new Date(start * 1000).toISOString().s
 const none = (date: string): OnlineTimeDayDTO => ({date, expectedMinutes: 0, coveredMinutes: 0, unknownMinutes: 0, coverage: 'none', estimatedOnlineMinutes: null, atLeast: false, possiblyUndercounted: false, source: 'none'});
 const fromLive = (d: ActivityDayDTO): OnlineTimeDayDTO => ({date: d.date, expectedMinutes: d.expectedMinutes, coveredMinutes: d.coveredMinutes, unknownMinutes: d.unknownMinutes, coverage: d.coverage,
     estimatedOnlineMinutes: d.estimatedOnlineMinutes, atLeast: d.coverage === 'partial', possiblyUndercounted: d.possiblyUndercounted, source: 'live'});
-const fromStored = (r: StoredDay): OnlineTimeDayDTO => ({date: r.day, expectedMinutes: r.expected_minutes, coveredMinutes: r.covered_minutes, unknownMinutes: r.expected_minutes - r.covered_minutes,
-    coverage: r.covered_minutes === 0 ? 'none' : r.covered_minutes >= r.expected_minutes ? 'complete' : 'partial', estimatedOnlineMinutes: r.covered_minutes === 0 ? null : r.online_minutes,
-    atLeast: r.covered_minutes > 0 && r.covered_minutes < r.expected_minutes, possiblyUndercounted: r.undercounted === 1, source: 'stored'});
+/** `elapsed` is how much of the day has passed by now: a total stored while its day was running covers only part of that. */
+function fromStored(r: StoredDay, elapsed: number): OnlineTimeDayDTO {
+    const expected = Math.max(r.expected_minutes, elapsed);
+    return {date: r.day, expectedMinutes: expected, coveredMinutes: r.covered_minutes, unknownMinutes: expected - r.covered_minutes,
+        coverage: r.covered_minutes >= expected ? 'complete' : 'partial', estimatedOnlineMinutes: r.online_minutes,
+        atLeast: r.covered_minutes < expected, possiblyUndercounted: r.undercounted === 1, source: 'stored'};
+}
 
 /**
- * Keeps the daily totals: upserts every recent day that has coverage, from the stored samples. A day whose samples have aged out has
- * no coverage now and is left as it was, so a stored total is never erased by the retention of the raw samples. Returns rows written.
+ * Keeps the daily totals: upserts every recent day that has coverage, from the stored samples. A stored day is replaced only by one
+ * covering at least as many minutes (a tie takes the newer figures), so its covered minutes never go down. Its online minutes can,
+ * for example after a device is unassigned. A day with no coverage now is left as it was. Returns rows written.
  */
 export function rollupOnlineTime(store: Store, activity: ActivityStore, at: number = activity.now()): number {
     let written = 0;
@@ -41,10 +46,10 @@ export function rollupOnlineTime(store: Store, activity: ActivityStore, at: numb
         for (const d of recent) {
             // A day that begins before the raw retention window is only partly in the samples: leave its stored total alone.
             if (d.coverage === 'none' || d.start < at - activity.retentionDays * DAY) continue;
-            store.run(`INSERT INTO online_time_days(person_id,day,expected_minutes,covered_minutes,online_minutes,undercounted,updated_at) VALUES(?,?,?,?,?,?,?)
-                ON CONFLICT(person_id,day) DO UPDATE SET expected_minutes=excluded.expected_minutes, covered_minutes=excluded.covered_minutes, online_minutes=excluded.online_minutes, undercounted=excluded.undercounted, updated_at=excluded.updated_at`,
-                child.id, d.date, d.expectedMinutes, d.coveredMinutes, d.estimatedOnlineMinutes ?? 0, d.possiblyUndercounted ? 1 : 0, at);
-            written++;
+            written += Number(store.run(`INSERT INTO online_time_days(person_id,day,expected_minutes,covered_minutes,online_minutes,undercounted,updated_at) VALUES(?,?,?,?,?,?,?)
+                ON CONFLICT(person_id,day) DO UPDATE SET expected_minutes=excluded.expected_minutes, covered_minutes=excluded.covered_minutes, online_minutes=excluded.online_minutes, undercounted=excluded.undercounted, updated_at=excluded.updated_at
+                WHERE excluded.covered_minutes>=online_time_days.covered_minutes`,
+                child.id, d.date, d.expectedMinutes, d.coveredMinutes, d.estimatedOnlineMinutes ?? 0, d.possiblyUndercounted ? 1 : 0, at).changes);
         }
     }
     return written;
@@ -60,7 +65,8 @@ export function pruneOnlineTime(store: Store, at: number): number {
 
 /**
  * The viewer's active children only, 8 weeks ending today (UTC days). Read-only: SELECT statements, no router call. The recent days
- * come from the samples when they cover anything, otherwise from the kept total; a day with neither is unknown.
+ * come from the samples when they cover anything and at least as many minutes as the kept total, otherwise from that total; a day
+ * with neither is unknown.
  */
 export function readOnlineTime(policy: IntegrationPolicy, activity: ActivityStore, actor: Actor): OnlineTimeDTO {
     const {store} = policy, generatedAt = policy.now(), today = Math.floor(generatedAt / DAY) * DAY;
@@ -71,7 +77,8 @@ export function readOnlineTime(policy: IntegrationPolicy, activity: ActivityStor
         const days: OnlineTimeDayDTO[] = [];
         for (let back = ONLINE_TIME_RETENTION_DAYS - 1; back >= 0; back--) {
             const date = dateOf(today - back * DAY), l = live.get(date), s = stored.get(date);
-            days.push(l && l.coverage !== 'none' ? fromLive(l) : s && s.covered_minutes > 0 ? fromStored(s) : none(date));
+            const elapsed = Math.min(1440, Math.floor(generatedAt / 60) - (today - back * DAY) / 60);
+            days.push(l && l.coverage !== 'none' && l.coveredMinutes >= (s?.covered_minutes ?? 0) ? fromLive(l) : s && s.covered_minutes > 0 ? fromStored(s, elapsed) : none(date));
         }
         return {personId: child.id, days};
     });
