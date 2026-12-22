@@ -2215,7 +2215,7 @@ class CoreTests(unittest.TestCase):
         document = policy()
         document["pauses"] = [{"person": "alice", "until": 0}]
         # A schedule adds a second inbound reject, with a different body, per address.
-        document["schedules"] = [{"person": "alice", "days": ["Sun"], "start": "01:00", "stop": "02:00"}]
+        document["schedules"] = [{"person": "alice", "id": "sunday", "weekdays": ["Sun"], "start": "01:00", "stop": "02:00"}]
         self.sync(document)
         released = ("192.168.1.20", "192.168.1.21", "2001:db8::20", "2001:db8::21")
         neighbors = [row for row in self.fixture.backend()["neighbors"] if row["mac"] != KID]
