@@ -9,6 +9,7 @@ import type { Store } from './db.ts';
 import { activeChildren } from './integration-children.ts';
 import type { DeviceRow } from './integration-children.ts';
 import type { IntegrationPolicy } from './integration-policy.ts';
+import { auditFor } from './parent-audit.ts';
 
 export const PLATFORMS = ['android', 'ios', 'windows', 'macos', 'chromeos', 'console', 'other'] as const;
 export const OS_CONTROLS = ['family_link', 'screen_time', 'family_safety', 'console', 'none'] as const;
@@ -29,7 +30,7 @@ export function parseOsControl(input: unknown): OsControlRecord {
     return o as unknown as OsControlRecord;
 }
 
-/** Upsert one device's record. The device must belong to an active child in the actor's scope and not be mid-removal; otherwise 404. */
+/** Upsert one device's record, with its audit row (action and child only, when auditLog is on) in the same transaction. The device must belong to an active child in the actor's scope and not be mid-removal; otherwise 404. */
 export function writeOsControl(policy: IntegrationPolicy, actor: Actor, deviceId: string, record: OsControlRecord): void {
     const {store} = policy;
     store.transaction(() => {
@@ -41,6 +42,7 @@ export function writeOsControl(policy: IntegrationPolicy, actor: Actor, deviceId
         store.run(`INSERT INTO device_os_controls(device_id,platform,os_control,install_approval,dns_locked,checked_at) VALUES(?,?,?,?,?,?)
             ON CONFLICT(device_id) DO UPDATE SET platform=excluded.platform, os_control=excluded.os_control, install_approval=excluded.install_approval,
             dns_locked=excluded.dns_locked, checked_at=excluded.checked_at`, deviceId, record.platform, record.osControl, record.installApproval ? 1 : 0, record.dnsLocked ? 1 : 0, policy.now());
+        auditFor(store).recordOrThrow({actor: actor.id, action: 'os_control_set', people: [device.person_id], result: 'applied', at: policy.now()});
     });
 }
 
