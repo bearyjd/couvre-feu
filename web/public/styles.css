@@ -40,6 +40,23 @@
 .coverage-child p {
   margin:6px 0
 }
+.os-controls-form {
+  display:grid;
+  gap:12px;
+  margin:24px 0 0;
+  max-width:460px
+}
+#os-controls-panel [data-os-controls-status] {
+  margin:12px 0 0
+}
+.os-controls-field {
+  display:grid;
+  gap:4px;
+  min-width:0
+}
+.os-controls-field select {
+  min-width:0
+}
 .alert-preference {
   display:flex;
   align-items:center;

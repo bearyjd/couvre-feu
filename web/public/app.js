@@ -11,6 +11,7 @@ import { createContentFilter } from './content-filter.js';
 import { createInstallReadiness } from './install-readiness.js';
 import { createDigestPreview } from './digest-preview.js';
 import { createCoverage } from './coverage.js';
+import { createOsControls } from './os-controls.js';
 import { createOnlineTime } from './online-time.js';
 import { createPushSettings } from './push-settings.js';
 import { createAccounts } from './accounts.js';
@@ -41,6 +42,7 @@ const installReadiness = createInstallReadiness({ session: () => state.session, 
 const digestPreview = createDigestPreview({ session: () => state.session, offline: () => state.offline });
 const coverage = createCoverage({ session: () => state.session, people: () => state.people, offline: () => state.offline, version: () => `${state.savedAt}:${state.people?.observedAt}:${state.people?.serviceDesiredRevision}`,
   stale: () => state.needsRefresh || age() > FRESH_SECONDS });
+const osControls = createOsControls({ session: () => state.session, people: () => state.people, offline: () => state.offline, version: () => `${state.savedAt}:${state.people?.observedAt}:${state.people?.serviceDesiredRevision}` });
 const onlineTime = createOnlineTime({ session: () => state.session, people: () => state.people, offline: () => state.offline, version: () => `${state.savedAt}:${state.people?.observedAt}:${state.people?.serviceDesiredRevision}` });
 const pushSettings = createPushSettings({ session: () => state.session, offline: () => state.offline });
 const accounts = createAccounts({ session: () => state.session, people: () => state.people?.people ?? [] });
@@ -571,6 +573,7 @@ function render() {
   auditLog.update();
   installReadiness.update();
   coverage.update();
+  osControls.update();
   onlineTime.update();
   digestPreview.update();
   pushSettings.update();

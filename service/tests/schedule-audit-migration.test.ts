@@ -37,10 +37,10 @@ function assertMigrated(store: Store): void {
     store.run("DELETE FROM parent_audit WHERE operation_id='sched_op_1'");
 }
 
-test('AUDIT_ACTIONS lists exactly the actions the 018 CHECK admits', () => {
+test('AUDIT_ACTIONS is what the 018 CHECK admits plus the integration-only os_control_set', () => {
     for (const action of NEW_ACTIONS) assert.ok((AUDIT_ACTIONS as readonly string[]).includes(action));
     const listed = /action IN \(([^)]*)\)/.exec(sql('018.sql'))![1]!.split(',').map(c => c.trim().slice(1, -1));
-    assert.deepEqual(listed, [...AUDIT_ACTIONS]);
+    assert.deepEqual([...listed, 'os_control_set'], [...AUDIT_ACTIONS]);
 });
 
 test('migration 017 on a demo database at 016: rows and ids preserved, new actions insertable', () => {

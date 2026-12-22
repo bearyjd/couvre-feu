@@ -20,6 +20,7 @@
 | reward-time.js | Reward +15/+30 min (only when `/people` says `rewardTime`) |
 | focus-window.js | Focus 15-120 min and the Focus chip (only when `/people` says `focusWindow`) |
 | audit.js | "Activity log" (`GET /audit/limit/50`, older via `/before/:id`; only when `/people` says `auditLog`) |
+| os-controls.js | "OS controls (entered by hand)" panel in More (`#more/os-controls`; only when `/people` says `osControls`): per-child counts from `GET /coverage/os-controls` and a form for `PUT /coverage/os-controls/:deviceId`; the form never shows saved values; nothing persisted |
 | content-filter.js | "Content filter" card on Home (`GET/PUT /people/:id/filter`); 404 `route_not_found` hides it for the session; loosening retries with a passkey step-up after a 403 `step_up_required` |
 | push-settings.js | "Notifications" panel in More (`#more/push`; admin only; read-only quiet hours, held kinds, digest schedule, provider state; `GET /push/settings`, 404/403 hides it; "Send test push" posts `/push/test` and shows only sent to push service / push failed (tag) / no push set up; nothing persisted, cleared on sign-out; behind `push.enabled`, unverified) |
 | digest-preview.js | "Weekly digest preview" panel in More (`#more/digest`; admin only; `GET /digest/preview`; 404/403 hides it, 503 shows "unavailable", never zero; nothing persisted, cleared on sign-out; refetches after offline) |
