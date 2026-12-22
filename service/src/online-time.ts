@@ -22,9 +22,14 @@ function ensureTable(store: Store): void {
 interface StoredDay { day: string; expected_minutes: number; covered_minutes: number; online_minutes: number; undercounted: number }
 const dateOf = (start: number): string => new Date(start * 1000).toISOString().slice(0, 10);
 const none = (date: string): OnlineTimeDayDTO => ({date, expectedMinutes: 0, coveredMinutes: 0, unknownMinutes: 0, coverage: 'none', estimatedOnlineMinutes: null, atLeast: false, possiblyUndercounted: false, source: 'none'});
-const fromLive = (d: ActivityDayDTO): OnlineTimeDayDTO => ({date: d.date, expectedMinutes: d.expectedMinutes, coveredMinutes: d.coveredMinutes, unknownMinutes: d.unknownMinutes, coverage: d.coverage,
-    estimatedOnlineMinutes: d.estimatedOnlineMinutes, atLeast: d.coverage === 'partial', possiblyUndercounted: d.possiblyUndercounted, source: 'live'});
-/** `elapsed` is how much of the day has passed by now: a total stored while its day was running covers only part of that. */
+/** `elapsed` is how much of the day has passed by now. With fewer than 8 days of samples, retention cuts the oldest live day and
+ * its expected minutes shrink with it, so it is measured against `elapsed`: the cut part is unknown. Only called with coverage. */
+function fromLive(d: ActivityDayDTO, elapsed: number): OnlineTimeDayDTO {
+    const expected = Math.max(d.expectedMinutes, elapsed), partial = d.coveredMinutes < expected;
+    return {date: d.date, expectedMinutes: expected, coveredMinutes: d.coveredMinutes, unknownMinutes: expected - d.coveredMinutes, coverage: partial ? 'partial' : 'complete',
+        estimatedOnlineMinutes: d.estimatedOnlineMinutes, atLeast: partial, possiblyUndercounted: d.possiblyUndercounted, source: 'live'};
+}
+/** A total stored while its day was running covers only part of `elapsed`. */
 function fromStored(r: StoredDay, elapsed: number): OnlineTimeDayDTO {
     const expected = Math.max(r.expected_minutes, elapsed);
     return {date: r.day, expectedMinutes: expected, coveredMinutes: r.covered_minutes, unknownMinutes: expected - r.covered_minutes,
@@ -78,7 +83,7 @@ export function readOnlineTime(policy: IntegrationPolicy, activity: ActivityStor
         for (let back = ONLINE_TIME_RETENTION_DAYS - 1; back >= 0; back--) {
             const date = dateOf(today - back * DAY), l = live.get(date), s = stored.get(date);
             const elapsed = Math.min(1440, Math.floor(generatedAt / 60) - (today - back * DAY) / 60);
-            days.push(l && l.coverage !== 'none' && l.coveredMinutes >= (s?.covered_minutes ?? 0) ? fromLive(l) : s && s.covered_minutes > 0 ? fromStored(s, elapsed) : none(date));
+            days.push(l && l.coverage !== 'none' && l.coveredMinutes >= (s?.covered_minutes ?? 0) ? fromLive(l, elapsed) : s && s.covered_minutes > 0 ? fromStored(s, elapsed) : none(date));
         }
         return {personId: child.id, days};
     });
