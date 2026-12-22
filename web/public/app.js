@@ -11,6 +11,7 @@ import { createContentFilter } from './content-filter.js';
 import { createInstallReadiness } from './install-readiness.js';
 import { createDigestPreview } from './digest-preview.js';
 import { createCoverage } from './coverage.js';
+import { createOsControls } from './os-controls.js';
 import { createOnlineTime } from './online-time.js';
 import { createPushSettings } from './push-settings.js';
 import { createAccounts } from './accounts.js';
@@ -32,7 +33,7 @@ try { alertStorage = localStorage; } catch { alertStorage = null; }
 const alertJournal = createAlertJournal(alertStorage);
 const parentAlerts = createParentAlerts({ escape, time, csrfToken: () => state.session?.csrfToken, personName: (id) => state.people?.people.find((person) => person.id === id)?.name });
 const activityPanel = createActivityPanel({ container: $('#activity-panel'), api });
-const timeRequests = createTimeRequests({ session: () => state.session, people: () => state.people?.people ?? [], end: (personId) => mutate(personId, 'pause', '0') });
+const timeRequests = createTimeRequests({ session: () => state.session, people: () => state.people?.people ?? [], offline: () => state.offline, end: (personId) => mutate(personId, 'pause', '0') });
 const focusWindow = createFocusWindow({ session: () => state.session, people: () => state.people, send: (personId, minutes) => mutate(personId, 'focus', undefined, minutes), refresh: () => refresh({ quiet: true }), render: () => render(), escape });
 const rewardTime = createRewardTime({ session: () => state.session, people: () => state.people, send: (personId, minutes) => mutate(personId, 'reward', undefined, minutes), refresh: () => refresh({ quiet: true }), render: () => render(), escape });
 const contentFilter = createContentFilter({ session: () => state.session, people: () => state.people?.people ?? [] });
@@ -41,6 +42,7 @@ const installReadiness = createInstallReadiness({ session: () => state.session, 
 const digestPreview = createDigestPreview({ session: () => state.session, offline: () => state.offline });
 const coverage = createCoverage({ session: () => state.session, people: () => state.people, offline: () => state.offline, version: () => `${state.savedAt}:${state.people?.observedAt}:${state.people?.serviceDesiredRevision}`,
   stale: () => state.needsRefresh || age() > FRESH_SECONDS });
+const osControls = createOsControls({ session: () => state.session, people: () => state.people, offline: () => state.offline, version: () => `${state.savedAt}:${state.people?.observedAt}:${state.people?.serviceDesiredRevision}` });
 const onlineTime = createOnlineTime({ session: () => state.session, people: () => state.people, offline: () => state.offline, version: () => `${state.savedAt}:${state.people?.observedAt}:${state.people?.serviceDesiredRevision}` });
 const pushSettings = createPushSettings({ session: () => state.session, offline: () => state.offline });
 const accounts = createAccounts({ session: () => state.session, people: () => state.people?.people ?? [] });
@@ -571,6 +573,7 @@ function render() {
   auditLog.update();
   installReadiness.update();
   coverage.update();
+  osControls.update();
   onlineTime.update();
   digestPreview.update();
   pushSettings.update();

@@ -9,6 +9,7 @@ const WHAT = {
   grant_approve: 'Approved extra time', grant_decline: 'Declined a request', grant_end: 'Ended extra time',
   reward_add: 'Added reward time', focus_start: 'Started a focus window',
   content_filter_set: 'Changed the content filter', content_filter_loosened: 'Relaxed the content filter',
+  os_control_set: 'Recorded a device OS control by hand',
   inventory_classify: 'Sorted a device', inventory_undo: 'Undid sorting a device', inventory_link: 'Linked two devices as the same', inventory_unlink: 'Unlinked two devices', inventory_stable: 'Changed a device address check',
 };
 const GENERIC_WHAT = 'Changed a setting';
@@ -18,9 +19,12 @@ const RESULT = {
   refused: { text: 'Refused', title: 'Refused before anything was sent to the router', note: 'refused before anything was sent to the router' },
   failed: { text: 'Failed', title: 'Could not be carried out', note: 'could not be carried out' },
 };
+// A hand record stays in the service, so the router wording of `applied` would be untrue for it.
+const LOCAL = new Set(['os_control_set']);
+const SAVED = { text: 'Saved', title: 'Saved as entered; not checked against the device', note: 'saved as entered; not checked against the device' };
 const GENERIC_RESULT = { text: 'Unknown', title: 'The service gave no clear result', note: 'the service gave no clear result' };
 const whatOf = (action) => (Object.hasOwn(WHAT, action) ? WHAT[action] : GENERIC_WHAT);
-const resultOf = (result) => (Object.hasOwn(RESULT, result) ? RESULT[result] : GENERIC_RESULT);
+const resultOf = (result, action) => (result === 'applied' && LOCAL.has(action) ? SAVED : Object.hasOwn(RESULT, result) ? RESULT[result] : GENERIC_RESULT);
 const when = (epoch) => new Date(epoch * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 function el(tag, props = {}, ...children) {
@@ -56,7 +60,7 @@ export function createAuditLog({ session, people }) {
     return people()?.people?.find((person) => person.id === entry.personId)?.name ?? 'A child you can no longer see';
   };
   function rowNode(entry) {
-    const result = resultOf(entry.result);
+    const result = resultOf(entry.result, entry.action);
     return el('li', { class: 'audit-row', tabIndex: -1, 'data-focus-key': `audit-row-${entry.id}` },
       el('time', { dateTime: new Date(entry.at * 1000).toISOString(), textContent: when(entry.at) }),
       el('span', { class: 'audit-who', 'data-who': '', textContent: entry.actorName || entry.actorId || 'Unknown' }),

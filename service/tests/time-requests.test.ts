@@ -188,6 +188,25 @@ test('approval ends a timed pause through the existing policy path and restores 
     } finally { f.close(); }
 });
 
+test('two parents approving the same request at once resolve to one outcome and the second sees the result', async () => {
+    const f = fixture({schedule: false});
+    try {
+        const token = await linked(f);
+        f.pause(f.now() + 7200);
+        f.svc.submit(token, 30, 'homework');
+        const id = f.svc.overview(parent).requests[0].id, before = f.ops();
+        const results = await Promise.allSettled([f.svc.approve(parent, id, 30), f.svc.approve(admin, id, 15)]);
+        assert.deepEqual(results.map(r => r.status).sort(), ['fulfilled', 'rejected']);
+        const lost = results.find(r => r.status === 'rejected') as PromiseRejectedResult;
+        assert.equal(lost.reason.code, 'request_not_pending');
+        assert.equal(f.ops(), before + 1, 'only one resume was written');
+        const seen = f.svc.overview(admin).requests.find(r => r.id === id)!;
+        assert.notEqual(seen.state, 'pending', 'the second parent reads the settled state');
+        assert.ok(seen.grantedMinutes === 30 || seen.grantedMinutes === 15);
+        assert.equal(f.svc.overview(admin).requests.filter(r => r.state === 'approved' || r.state === 'approving').length, 1);
+    } finally { f.close(); }
+});
+
 test('indefinite pauses are restored indefinitely; pauses that end inside the allowance are left to expire', async () => {
     const f = fixture({schedule: false});
     try {

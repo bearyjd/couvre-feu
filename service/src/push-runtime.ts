@@ -87,6 +87,9 @@ function begin(config: IntegrationConfig, store: Db, deps: NotificationDeps, log
     if (digest && !digest.exists()) digest.write(slotOf(now()));
     const top = (last: number, held: boolean) => store.get<{m: number | null}>(`SELECT MAX(id) m FROM parent_alerts WHERE id > ? AND state='open' AND ${held ? '' : 'NOT '}${IS_HELD}`, last)!.m;
     const heldLogged = {top: 0};
+    // The newest held alert this process has pushed. It is remembered apart from the stored mark, so a mark that cannot be written
+    // does not repeat the push on every pass. Lost on restart, where the held alert is pushed once more (delivery is at least once).
+    let heldPushed = 0;
     // Display only, so a failure here is logged and swallowed: it must never stop or repeat a send or touch a mark. A send cut off by shutdown is not a failure.
     const record = (kind: keyof LastOutcomes, result: PushResult): PushResult => {
         if (result.ok || (result.reason !== 'aborted' && result.reason !== 'not_sent')) {
@@ -100,13 +103,16 @@ function begin(config: IntegrationConfig, store: Db, deps: NotificationDeps, log
         // The held side must never block an urgent push: if the quiet-hours check or the held query throws, nothing is released this pass
         // (the held mark does not move, so the alert is looked at again next pass) and the urgent push below still goes out.
         let releasable: number | null = null;
+        // Save a mark that could not be written after its push. A failure here only means it is tried again next pass.
+        try { if (heldPushed > held.read()) held.write(heldPushed); } catch { log('push_held_mark_unsaved\n'); }
         try {
-            const quiet = inQuietHours(now()), heldTop = top(held.read(), true);
+            const quiet = inQuietHours(now()), heldTop = top(Math.max(held.read(), heldPushed), true);
             releasable = quiet ? null : heldTop;
             if (quiet && heldTop !== null && heldLogged.top !== heldTop) { heldLogged.top = heldTop; log('push_alert_held quiet_hours\n'); }
         } catch { log('push_held_pass_failed\n'); }
         if (urgentTop === null && releasable === null) return;
         if (!record('alert', await push.send({kind: 'alert'}, shutdown.signal)).ok) return;
+        if (releasable !== null) heldPushed = releasable;
         if (urgentTop !== null) alerts.write(urgentTop);
         if (releasable !== null) held.write(releasable);
     };

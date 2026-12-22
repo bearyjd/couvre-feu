@@ -2105,8 +2105,8 @@ class CoreTests(unittest.TestCase):
                 for row in rows if "REJECT" in row and "-d" in row
                 and row[row.index("-d") + 1].split("/")[0] == address]
 
-    def assert_expire_refuses_coverage(self):
-        result = self.fixture.run("expire")
+    def assert_expire_refuses_coverage(self, command="expire"):
+        result = self.fixture.run(command)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         status = json.loads(result.stdout)
         self.assertIs(status["ok"], False, status)
@@ -2193,6 +2193,60 @@ class CoreTests(unittest.TestCase):
             process.communicate(timeout=10)
         self.assert_expire_refuses_coverage()
         self.assertEqual(self.rejects_to("192.168.1.20"), [])
+        self.success_removed(self.fixture.run("remove-fw"))
+
+    def without_addresses(self, rules, *addresses):
+        return {family: {chain: [row for row in rows if not any(
+                    token.split("/")[0] in addresses for token in row)] for chain, rows in chains.items()}
+                for family, chains in rules.items()}
+
+    def test_protected_claim_of_child_ipv6_is_released_while_child_is_away(self):
+        self.pause_then_child_leaves(PROTECTED, ip="2001:db8::20", lease=False)
+        before = self.owned_rules()
+        self.assertTrue(self.rejects_to("2001:db8::20"))
+        self.assert_expire_refuses_coverage()
+        self.assertEqual(self.rejects_to("2001:db8::20"), [])
+        self.assertEqual(self.owned_rules(), self.without_addresses(before, "2001:db8::20"))
+        for kept in ("2001:db8::21", "192.168.1.20", "192.168.1.21"):
+            self.assertTrue(self.rejects_to(kept), kept)
+        self.success_removed(self.fixture.run("remove-fw"))
+
+    def test_several_reassigned_rejects_are_released_in_one_run(self):
+        document = policy()
+        document["pauses"] = [{"person": "alice", "until": 0}]
+        # A schedule adds a second inbound reject, with a different body, per address.
+        document["schedules"] = [{"person": "alice", "id": "sunday", "weekdays": ["Sun"], "start": "01:00", "stop": "02:00"}]
+        self.sync(document)
+        released = ("192.168.1.20", "192.168.1.21", "2001:db8::20", "2001:db8::21")
+        neighbors = [row for row in self.fixture.backend()["neighbors"] if row["mac"] != KID]
+        neighbors += [{"ip": ip, "mac": UNRELATED if "." in ip else PROTECTED, "state": "REACHABLE"}
+                      for ip in released]
+        self.fixture.update_backend(neighbors=neighbors)
+        (self.fixture.root / "tmp/dhcp.leases").write_text(f"0 {OTHER_KID} 192.168.1.22 fixture2 *\n")
+        before = self.owned_rules()
+        for address in released:
+            self.assertEqual(len(self.rejects_to(address)), 2, address)
+        offset = len(self.fixture.mutation_calls())
+        self.assert_expire_refuses_coverage()
+        for address in released:
+            self.assertEqual(self.rejects_to(address), [], address)
+        self.assertEqual(self.owned_rules(), self.without_addresses(before, *released))
+        self.assertTrue(self.rejects_to("192.168.1.22"))
+        self.assertEqual([call["argv"].count("-D") for call in self.fixture.mutation_calls()[offset:]], [1] * 8)
+        self.success_removed(self.fixture.run("remove-fw"))
+
+    # apply-fw is the fw3 include: it shares expire's release when the owned rules are intact.
+    def test_apply_fw_releases_reassigned_address_and_still_refuses(self):
+        self.pause_then_child_leaves(UNRELATED)
+        before = self.owned_rules()
+        self.assertTrue(self.rejects_to("192.168.1.20"))
+        self.assert_expire_refuses_coverage("apply-fw")
+        self.assertEqual(self.rejects_to("192.168.1.20"), [])
+        self.assertEqual(self.owned_rules(), self.without_addresses(before, "192.168.1.20"))
+        offset = len(self.fixture.mutation_calls())
+        self.assert_expire_refuses_coverage("apply-fw")
+        self.assertEqual(self.fixture.mutation_calls()[offset:], [])
+        self.assertFalse((self.fixture.root / "etc/couvrefeu/runtime/firewall.intent").exists())
         self.success_removed(self.fixture.run("remove-fw"))
 
     def test_wholly_absent_interrupted_initial_staging_recovers_old_policy(self):
@@ -2969,6 +3023,69 @@ class InstalledPackageTests(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
         self.assert_restored(fixture, original)
         self.assertEqual(fixture.backend()["sets"], {})
+
+    def mirror_nat_into_ipv6(self, fixture):
+        """What GL.iNet's /etc/firewall.nat6 does on every firewall reload: copy the IPv4 nat table to IPv6, minus DNAT and MASQUERADE."""
+        tables = fixture.backend()["tables"]
+        copy_ = {chain: [row for row in rows if "DNAT" not in row and "MASQUERADE" not in row]
+                 for chain, rows in tables["iptables"]["nat"].items()}
+        tables["ip6tables"]["nat"] = copy_
+        fixture.update_backend(tables=tables)
+        return tables
+
+    def test_uninstall_tolerates_the_router_script_copy_of_the_dns_chains_in_ipv6(self):
+        fixture = self.fresh_fixture()
+        firewall = fixture.root / "etc/config/firewall"
+        original = (firewall.read_bytes(), firewall.stat().st_mode & 0o7777)
+        install = self.package_command(fixture, "install.sh", "--activate", "--protect", PROTECTED)
+        self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
+        copy_ = self.mirror_nat_into_ipv6(fixture)["ip6tables"]["nat"]
+        self.assertIn("cf_dns", copy_)
+        self.assertTrue(any("cf_dns" in row for row in copy_["prerouting_rule"]), copy_)
+        result = self.package_command(fixture, "uninstall.sh")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_restored(fixture, original)
+
+    def test_uninstall_accepts_a_stale_ipv6_copy_once_and_refuses_it_twice(self):
+        # The copy can name the slot that is no longer owned; only the exact-copy rule, not the snapshot allow-list, accepts that.
+        for doubled in (False, True):
+            with self.subTest(doubled=doubled):
+                fixture = self.fresh_fixture()
+                install = self.package_command(fixture, "install.sh", "--activate", "--protect", PROTECTED)
+                self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
+                tables = self.mirror_nat_into_ipv6(fixture)
+                nat = tables["ip6tables"]["nat"]
+                nat["cf_dns"] = [["-m", "comment", "--comment", "cf:v2", "-j", "cf2_b_d"]] * (2 if doubled else 1)
+                fixture.update_backend(tables=tables)
+                result = self.package_command(fixture, "uninstall.sh")
+                if doubled:
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("foreign_object_reference", result.stdout + result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_uninstall_still_refuses_other_ipv6_references_to_the_dns_chains(self):
+        slot = "a"
+        cases = {
+            "another chain jumps to cf_dns": lambda nat: nat.setdefault("other_rule", []).append(["-j", "cf_dns"]),
+            "the jump is for another interface": lambda nat: nat["prerouting_rule"].__setitem__(0, ["-i", "br-guest", "-m", "comment", "--comment", "cf:v1", "-j", "cf_dns"]),
+            "the jump is there twice": lambda nat: nat["prerouting_rule"].append(list(nat["prerouting_rule"][0])),
+            "cf_dns holds a second rule": lambda nat: nat["cf_dns"].append(["-j", f"cf2_{slot}_d"]),
+            "the slot chain keeps a set match": lambda nat: nat[f"cf2_{slot}_d"].insert(0, ["-m", "set", "--match-set", f"cf2_{slot}_k", "src", "-j", "RETURN"]),
+            "the slot chain jumps into the owned chains": lambda nat: nat[f"cf2_{slot}_d"].insert(0, ["-j", "cf_dns"]),
+        }
+        for name, change in cases.items():
+            with self.subTest(case=name):
+                fixture = self.fresh_fixture()
+                install = self.package_command(fixture, "install.sh", "--activate", "--protect", PROTECTED)
+                self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
+                tables = self.mirror_nat_into_ipv6(fixture)
+                change(tables["ip6tables"]["nat"])
+                fixture.update_backend(tables=tables)
+                result = self.package_command(fixture, "uninstall.sh")
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("foreign_object_reference", result.stdout + result.stderr)
+                self.assertTrue((fixture.root / "usr/sbin/cfctl").is_file(), "originals are retained")
 
     def test_uninstall_removes_activity_accounting_in_both_families(self):
         fixture = self.fresh_fixture()

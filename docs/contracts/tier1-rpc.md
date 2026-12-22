@@ -484,7 +484,18 @@ refusals stay `platform_admission_refused`.
 The service sends the same command again on that exact reply only, at most 3 sends, 4 s apart, all inside the invocation's original
 deadline (`sendWhenFree`, `service/src/ssh-router.ts`). A write is resent only if its claim's authority still holds after the pause: dispatch
 not stopped and, for an apply or a scope add, the same permission checks as at the claim. The inventory read's 8 s deadline leaves no room for a
-second send. A `platform_busy` that never clears means a stale platform lock (`cfctl recover-platform-lock`). If the router is still busy it reports `router_busy` as `not_delivered`, so an
+second send. A `platform_busy` that never clears means a stale platform lock (`cfctl recover-platform-lock`).
+
+Telling a held lock from a stale one: every contention refusal also writes `couvre-feu: platform lock=<none|held|stale> age=<n>s owner=<pid|null> reason=<...>`
+to stderr, and the exact command `cfctl status --json` (exit 2, unchanged) adds one member to the busy reply:
+`{"ok":false,"errors":["platform_busy"],"platform_lock":{"state":"stale","ageSeconds":317,"ownerPid":1234,"reason":"owner_dead"}}`.
+It is additive and appears only there: `rpc-*` replies and every other command's busy reply stay byte-identical (`BUSY_REPLY`), and a successful
+`status` (which holds the lock itself) carries no `platform_lock`. `state` is `none` (no lock directory; the refusal came from the transaction mutex),
+`held` (the recorded owner is a live process that began no later than the lock), or `stale` (`reason`: `owner_dead`, `owner_pid_reused`,
+`no_owner_record` or `owner_record_invalid` when older than 10 s, or `predates_boot`). The observation is read-only: nothing is reclaimed
+automatically, because a wrong guess would put two writers on the firewall. Clearing a `stale` lock stays the explicit, approved
+`cfctl recover-platform-lock`, which re-checks that the owner is dead. The installed minute-cron line does not redirect output, so the stderr line reaches
+crond; the unused `router/cron` template discards it. The service's retry (`sendWhenFree`) is unaffected: it matches the unchanged reply. If the router is still busy it reports `router_busy` as `not_delivered`, so an
 action is recorded as failed, or a scope change is requeued, instead of being left in an unknown state. The wait is in the service,
 not the router, because admission has a 13 s deadline before the first write. The operator-reviewed dispatcher
 (`integration-dispatch.ts`) keeps its one attempt and only reports `router_busy`. A router that predates this reply answers

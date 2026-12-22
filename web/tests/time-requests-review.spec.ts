@@ -1,7 +1,7 @@
 import { test, expect, enroll } from './browser-fixture.ts';
 import type { Page, Route } from '@playwright/test';
 
-// Review follow-ups for the parent ask-for-time card: honest End notices, session hygiene, focus, reason text, Grant less.
+// Review follow-ups for the parent ask-for-time card: honest End notices, session hygiene, focus, reason text, grant card defaults.
 // Routes labelled MOCK answer the parent time-request routes from the test; everything else is the real demo service.
 test.use({ serviceWorkers: 'block' });
 test.setTimeout(60000);
@@ -234,31 +234,67 @@ test.describe('reason codes and history', () => {
   });
 });
 
-test.describe('Grant less', () => {
-  const shorter = (page: Page) => page.locator('.time-request [data-grant-less] button');
-  test('MOCK: a 45 minute request offers 15 and 30; a 15 minute request offers none', async ({ page, demo }) => {
-    await mockList(page, () => [request({ minutes: 45 }), request({ id: '22222222-2222-4222-8222-222222222222', minutes: 15 })]);
+test.describe('Grant card defaults', () => {
+  const other = (page: Page) => page.locator('.time-request [data-grant-less] button');
+  const OTHER_ID = '22222222-2222-4222-8222-222222222222';
+  test('MOCK: with no history the request amount is the default and other amounts are collapsed', async ({ page, demo }) => {
+    await mockList(page, () => [request({ minutes: 45 }), request({ id: OTHER_ID, minutes: 15 })]);
     await enroll(page, demo, 'bryn');
     await expect(page.getByRole('button', { name: 'Grant 45 minutes for Alex (fictional)' })).toBeVisible();
-    await expect(shorter(page)).toHaveCount(2);
+    await expect(page.locator('.time-request [data-grant-less]')).toHaveCount(1); // the 15 minute request has nothing smaller to offer
+    await expect(page.locator('.time-request [data-grant-less]')).not.toHaveAttribute('open', '');
+    await expect(page.getByRole('button', { name: 'Grant 30 minutes for Alex (fictional)' })).toBeHidden();
+    await page.locator('.time-request [data-grant-less] summary').click();
+    await expect(other(page)).toHaveCount(2);
+    await expect(page.getByRole('button', { name: 'Grant 30 minutes for Alex (fictional)' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Grant 15 minutes for Alex (fictional)' })).toHaveCount(2);
-    await expect(page.getByRole('button', { name: 'Grant 30 minutes for Alex (fictional)' })).toHaveCount(1);
-    await expect(page.locator(`.time-request[data-request="22222222-2222-4222-8222-222222222222"] [data-grant-less]`)).toHaveCount(0);
   });
 
-  test('MOCK: a 30 minute request offers only 15, at 44px, and posts the chosen minutes', async ({ page, demo }) => {
+  test('MOCK: the minutes last granted for the child become the default, at 44px, and the requested amount moves under Other amounts', async ({ page, demo }) => {
     const bodies: unknown[] = [];
-    await mockList(page, () => [request()]);
+    await mockList(page, () => [request({ minutes: 45 }), activeGrant({ id: OTHER_ID, grantedMinutes: 15, personId: 'alex' })]);
     await decisions(page, (route) => { bodies.push(route.request().postDataJSON()); return route.fulfill({ json: { request: request({ state: 'approving', grantedMinutes: 15 }) } }); });
     await enroll(page, demo, 'bryn');
-    await expect(shorter(page)).toHaveCount(1);
-    const less = page.getByRole('button', { name: 'Grant 15 minutes for Alex (fictional)' });
-    expect((await less.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-    expect((await less.boundingBox())!.width).toBeGreaterThanOrEqual(44);
-    await expect(page.locator('.time-request [data-grant-less]')).toContainText('Grant less');
-    await less.click();
+    const primary = page.locator('.time-request .button.primary');
+    await expect(primary).toHaveText('Grant 15 min');
+    expect((await primary.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await page.locator('.time-request [data-grant-less] summary').click();
+    const bigger = page.getByRole('button', { name: 'Grant 45 minutes for Alex (fictional)' });
+    expect((await bigger.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expect(other(page)).toHaveCount(2); // 45 and 30
+    await primary.click();
     await expect.poll(() => bodies.length).toBe(1);
     expect(bodies).toEqual([{ minutes: 15 }]);
+  });
+
+  test('MOCK: a last grant larger than the new ask is not used, and another child history is ignored', async ({ page, demo }) => {
+    await mockList(page, () => [request({ minutes: 15 }), activeGrant({ id: OTHER_ID, grantedMinutes: 45 }), activeGrant({ id: '33333333-3333-4333-8333-333333333333', personId: 'blair', grantedMinutes: 30 })]);
+    await enroll(page, demo, 'bryn');
+    await expect(page.locator('.time-request .button.primary')).toHaveText('Grant 15 min');
+    await expect(page.locator('.time-request [data-grant-less]')).toHaveCount(0);
+  });
+
+  test('MOCK: the disclosure stays open across a poll redraw', async ({ page, demo }) => {
+    let list = [request({ minutes: 45 })];
+    await mockList(page, () => list);
+    await enroll(page, demo, 'bryn');
+    await page.locator('.time-request [data-grant-less] summary').click();
+    await expect(other(page).first()).toBeVisible();
+    list = [request({ minutes: 45, reason: 'changed reason' })];
+    await expect(card(page)).toContainText('changed reason', { timeout: 15000 });
+    await expect(other(page).first()).toBeVisible();
+  });
+
+  test('MOCK: when another parent decided first the 409 shows and the card refreshes to the settled result', async ({ page, demo }) => {
+    let list: Mock[] = [request()];
+    await mockList(page, () => list);
+    await decisions(page, (route) => { list = [activeGrant({ decidedBy: 'jd' })]; return route.fulfill({ status: 409, json: { error: { code: 'request_not_pending', message: 'This request was already decided.' } } }); });
+    await enroll(page, demo, 'bryn');
+    await page.getByRole('button', { name: 'Grant 30 minutes for Alex (fictional)' }).click();
+    await expect(card(page).locator('.notice')).toContainText('already decided');
+    await expect(card(page)).toContainText('Granted until');
+    await expect(card(page)).toContainText('by jd');
+    await expect(page.locator('.time-request')).toHaveCount(0);
   });
 });
 

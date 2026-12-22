@@ -10,20 +10,35 @@ async function call(path, body) {
     body: JSON.stringify({ token, ...body }), signal: AbortSignal.timeout(12000),
   });
   const result = await response.json();
+  // Server time from the response, so remaining time never depends on this device's clock. Missing or unreadable: no countdown.
+  const serverTime = Date.parse(response.headers.get('Date') ?? '');
+  result.serverNow = Number.isFinite(serverTime) ? Math.floor(serverTime / 1000) : null;
   if (!response.ok) { const error = new Error(result.error?.message ?? 'The request could not be completed.'); error.code = result.error?.code; throw error; }
   return result;
 }
 const clock = (epoch) => new Date(epoch * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 const minutes = (value) => value === 60 ? '1 hour' : `${value} minutes`;
+// Whole minutes left until a server epoch, rounded up, from the server's own time at the last poll.
+const left = (status, until) => until && status.serverNow ? Math.ceil((until - status.serverNow) / 60) : null;
+const about = (count) => count === 1 ? 'about 1 minute' : `about ${count} minutes`;
 const wait = (seconds) => seconds >= 60 ? `${Math.ceil(seconds / 60)} minutes` : `${seconds} seconds`;
 
+function approvedText(status) {
+  const rest = left(status, status.allowanceUntil);
+  return `Approved: ${minutes(status.grantedMinutes)}, until ${clock(status.allowanceUntil)}.${rest === null ? '' : rest > 0 ? ` About ${rest === 1 ? '1 minute' : `${rest} minutes`} left.` : ' The extra time is about to end.'}`;
+}
+// A parent-started focus window. Older services send no focusUntil, and one that is over by server time is ignored.
+const inFocus = (status) => Number.isSafeInteger(status.focusUntil) && status.focusUntil > (status.serverNow ?? 0);
 function describe(status) {
   switch (status.state) {
-    case 'pending': return `Waiting for a parent. You asked for ${minutes(status.minutes)}. This request expires at ${clock(status.expiresAt)}.`;
+    case 'pending': {
+      const open = left(status, status.expiresAt);
+      return `Waiting for a parent. A parent will see this. You asked for ${minutes(status.minutes)}. ${open === null ? `This request expires at ${clock(status.expiresAt)}.` : open > 0 ? `This request stays open for ${about(open)} more.` : 'This request is about to expire.'}`;
+    }
     case 'approved':
       // A pause during the grant keeps the request approved but ends the extra time: never keep promising it.
       if (status.code === 'grant_ended') return 'A parent paused access, so the extra time has ended.';
-      return `Approved: ${minutes(status.grantedMinutes)}, until ${clock(status.allowanceUntil)}.`;
+      return approvedText(status);
     case 'declined': return 'Not this time. A parent said no.';
     case 'expired': return 'Nobody answered in time. You can ask again.';
     case 'cancelled': return 'This request was cancelled.';
@@ -35,6 +50,11 @@ function describe(status) {
 function render(status) {
   const form = $('#child-form');
   let text = describe(status);
+  if (inFocus(status)) {
+    const notice = `Paused for focus until ${clock(status.focusUntil)}, a parent decides.`;
+    // The notice replaces "Not supported" and a grant that no longer applies; any other request state stays readable after it.
+    text = status.state === 'unsupported' || (status.state === 'approved' && status.code !== 'grant_ended') ? notice : `${notice} ${text}`;
+  }
   if (status.state !== 'pending' && status.retryAfter > 0) text += ` You can ask again in ${wait(status.retryAfter)}.`;
   $('#child-state').textContent = text;
   form.hidden = !status.canRequest;
@@ -62,5 +82,7 @@ $('#child-form').addEventListener('submit', async (event) => {
   catch (error) { $('#child-state').textContent = error.message; }
   finally { button.disabled = false; }
 });
+// Coming back to the page refreshes the countdown at once instead of showing the last value from before it was hidden.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && /^[A-Za-z0-9_-]{43}$/.test(token)) { clearTimeout(timer); void poll(); } });
 if (!/^[A-Za-z0-9_-]{43}$/.test(token)) invalid('This link is not valid. Ask a parent for a new one.');
 else void poll();

@@ -6,6 +6,7 @@ import { Auth, issueOperatorBootstrap } from '../src/auth.ts';
 import { appServer } from '../src/http.ts';
 import { OS_CONTROL_STALE_SECONDS, parseOsControl, readOsControls, writeOsControl } from '../src/os-controls.ts';
 import type { OsControlRecord } from '../src/os-controls.ts';
+import { auditFor } from '../src/parent-audit.ts';
 import { freePort } from './free-port.ts';
 import { TestAuthenticator } from './authenticator.ts';
 import { actor, integrationFixture } from './fixtures/integration.ts';
@@ -101,6 +102,42 @@ test('concurrent writes to one device leave one consistent row', async () => {
         const rows = f.store.all<{os_control: string; install_approval: number}>('SELECT os_control,install_approval FROM device_os_controls');
         assert.equal(rows.length, 1);
         assert.equal(rows[0]!.os_control === 'screen_time', rows[0]!.install_approval === 0, 'fields come from one write');
+    } finally { f.cleanup(); }
+});
+
+const auditRows = (f: Fixture) => f.store.all<Record<string, unknown>>('SELECT at,actor_id,action,person_id,operation_id,result FROM parent_audit ORDER BY id').map(r => ({...r}));
+
+test('audit on: each accepted write adds one row with action and child only; refused writes and audit off add none', () => {
+    const f = integrationFixture();
+    try {
+        household(f);
+        writeOsControl(f.policy, admin, 'd1', full);
+        assert.deepEqual(auditRows(f), [], 'auditLog absent: nothing written');
+        f.config.auditLog = {enabled: true};
+        writeOsControl(f.policy, admin, 'd1', full);
+        writeOsControl(f.policy, admin, 'd2', {...full, osControl: 'none'});
+        const row = {at: f.now(), actor_id: admin.id, action: 'os_control_set', person_id: 'kid2', operation_id: null, result: 'applied'};
+        assert.deepEqual(auditRows(f), [row, row], 'no device id, platform or control');
+        assert.throws(() => writeOsControl(f.policy, admin, 'nope', full), /device_not_found/);
+        assert.throws(() => writeOsControl(f.policy, {...actor, id: 'parent', role: 'parent', personIds: ['pilot']}, 'd1', full), /device_not_found/);
+        assert.equal(auditRows(f).length, 2);
+        assert.equal(auditFor(f.store).list({...actor, id: 'parent', role: 'parent', personIds: ['pilot']}).entries.length, 0, 'scoped like every other row');
+    } finally { f.cleanup(); }
+});
+
+test('the record and its audit row are one transaction: neither survives without the other', () => {
+    const f = integrationFixture();
+    try {
+        household(f);
+        f.config.auditLog = {enabled: true};
+        f.store.run("CREATE TRIGGER audit_fails BEFORE INSERT ON parent_audit BEGIN SELECT RAISE(ABORT,'audit_down'); END");
+        assert.throws(() => writeOsControl(f.policy, admin, 'd1', full), /audit_down/);
+        assert.equal(tables(f), 0, 'a failed audit row undoes the record, first-use table included');
+        f.store.run('DROP TRIGGER audit_fails');
+        writeOsControl(f.policy, admin, 'd1', full);
+        f.store.run("CREATE TRIGGER record_fails BEFORE INSERT ON device_os_controls BEGIN SELECT RAISE(ABORT,'record_down'); END");
+        assert.throws(() => writeOsControl(f.policy, admin, 'd2', full), /record_down/);
+        assert.equal(auditRows(f).length, 1);
     } finally { f.cleanup(); }
 });
 

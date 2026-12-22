@@ -76,6 +76,8 @@ export class IntegrationStore extends Store {
         this.runMigration('integration-010.sql', 'operations', "'schedule_delete'");
         // integration-020 (scopeApply, off by default): the `scope` step kind and the scope_applies table. Marker: the step-kind CHECK.
         this.runMigration('integration-020.sql', 'dispatch_steps', "'scope'");
+        // integration-021 (osControls, off by default): parent_audit admits os_control_set. Marker: the action CHECK.
+        this.runMigration('integration-021.sql', 'parent_audit', "'os_control_set'");
         // Migration 008 data: the manifest's single child and device seed the database exactly once. Time 0 keeps the seed
         // deterministic and ordered before anything an admin adds later.
         this.transaction(() => seedChildren(this, config, 0));

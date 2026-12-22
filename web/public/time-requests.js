@@ -16,6 +16,7 @@ const LESS_MINUTES = [15, 30];
 const HISTORY_CAP = 8;
 const CAP_MINUTES = 60;
 const POLL_MS = 5000;
+const STALE_MS = 30000; // same age limit as the status view: an older list no longer says how many are waiting
 const clock = (epoch) => new Date(epoch * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
 function el(tag, props = {}, ...children) {
@@ -29,13 +30,15 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-export function createTimeRequests({ session, people, end = async () => ({ sent: false, reason: 'Not available.' }) }) {
+export function createTimeRequests({ session, people, offline = () => false, end = async () => ({ sent: false, reason: 'Not available.' }) }) {
   const root = document.querySelector('#time-requests');
-  let disabled = false, key = '', data = null, notice = '', link = null, drawn = '', timer = null, wantFocus = '';
+  let loadedAt = 0, failed = false; // when the list on screen was last answered, and whether the last read failed
+  let disabled = false, key = '', data = null, notice = '', link = null, drawn = '', timer = null, wantFocus = '', homeOpen = false;
+  const opened = new Set(); // request ids whose 'Other amounts' disclosure is open, so a poll redraw does not fold it
   const busy = new Map(); // request id or person id -> 'grant' | 'decline' | 'end'; a control is disabled while its entry exists
   const nowSeconds = () => Math.floor(Date.now() / 1000);
   const sessionKey = () => { const current = session(); return current ? `${current.actor.id}:${current.csrfToken}` : ''; };
-  const clearAll = () => { data = null; link = null; notice = ''; drawn = ''; wantFocus = ''; busy.clear(); root.replaceChildren(); root.hidden = true; };
+  const clearAll = () => { delete root.dataset.waiting; loadedAt = 0; failed = false; data = null; link = null; homeOpen = false; notice = ''; drawn = ''; wantFocus = ''; busy.clear(); opened.clear(); root.replaceChildren(); root.hidden = true; };
 
   const nameOf = (id) => people().find((person) => person.id === id)?.name ?? id;
   async function call(path, body) {
@@ -50,6 +53,17 @@ export function createTimeRequests({ session, people, end = async () => ({ sent:
     if (!response.ok) { const error = new Error(result.error?.message ?? 'The request could not be completed.'); error.status = response.status; throw error; }
     return result;
   }
+  // "N waiting" counts only what GET /time-requests just answered: that route is a 404 for anyone who may not decide (the same rule that hides
+  // their time_request_pending alerts), so they never get a count. Nothing is shown offline, after a failed read, or once the list is old.
+  function publish() {
+    const away = offline() || !navigator.onLine;
+    if (away) loadedAt = 0; // after a gap the count returns with a new answer, not with the old list
+    const age = Date.now() - loadedAt;
+    const total = session() && data && !failed && !away && age >= 0 && age <= STALE_MS ? data.requests.filter((item) => item.state === 'pending').length : 0;
+    if (!total) delete root.dataset.waiting; else root.dataset.waiting = String(total); // tabs.js reads this for the Home badge
+    const line = root.querySelector('.waiting-count');
+    if (line) { line.textContent = total ? `${total} waiting` : ''; line.hidden = !total; }
+  }
   async function load() {
     if (!session() || !navigator.onLine) return;
     const asked = sessionKey(); // a response that arrives after the session changed belongs to someone else
@@ -62,8 +76,10 @@ export function createTimeRequests({ session, people, end = async () => ({ sent:
       notice = error.message;
     }
     if (asked !== sessionKey()) return;
-    if (result) data = result;
+    failed = !result;
+    if (result) { data = result; loadedAt = Date.now(); }
     draw();
+    publish();
   }
   // The card's own aria-live region announces results; nothing is written to the page-level status line.
   async function act(path, body, then, busyKey, kind, focus) {
@@ -76,8 +92,9 @@ export function createTimeRequests({ session, people, end = async () => ({ sent:
     catch (error) { failure = error.message; }
     if (asked !== sessionKey()) return; // the session changed in flight: touch neither the notice nor the one-time link
     if (failure) notice = failure; else then(result);
+    await load(); // still busy: an app render meanwhile redraws the old list, which must not offer the decided action again
+    if (asked !== sessionKey()) return;
     busy.delete(busyKey);
-    await load();
     draw(true);
     restoreFocus();
   }
@@ -91,8 +108,9 @@ export function createTimeRequests({ session, people, end = async () => ({ sent:
     notice = result?.sent
       ? `Pause requested for ${who}. Extra time is over only once this card says it ended.`
       : `Couldn't send the pause for ${who}. ${result?.reason ?? 'No reason was given.'} The extra time is still in force until this card says it ended.`;
+    await load(); // still busy, as in act()
+    if (asked !== sessionKey()) return;
     busy.delete(personId);
-    await load();
     draw(true);
     restoreFocus();
   }
@@ -113,14 +131,22 @@ export function createTimeRequests({ session, people, end = async () => ({ sent:
         notice = result.request.state === 'unsupported' ? MESSAGES.schedule_override_unsupported : '';
       }, item.id, 'grant', `grant:${item.id}`) }, `Grant ${minutes} min`);
   }
+  // The minutes a parent last chose for this child, from the server's own history (grantedMinutes), so nothing is stored in the browser.
+  // Never above what the child asked for or the cap, and only a known option; otherwise the requested amount stays the default.
+  function defaultMinutes(item, asked) {
+    const last = (data?.requests ?? []).filter((other) => other.personId === item.personId && other.id !== item.id && other.state === 'approved' && Number.isInteger(other.grantedMinutes) && other.grantedMinutes > 0)
+      .sort((a, b) => (b.decidedAt ?? 0) - (a.decidedAt ?? 0))[0]?.grantedMinutes;
+    return last && last <= asked && [asked, ...LESS_MINUTES].includes(last) ? last : asked;
+  }
   function requestCard(item) {
-    const who = nameOf(item.personId), minutes = Math.min(item.minutes, CAP_MINUTES), inFlight = busy.get(item.id);
+    const who = nameOf(item.personId), asked = Math.min(item.minutes, CAP_MINUTES), inFlight = busy.get(item.id), minutes = defaultMinutes(item, asked);
     const grant = grantButton(item, who, minutes, true, inFlight);
     const decline = el('button', { class: 'button secondary', type: 'button', disabled: Boolean(inFlight), 'data-focus': `decline:${item.id}`, 'aria-label': `Decline request from ${who}`,
       onclick: () => void act(`/time-requests/${item.id}/decline`, {}, () => { notice = 'Request declined.'; }, item.id, 'decline', `decline:${item.id}`) }, 'Decline');
-    const less = LESS_MINUTES.filter((value) => value < minutes);
-    const lessGroup = less.length ? el('div', { class: 'person-controls', role: 'group', 'data-grant-less': item.id, 'aria-label': `Grant less time for ${who}` },
-      el('span', {}, 'Grant less:'), ...less.map((value) => grantButton(item, who, value, false, inFlight))) : null;
+    const other = [asked, ...LESS_MINUTES].filter((value) => value <= asked && value !== minutes).sort((a, b) => b - a);
+    const lessGroup = other.length ? el('details', { class: 'grant-other', 'data-grant-less': item.id, open: opened.has(item.id), ontoggle: (event) => { if (event.target.open) opened.add(item.id); else opened.delete(item.id); } },
+      el('summary', {}, 'Other amounts'),
+      el('div', { class: 'person-controls', role: 'group', 'aria-label': `Other amounts of time for ${who}` }, ...other.map((value) => grantButton(item, who, value, false, inFlight)))) : null;
     return el('li', { class: 'time-request', 'data-request': item.id },
       el('strong', {}, `${who} asks for ${item.minutes} minutes`),
       el('span', { class: 'reason-detail' }, item.reason ? `“${item.reason}”` : 'No reason given'),
@@ -149,16 +175,46 @@ export function createTimeRequests({ session, people, end = async () => ({ sent:
     return el('li', props, resolvedText(item), ' ', el('button', { class: 'button secondary', type: 'button', disabled: busy.has(item.personId), 'data-focus': `end:${item.personId}`, 'aria-label': `End extra time for ${who}`,
       onclick: () => void endGrant(item.personId) }, busy.get(item.personId) === 'end' ? 'Ending…' : 'End extra time'));
   }
+  // The redraw below destroys the tapped button: keep focus on its replacement (the details open state is kept in homeOpen).
+  async function copyLink(url, id) {
+    const asked = sessionKey();
+    try { await navigator.clipboard.writeText(url); notice = 'Link copied. It is not shown again after you leave this screen.'; }
+    catch { notice = 'Could not copy. Press and hold the link above to select it.'; }
+    if (asked !== sessionKey()) return;
+    wantFocus = `link-copy:${id}`; draw(true); restoreFocus();
+  }
+  async function shareLink(url, who, id) {
+    const asked = sessionKey();
+    try { await navigator.share({ title: 'Ask for more time', text: `Link for ${who} to ask for more time`, url }); }
+    catch (error) {
+      if (error?.name === 'AbortError' || asked !== sessionKey()) return;
+      notice = 'Could not open sharing. Copy the link instead.'; wantFocus = `link-share:${id}`; draw(true); restoreFocus();
+    }
+  }
+  /** Shown once at issue time: copy and share only (no QR), plus manual add-to-home-screen steps. */
+  function issuedLink(id) {
+    const who = nameOf(id), url = link.url;
+    const actions = [el('button', { class: 'button primary', type: 'button', 'data-link-copy': id, 'data-focus': `link-copy:${id}`, 'aria-label': `Copy request link for ${who}`, onclick: () => void copyLink(url, id) }, 'Copy link')];
+    if (typeof navigator.share === 'function') actions.push(el('button', { class: 'button secondary', type: 'button', 'data-link-share': id, 'data-focus': `link-share:${id}`, 'aria-label': `Share request link for ${who}`, onclick: () => void shareLink(url, who, id) }, 'Share'));
+    return el('div', { class: 'request-link-issued' },
+      el('label', {}, 'Share this link with the child. It is shown once.', el('input', { type: 'text', readOnly: true, value: url, 'aria-label': `Request link for ${who}` })),
+      el('div', { class: 'person-controls' }, ...actions),
+      el('details', { class: 'link-home-screen', open: homeOpen, ontoggle: (event) => { homeOpen = event.currentTarget.open; } },
+        el('summary', {}, 'Put it on the child\u2019s home screen'),
+        el('p', { class: 'fine-print' }, 'This cannot be done automatically. On the child\u2019s device, open the link, then:'),
+        el('ul', { class: 'fine-print' },
+          el('li', {}, 'iPhone or iPad (Safari only): tap Share, then Add to Home Screen, then Add.'),
+          el('li', {}, 'Android (Chrome): open the menu, then Add to Home screen.')),
+        el('p', { class: 'fine-print' }, 'Anyone with the link can send requests for this child. Send it privately and use Turn off if it is shared by mistake.')));
+  }
   function linkRow(entry) {
     const id = entry.personId, key = `link:${id}`, working = busy.has(key);
     const buttons = [el('button', { class: 'button secondary', type: 'button', disabled: working, 'data-focus': `link:${id}`, 'aria-label': `${entry.active ? 'Replace' : 'Create'} request link for ${nameOf(id)}`,
-      onclick: () => void act(`/people/${id}/request-link`, {}, (result) => { link = { personId: id, url: `${location.origin}${result.path}` }; }, key, 'link', `link:${id}`) }, entry.active ? 'Replace link' : 'Create link')];
+      onclick: () => void act(`/people/${id}/request-link`, {}, (result) => { link = { personId: id, url: `${location.origin}${result.path}` }; homeOpen = false; }, key, 'link', `link:${id}`) }, entry.active ? 'Replace link' : 'Create link')];
     if (entry.active) buttons.push(el('button', { class: 'button secondary', type: 'button', disabled: working, 'data-focus': `link-off:${id}`, 'aria-label': `Turn off request link for ${nameOf(id)}`,
       onclick: () => void act(`/people/${id}/request-link/revoke`, {}, () => { if (link?.personId === id) link = null; notice = 'Request link turned off.'; }, key, 'link', `link-off:${id}`) }, 'Turn off'));
     const row = el('li', { class: 'request-link', 'data-link': id }, el('span', {}, `${nameOf(id)}: ${entry.active ? 'link active' : 'no link'}`), ...buttons);
-    if (link?.personId === id) {
-      row.append(el('label', {}, 'Share this link with the child. It is shown once.', el('input', { type: 'text', readOnly: true, value: link.url, 'aria-label': `Request link for ${nameOf(id)}` })));
-    }
+    if (link?.personId === id) row.append(issuedLink(id));
     return row;
   }
   function draw(force = false) {
@@ -173,21 +229,25 @@ export function createTimeRequests({ session, people, end = async () => ({ sent:
     drawn = next;
     root.replaceChildren(
       el('h2', { id: 'time-requests-title', tabIndex: -1 }, 'Time requests'),
+      el('p', { class: 'waiting-count', hidden: true }),
       el('p', { class: 'fine-print' }, 'Children ask through a private link. Approving ends a current pause for the time you choose, then restores it (if the service is down when time runs out, the child stays unblocked until it returns). Schedules cannot be overridden yet.'),
       ...overdue.map((item) => el('p', { class: 'notice error', role: 'alert' }, `${nameOf(item.personId)}: the approved time has ended but the pause is not restored yet${item.repauseError ? ` (${item.repauseError})` : ''}. The service keeps retrying; pause manually if needed.`)),
       el('p', { class: 'notice', role: 'status', 'aria-live': 'polite', hidden: !notice }, notice),
       el('p', { class: 'fine-print' }, 'Extra time is unverified on this router: it has not been proven on live hardware yet. A grant counts only once the router confirms it.'),
-      pending.length ? el('ul', { class: 'time-request-list', 'aria-label': 'Pending time requests' }, ...pending.map(requestCard)) : el('p', {}, 'No pending requests.'),
+      pending.length ? el('ul', { class: 'time-request-list', 'aria-label': 'Pending time requests' }, ...pending.map(requestCard)) : el('p', {}, 'No pending requests. A notification may be about something else: ', el('a', { href: '#alerts' }, 'Open Alerts'), '.'),
       ...(resolved.length ? [el('ul', { class: 'time-request-history', 'aria-label': 'Recent requests' }, ...resolved.map(historyRow))] : []),
       el('h3', {}, 'Request links'),
       el('ul', { class: 'request-links' }, ...data.links.map(linkRow)),
     );
     root.hidden = false;
+    publish();
   }
   function update() {
     const next = sessionKey();
     if (next !== key) { key = next; disabled = false; clearAll(); if (next) void load(); }
-    if (next && !timer && !disabled) timer = setInterval(() => { if (!document.hidden && !root.contains(document.activeElement?.closest('input'))) void load(); }, POLL_MS);
+    if (next && data) draw(); // the list can arrive before the people do: names replace ids as soon as they load (draw skips no-op redraws)
+    publish();
+    if (next && !timer && !disabled) timer = setInterval(() => { publish(); if (!document.hidden && !root.contains(document.activeElement?.closest('input'))) void load(); }, POLL_MS);
     if (!next && timer) { clearInterval(timer); timer = null; }
   }
   return { update };

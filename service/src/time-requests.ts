@@ -29,6 +29,8 @@ export interface PolicyPort {
     people(actor: Actor): PeopleDTO | Promise<PeopleDTO>;
     mutate(actor: Actor, person: string, action: 'pause' | 'resume', input: unknown, precondition: string | undefined, key: string | undefined, auditAs?: string | null):
         {status: number; result: OperationResult} | Promise<{status: number; result: OperationResult}>;
+    /** Real-router integration only: the end of the child's focus window while it is confirmed in force, else null. */
+    focusUntil?(person: string): number | null;
 }
 /**
  * Plug-in point for a future policy-level schedule override/allowance. When absent, approving a request
@@ -67,6 +69,8 @@ export interface ParentRequestDTO {
 export interface ChildStatusDTO {
     state: RequestState | 'none'; minutes: number | null; grantedMinutes: number | null; allowanceUntil: number | null; createdAt: number | null;
     expiresAt: number | null; code: string | null; canRequest: boolean; retryAfter: number;
+    /** End (epoch seconds) of a parent-started focus window in force. Absent otherwise; no other pause is ever disclosed here. */
+    focusUntil?: number;
 }
 const CODES: Partial<Record<RequestState, string>> = {unsupported: 'schedule_override_unsupported', apply_failed: 'approval_not_applied'};
 
@@ -423,17 +427,24 @@ export class TimeRequestService {
         const now = this.now(), row = this.store.get<RequestRow>('SELECT * FROM time_requests WHERE link_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1', link.id);
         const retryAfter = row ? Math.max(0, row.created_at + REQUEST_COOLDOWN_SECONDS - now) : 0;
         // The deadline is only exposed once it is real: not while the router has not confirmed it, and not after a pause ended it.
+        // The granted minutes follow the same rule: an approval that is not in force (approving, apply_failed) is not hinted at.
         const shown = row?.state === 'approved' && row.decision_code !== 'grant_ended';
         const state = row?.state === 'approving' ? 'pending' : row?.state ?? 'none';
-        return {state, minutes: row?.minutes ?? null, grantedMinutes: row?.granted_minutes ?? null, allowanceUntil: shown ? row.allowance_until : null,
+        return {state, minutes: row?.minutes ?? null, grantedMinutes: row?.state === 'approved' ? row.granted_minutes : null, allowanceUntil: shown ? row.allowance_until : null,
             createdAt: row?.created_at ?? null, expiresAt: row?.expires_at ?? null, code: row ? row.decision_code ?? CODES[row.state] ?? null : null,
             canRequest: state !== 'pending' && retryAfter === 0, retryAfter: state === 'pending' ? 0 : retryAfter};
+    }
+    /** Display only: it decides nothing about the request, and a failed read never breaks an ask or a poll. */
+    private withFocus(link: LinkRow, status: ChildStatusDTO): ChildStatusDTO {
+        let until: number | null = null;
+        try { until = this.policy.focusUntil?.(link.person_id) ?? null; } catch { /* No notice. */ }
+        return until === null ? status : {...status, focusUntil: until};
     }
     status(token: unknown, client?: string): ChildStatusDTO {
         const link = this.link(token, client);
         this.pollLimit(link, this.statusPolls);
         this.expire();
-        return this.childStatus(link);
+        return this.withFocus(link, this.childStatus(link));
     }
     submit(token: unknown, minutes: unknown, reason: unknown, client?: string): ChildStatusDTO {
         const link = this.link(token, client), granted = minutesOf(minutes), text = normalizeReason(reason);
@@ -447,6 +458,6 @@ export class TimeRequestService {
             this.store.run("INSERT INTO time_requests(id,link_id,person_id,minutes,reason,state,created_at,expires_at) VALUES(?,?,?,?,?,'pending',?,?)", randomUUID(), link.id, link.person_id, granted, text, now, now + REQUEST_TTL_SECONDS);
             this.audit(`child:${link.person_id}`, 'time_request_create', 'pending');
         });
-        return this.childStatus(link);
+        return this.withFocus(link, this.childStatus(link));
     }
 }

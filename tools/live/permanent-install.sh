@@ -124,6 +124,9 @@ pi_signal() {
 # Installed tree, healthy empty status at revision 0, retained release, and the
 # generation: taken from the installer's own journal (never from the response
 # being checked), then required to equal what the router's RPC status reports.
+PI_STATUS_ATTEMPTS=5
+PI_STATUS_INTERVAL=2
+
 pi_verify() {
     cfr_verify_installed && pi_rc=0 || pi_rc=$?
     if [ "$pi_rc" != 0 ]; then
@@ -132,12 +135,24 @@ pi_verify() {
         cfr_stop VERIFY "installed_tree_mismatch$cfr_bad; journal retained"
     fi
     if [ ! -f "$CFR_RELEASE_DIR/uninstall.sh" ] || [ -L "$CFR_RELEASE_DIR/uninstall.sh" ]; then cfr_stop VERIFY release_uninstall_missing; fi
-    # status exits nonzero when unhealthy; the JSON body is the gate.
-    cfr_run_sh "$CFR_CFCTL" status --json > "$CFR_STAGE/status.json" || :
-    cfr_status=$(awk 'NR==1{print}END{exit NR!=1}' "$CFR_STAGE/status.json") || cfr_stop VERIFY status_output_shape
-    cfr_info "status $cfr_status"
-    awk '/^\{"ok":true,"desiredRevision":0,"confirmedRevision":0,"desiredPauses":\[\],"effectivePauses":\[\],"desiredAllowances":\[\],"effectiveAllowances":\[\],"observed":\{"kids":\[\],"paused":\[\]\},"drift":false,"capabilities":\{"ipv6":(true|false),"conntrack":(true|false),"nativeKernelConfirmed":(true|false),"addressCoverageComplete":(true|false),"routerCompatibilityVerified":false\},"errors":\[\]\}$/{n++}END{exit !(NR==1&&n==1)}' \
-        "$CFR_STAGE/status.json" || cfr_stop VERIFY status_not_healthy_empty
+    # status exits nonzero when unhealthy; the JSON body is the gate. The firewall reconcile
+    # may still be settling right after install, so a status that is single-line but not yet
+    # the healthy empty shape is re-read a bounded number of times (read-only, never mutating);
+    # a wrong shape or a still-unhealthy final read stops.
+    pi_attempt=1
+    while :; do
+        cfr_run_sh "$CFR_CFCTL" status --json > "$CFR_STAGE/status.json" || :
+        cfr_status=$(awk 'NR==1{print}END{exit NR!=1}' "$CFR_STAGE/status.json") || cfr_stop VERIFY status_output_shape
+        cfr_info "status $cfr_status"
+        if awk '/^\{"ok":true,"desiredRevision":0,"confirmedRevision":0,"desiredPauses":\[\],"effectivePauses":\[\],"desiredAllowances":\[\],"effectiveAllowances":\[\],"observed":\{"kids":\[\],"paused":\[\]\},"drift":false,"capabilities":\{"ipv6":(true|false),"conntrack":(true|false),"nativeKernelConfirmed":(true|false),"addressCoverageComplete":(true|false),"routerCompatibilityVerified":false\},"errors":\[\]\}$/{n++}END{exit !(NR==1&&n==1)}' \
+            "$CFR_STAGE/status.json"; then
+            break
+        fi
+        [ "$pi_attempt" -lt "$PI_STATUS_ATTEMPTS" ] || cfr_stop VERIFY status_not_healthy_empty
+        cfr_info "status_settle attempt=$pi_attempt not_yet_healthy"
+        pi_attempt=$((pi_attempt + 1))
+        sleep "$PI_STATUS_INTERVAL"
+    done
     pi_generation=$(awk -F '\t' '$1=="G"{print $2; n++}END{exit n!=1}' "$CFR_ROOT/etc/couvrefeu/backup/etc_couvrefeu_state.staged") || cfr_stop VERIFY generation_unreadable
     case "$pi_generation" in *[!0-9a-f]*|'') cfr_stop VERIFY generation_malformed;; esac
     [ "${#pi_generation}" = 64 ] || cfr_stop VERIFY generation_malformed

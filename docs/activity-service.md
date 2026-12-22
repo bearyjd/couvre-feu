@@ -16,7 +16,7 @@ Stored per device and poll: person, MAC, service-side sample time, router and co
 
 Estimated per child per UTC day (evaluation by `service/src/activity-report.ts`):
 
-- **Estimated online minutes**: minutes in which the child's devices moved more than 30,000 bytes (tx+rx). The threshold is a documented heuristic, not calibrated; background chatter from an idle phone is intended to fall below it.
+- **Estimated online minutes**: minutes in which the child's devices moved more than 30,000 bytes (tx+rx). The threshold is a documented heuristic, not calibrated; background chatter from an idle phone is intended to fall below it. The [offline comparison](online-minutes-spike.md) shows how far it is off on synthetic traffic; real accuracy is unmeasured.
 - **Total bytes** and **blocked attempts** (growth of `blocked_packets`): sums over all observed deltas for the day.
 
 ## What is not measured
@@ -45,4 +45,4 @@ App use, websites, DNS, content, screen time, whether a person is present or att
 
 ## Validation
 
-`shared/tests/router-activity.test.ts` (parser), `service/tests/activity-store.test.ts` (deltas, resets, retention, estimation, coverage, permissions, demo router), `service/tests/integration-activity.test.ts` (permit path, failure handling, database upgrade) and `web/tests/activity.spec.ts` (panel and server enforcement in a real browser).
+`shared/tests/router-activity.test.ts` (parser), `service/tests/activity-store.test.ts` (deltas, resets, retention, estimation, coverage, permissions, demo router), `service/tests/activity-spike.test.ts` (synthetic traffic with known online minutes), `service/tests/integration-activity.test.ts` (permit path, failure handling, database upgrade) and `web/tests/activity.spec.ts` (panel and server enforcement in a real browser).

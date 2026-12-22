@@ -10,19 +10,75 @@ CF_PLATFORM_LOCKED=0
 CF_PLATFORM_NESTED=0
 CF_PLATFORM_OWNER=0:0
 CF_PLATFORM_LIB=
-CF_RELEASE_ID=bcf9a35e4f4e7ff0c05465a7b943e39e1f8379dcf64815879d0a651fb0890cfa
+CF_RELEASE_ID=a5e6d0c105b5df2f7a5f60abb06bf3177b376cd1ac1e0a7da77204fd7cb1b795
 CF_VENDOR_PROFILE=gl-xe3000-4.8.3-logd-011-v1
 CF_OS_TRUST_PROFILE=gl-xe3000-4.8.3-os-trust-v1
 CF_PLATFORM_INITIAL_WRITE=0
 # The single platform lock path: acquire, release, recover, the compatibility fence and
 # explicit recovery (install-common.sh) all name it through this variable.
 platform_lock_path=/tmp/couvrefeu-platform.lock
-CF_RELEASE_MODULES='core.sh:58ac9fb3571e9c9caff38d31ad257eadb9b01683810c58a8397e09dc60c6abf1 rpc.sh:d0f4813ee520128db91669b0ef9cac47f4ffb72a0111b74cb793cbab545ea6ca firewall.sh:c48a750579f60299b5ee14bfbbe9708bae9d9b3b2259e25c6742c22829dadccd install-common.sh:0fc5151f5bb1ef4382ffb8be8b14cb630d5be584a59f12e96e9bd4358cbf23a5 state.awk:79f82440f3cf09f2b7b47812aeafbb544ca30d2cc9cca4d13b4f71198dba5476 rules.awk:f769f7a94cbf7dc59762eaf78eb99ef0d698fffeb0bcdaa4e9396d7c3826f12d json.awk:ce4b5210b3b154d7b3c68eb27ce427304e14b27fd0d9617149f54fedbdd8e6b1 vendor-platform.sh:c417c320c981853e9248cfe4ffa4c6343d3ee9930ffc2f48b615f6c814689248 activity.sh:1978364ab12cf60a8695dc909a64862b3aca26229d5f36a226b9163e93367743'
+CF_RELEASE_MODULES='core.sh:58ac9fb3571e9c9caff38d31ad257eadb9b01683810c58a8397e09dc60c6abf1 rpc.sh:d0f4813ee520128db91669b0ef9cac47f4ffb72a0111b74cb793cbab545ea6ca firewall.sh:85eec53ee126cc97c0087142c2a6c16fb36348ae8368b62adfa19ff6520134b7 install-common.sh:0fc5151f5bb1ef4382ffb8be8b14cb630d5be584a59f12e96e9bd4358cbf23a5 state.awk:79f82440f3cf09f2b7b47812aeafbb544ca30d2cc9cca4d13b4f71198dba5476 rules.awk:f769f7a94cbf7dc59762eaf78eb99ef0d698fffeb0bcdaa4e9396d7c3826f12d json.awk:ce4b5210b3b154d7b3c68eb27ce427304e14b27fd0d9617149f54fedbdd8e6b1 vendor-platform.sh:c417c320c981853e9248cfe4ffa4c6343d3ee9930ffc2f48b615f6c814689248 activity.sh:1978364ab12cf60a8695dc909a64862b3aca26229d5f36a226b9163e93367743'
 
 platform_fail() {
     printf 'couvre-feu: platform %s\n' "$*" >&2
-    case "$0:$*" in */cfctl:transaction_contention) printf '%s\n' '{"ok":false,"errors":["platform_busy"]}';; */cfctl:*) printf '%s\n' '{"ok":false,"errors":["platform_admission_refused"]}';; esac # contention: nothing changed yet, safe to resend
+    case "$0:$*" in */cfctl:transaction_contention) platform_busy_report;; */cfctl:*) printf '%s\n' '{"ok":false,"errors":["platform_admission_refused"]}';; esac # contention: nothing changed yet, safe to resend
     exit 2
+}
+# Contention answer. Stdout keeps the exact promise `platform_busy` (nothing changed, safe to resend);
+# the lock state is observed read-only and never repaired here: recovery is the explicit
+# `cfctl recover-platform-lock`. Only `cfctl status --json` (platform_status_request=1, set by cfctl)
+# gains an additive platform_lock member; every other command's stdout is byte-identical.
+platform_busy_report() {
+    platform_lock_observe
+    printf 'couvre-feu: platform lock=%s age=%ss owner=%s reason=%s\n' "$platform_lock_state" "$platform_lock_age" "$platform_lock_pid" "${platform_lock_reason:-none}" >&2
+    if [ "${platform_status_request:-0}" = 1 ]; then
+        platform_obs_reason=null
+        [ -z "$platform_lock_reason" ] || platform_obs_reason=\"$platform_lock_reason\"
+        printf '{"ok":false,"errors":["platform_busy"],"platform_lock":{"state":"%s","ageSeconds":%s,"ownerPid":%s,"reason":%s}}\n' \
+            "$platform_lock_state" "$platform_lock_age" "$platform_lock_pid" "$platform_obs_reason"
+    else printf '%s\n' '{"ok":false,"errors":["platform_busy"]}'; fi
+}
+# Read-only classification of the platform lock directory: none | held | stale. The owner pid is the
+# record the lock already carries; "started" is the lock directory's mtime; boot is implied by comparing
+# that mtime with this boot's start. Stale means the recorded owner cannot be the holder: it is gone,
+# began after the lock was taken (pid reuse), the record is malformed, or the lock predates this boot.
+# Never writes, never kills, never fails: an unreadable fact degrades to `held` (the safe answer).
+platform_lock_observe() {
+    platform_lock_state=none; platform_lock_age=0; platform_lock_pid=null; platform_lock_reason=
+    if [ ! -e "$platform_lock_path" ] && [ ! -L "$platform_lock_path" ]; then return 0; fi
+    platform_lock_state=held
+    if [ -L "$platform_lock_path" ] || [ ! -d "$platform_lock_path" ]; then platform_lock_reason=foreign_entry; return 0; fi
+    platform_obs_now=$(date +%s 2>/dev/null) || platform_obs_now=
+    platform_obs_mtime=$(platform_stat -c %Y "$platform_lock_path" 2>/dev/null) || platform_obs_mtime=
+    IFS=' ' read -r platform_obs_uptime platform_obs_unused < /proc/uptime 2>/dev/null || platform_obs_uptime=
+    case "$platform_obs_now:$platform_obs_mtime:${platform_obs_uptime%%.*}" in *[!0-9:]*|*::*|:*|*:) return 0;; esac
+    platform_lock_age=$((platform_obs_now - platform_obs_mtime))
+    [ "$platform_lock_age" -ge 0 ] || platform_lock_age=0
+    platform_obs_boot=$((platform_obs_now - ${platform_obs_uptime%%.*}))
+    if [ "$platform_obs_mtime" -lt "$((platform_obs_boot - 5))" ]; then platform_lock_state=stale; platform_lock_reason=predates_boot; return 0; fi
+    if [ ! -e "$platform_lock_path/pid" ] && [ ! -L "$platform_lock_path/pid" ]; then
+        # A live creator publishes its pid within milliseconds of the mkdir.
+        if [ "$platform_lock_age" -gt 10 ]; then platform_lock_state=stale; platform_lock_reason=no_owner_record; fi
+        return 0
+    fi
+    platform_obs_pid=$(awk 'NR==1&&$0~/^[1-9][0-9]*$/&&length($0)<=10{p=$0;next}{bad=1}END{if(!bad&&NR==1)print p}' "$platform_lock_path/pid" 2>/dev/null) || platform_obs_pid=
+    if [ -z "$platform_obs_pid" ]; then
+        # A torn pid record is only a crash window while it is young.
+        if [ "$platform_lock_age" -gt 10 ]; then platform_lock_state=stale; platform_lock_reason=owner_record_invalid; fi
+        return 0
+    fi
+    platform_lock_pid=$platform_obs_pid
+    if ! kill -0 "$platform_obs_pid" 2>/dev/null && [ ! -e "/proc/$platform_obs_pid" ]; then
+        platform_lock_state=stale; platform_lock_reason=owner_dead; return 0
+    fi
+    platform_obs_identity=$(platform_process_identity "$platform_obs_pid" 2>/dev/null) || return 0
+    platform_obs_start=${platform_obs_identity%%:*}
+    case "$platform_obs_start" in ''|*[!0-9]*) return 0;; esac
+    # Process start is in clock ticks since boot (100/s on this platform); 60 s absorbs clock steps.
+    if [ "$((platform_obs_boot + platform_obs_start / 100))" -gt "$((platform_obs_mtime + 60))" ]; then
+        platform_lock_state=stale; platform_lock_reason=owner_pid_reused
+    fi
+    return 0
 }
 platform_vendor_selected() {
     case "$CF_PLATFORM_PROFILE" in "$CF_VENDOR_PROFILE"|"$CF_OS_TRUST_PROFILE") return 0;; *) return 1;; esac

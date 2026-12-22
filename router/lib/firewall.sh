@@ -579,6 +579,10 @@ cf_reference_guard_v2() {
                 if(t=="filter"&&$2=="forwarding_rule"&&$0=="-A forwarding_rule --comment cf:v1 -j cf_fwd -m comment")next
                 if(t=="filter"&&$2=="input_rule"&&$0=="-A input_rule --comment cf:v1 -i br-lan -j cf_input -m comment")next
                 if(t=="nat"&&f==4&&$2=="prerouting_rule"&&$0=="-A prerouting_rule --comment cf:v1 -i br-lan -j cf_dns -m comment")next
+                # GL.iNet /etc/firewall.nat6 copies the IPv4 nat table into IPv6 on every firewall reload, minus DNAT and MASQUERADE: one inert
+                # jump into cf_dns and its one-line body. Couvre-feu never builds IPv6 nat objects and the copy shares nothing with the IPv4 chains.
+                if(t=="nat"&&f==6&&$0=="-A prerouting_rule --comment cf:v1 -i br-lan -j cf_dns -m comment"&&++copyjump==1)next
+                if(t=="nat"&&f==6&&$0~/^-A cf_dns --comment cf:v2 -j cf2_[ab]_d -m comment$/&&++copybody==1)next
                 exit 1
             }' || { cf_fail foreign_object_reference;return 1; }
         done
@@ -626,7 +630,21 @@ cf_preflight() {
     case ${cf_action-} in pause|sync|rpc-sync)[ "$CF_ADDRESS_OK" = true ] || { cf_fail incomplete_address_coverage;return 1; };;esac
     cf_reference_guard_v2
 }
+# True only when inspection succeeds and at least one early hook is positively missing (fw3 reload, restart).
+cf_hooks_absent() {
+    cf_ha_rc=1
+    for cf_ha_spec in '4 filter forwarding_rule cf_fwd' '6 filter forwarding_rule cf_fwd' '4 filter input_rule cf_input' '6 filter input_rule cf_input' '4 nat prerouting_rule cf_dns';do
+        # shellcheck disable=SC2086
+        set -- $cf_ha_spec
+        cf_ha_lines=$(cf_table "$1" -t "$2" -S "$3") || return 1
+        cf_ha_exact=$(printf '%s\n' "-A $3 $(cf_hook_args "$4") -j $4" | cf_normal_rules)
+        cf_ha_first=$(printf '%s\n' "$cf_ha_lines" | cf_normal_rules | awk '$1=="-A"{print;exit}')
+        [ "$cf_ha_first" = "$cf_ha_exact" ] || cf_ha_rc=0
+    done
+    return "$cf_ha_rc"
+}
 cf_transition_identity() {
+    unset CF_DEGRADED_COVERAGE
     cf_ti_save=$CF_POLICY
     CF_POLICY=$(printf '%s\n%s\n' "${CF_OLD_POLICY-}" "$CF_POLICY" | awk -F '\t' '$1=="P"&&$3!="-"{print}' | sort -u)
     # apply-fw and expire only re-enforce the existing policy: no SSH-client guard.
@@ -639,7 +657,15 @@ cf_transition_identity() {
     CF_POLICY=$cf_ti_save
     cf_ti_required=$CF_UNION
     case ${cf_action-} in expire|resume|apply-fw)cf_ti_required=$(cf_effective_blocked_macs) || return 1;;esac
-    printf '%s\n' "$CF_UNION_ADDRESSES" | awk -F '\t' -v macs="$cf_ti_required" 'BEGIN{n=split(macs,a,"\n");for(i=1;i<=n;i++)if(a[i]!="")need[a[i]]=1}NF==2&&($2 in need){have[$2]=1}$1=="UNCERTAIN"&&($3 in need){bad=1}END{for(m in need)if(!have[m])bad=1;exit bad}' || { cf_fail incomplete_transition_address_coverage;return 1; }
+    if ! printf '%s\n' "$CF_UNION_ADDRESSES" | awk -F '\t' -v macs="$cf_ti_required" 'BEGIN{n=split(macs,a,"\n");for(i=1;i<=n;i++)if(a[i]!="")need[a[i]]=1}NF==2&&($2 in need){have[$2]=1}$1=="UNCERTAIN"&&($3 in need){bad=1}END{for(m in need)if(!have[m])bad=1;exit bad}';then
+        # An absent early hook means nothing is enforced at all. Refusing then would leave every child
+        # unenforced until the offline device returns: MAC-keyed rules need no address, so restore them and
+        # skip the address-keyed parts. Intact hooks keep the fail-closed refusal (installed rules stay).
+        case ${cf_action-} in expire|apply-fw)cf_hooks_absent && cf_ti_degraded=1;; esac
+        [ "${cf_ti_degraded-}" = 1 ] || { cf_fail incomplete_transition_address_coverage;return 1; }
+        unset cf_ti_degraded
+        CF_DEGRADED_COVERAGE=1
+    fi
     CF_PROTECTION_DIGEST=$(sha256sum "$CF_PROTECTED" | awk '{print $1}')
 }
 cf_transition_fresh() {
@@ -918,7 +944,10 @@ cf_staging_rollback() {
     for cf_sb_f in 4 6;do
         for cf_sb_t in filter nat mangle raw;do
             cf_sb_rules=$(cf_table "$cf_sb_f" -t "$cf_sb_t" -S) || { cf_sb_refuse rule_read;return 1; }
-            printf '%s\n' "$cf_sb_rules" | awk -v s="$cf_sb_slot" '$1=="-A"&&$2!~("^cf2_" s "_[figd]$"){for(i=3;i<NF;i++)if(($i=="-j"||$i=="-g")&&$(i+1)~("^cf2_" s "_[figd]$")||$i=="--match-set"&&$(i+1)~("^cf2_" s "_(k|p|d4|d6|u)$"))exit 1}' || { cf_sb_refuse referenced_target;return 1; }
+            # The IPv6 copy of cf_dns made by GL.iNet's firewall.nat6 may still name this slot (see cf_reference_guard_v2): one line, inert.
+            printf '%s\n' "$cf_sb_rules" | awk -v s="$cf_sb_slot" -v f="$cf_sb_f" -v t="$cf_sb_t" '$1=="-A"&&$2!~("^cf2_" s "_[figd]$"){
+                if(t=="nat"&&f==6&&$2=="cf_dns"&&$0~/^-A cf_dns( -m comment)? --comment "?cf:v2"?( -m comment)? -j cf2_[ab]_d$/&&++copybody==1)next
+                for(i=3;i<NF;i++)if(($i=="-j"||$i=="-g")&&$(i+1)~("^cf2_" s "_[figd]$")||$i=="--match-set"&&$(i+1)~("^cf2_" s "_(k|p|d4|d6|u)$"))exit 1}' || { cf_sb_refuse referenced_target;return 1; }
         done
     done
     cf_sb_sets=$(cf_backend ipset save) || { cf_sb_refuse set_read;return 1; }
@@ -1075,7 +1104,7 @@ cf_apply() {
         cf_slot_delete "$cf_a_old" && cf_guard_delete || return 1
         cf_durable_record firewall.owned "couvrefeu-owned-v2
 $CF_SLOT" || return 1
-        CF_ERROR=;cf_confirm_apply;return $?
+        CF_ERROR=;cf_apply_finish;return $?
     fi
     cf_build_sets && cf_build_plan "$CF_EXPECTED
 $CF_GUARD_PLAN" || return 1
@@ -1108,6 +1137,21 @@ $CF_GUARD_PLAN" || return 1
     cf_durable_record firewall.owned "couvrefeu-owned-v2
 $CF_SLOT" || return 1
     CF_ERROR=
+    cf_apply_finish
+}
+# Restoration with a blocked child that has no address (see cf_transition_identity): the MAC-keyed rules are
+# installed and the transition is closed, but nothing is confirmed and the gap stays reported.
+cf_apply_finish() {
+    if [ "${CF_DEGRADED_COVERAGE:-0}" = 1 ] && [ "${CF_CONSERVATIVE_RECOVERY:-0}" != 1 ] && [ "$CF_ADDRESS_OK" != true ];then
+        cf_af_snapshot=$(cf_snapshot) || { cf_fail snapshot_failed;return 1; }
+        cf_durable_record firewall.snapshot "$cf_af_snapshot" || return 1
+        if [ -e "$CF_RUNTIME/firewall.intent" ] || [ -L "$CF_RUNTIME/firewall.intent" ];then
+            cf_safe_file "$CF_RUNTIME/firewall.intent" && rm -f "$CF_RUNTIME/firewall.intent" || return 1
+        fi
+        cf_backend sync
+        cf_fail incomplete_address_coverage
+        return 1
+    fi
     cf_confirm_apply
 }
 cf_verify() {
@@ -1140,7 +1184,7 @@ $cf_v_desired";fi
     for cf_v_f in 4 6;do cf_parent_order "$cf_v_f" filter FORWARD forwarding_rule && cf_parent_order "$cf_v_f" filter INPUT input_rule || return 1;done
     cf_parent_order 4 nat PREROUTING prerouting_rule && cf_native_verify && cf_reference_guard && cf_reference_guard_v2 || return 1
     CF_IPV6_OK=true;CF_CONNTRACK_OK=true
-    [ "$CF_ADDRESS_OK" = true ] || { cf_fail incomplete_address_coverage;return 1; }
+    [ "$CF_ADDRESS_OK" = true ] || [ "${CF_DEGRADED_COVERAGE:-0}" = 1 ] || { cf_fail incomplete_address_coverage;return 1; }
 }
 cf_recovery_rules() { cf_transition_read && cf_transition_inventory_check; }
 cf_cleanup_sets_guard() { cf_transition_inventory_check; }

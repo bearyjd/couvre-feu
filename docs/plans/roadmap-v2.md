@@ -7,7 +7,7 @@ Evidence labels:
 - **[E-code]**: static read of the repo. No demo was run and tap counts are estimates.
 - **[Inference]**: hypotheses to test with a short parent and child walkthrough.
 
-Input gaps: the schedule-editor audit stopped after parent task 4, and the Bark, Qustodio and Net Nanny takeaways stopped after the structural-weakness point. Items built on missing parts are marked "audit incomplete" and must be re-audited before build.
+Input gaps: the schedule-editor audit first stopped after parent task 4 and is now complete ([schedule-editor-audit.md](schedule-editor-audit.md)). The Bark, Qustodio and Net Nanny takeaways stopped after the structural-weakness point. Items built on missing parts are marked "audit incomplete" and must be re-audited before build.
 
 ## 1. Scope and base
 
@@ -44,7 +44,7 @@ These are not re-planned here, only placed. Source: ROADMAP.md.
 - `REQUEST_TTL_SECONDS = 900` and `REQUEST_COOLDOWN_SECONDS = 300` (service/src/time-requests.ts). An unanswered request lapses after 15 minutes on its own.
 - The push sender sets `Click` to `origin + '/'` (service/src/push-sender.ts). There is no deep link today.
 - `hiddenAlerts` (service/src/http.ts) hides `time_request_pending` from actors who may not decide. Any "N waiting" count must use the same rule.
-- The child page (web/public/request.js) has `approved` copy showing an absolute clock time. `RequestState` already includes `approving`, but `describe()` in request.js has no case for it (it falls to the default "Choose how much time" text); confirm what the status endpoint returns while approving before 5.2 is scoped. The ROADMAP already records that the child "starting..." copy was not part of F3/PR #94.
+- The child page (web/public/request.js) has `approved` copy showing an absolute clock time. `RequestState` includes `approving`, and `describe()` in request.js has no case for it, but the child never receives that state: `childStatus()` in `service/src/time-requests.ts` maps `approving` to `pending` on purpose, so the child sees "Waiting for a parent" until the router confirms the grant (`approved`, which can later become `apply_failed`); a refused apply sends `approving` back to `pending`. A client `approving` message would be dead code and would contradict that choice. The ROADMAP already records that the child "starting..." copy was not part of F3/PR #94.
 - D3 held-until-morning is **already built and merged** (#201, #207): `HELD_KINDS` in service/src/push-runtime.ts holds `time_request_pending` and `repeated_blocked_attempts` from 21:00 to 07:00 New York, and `GET /push/settings` exposes `quietHours` and `heldKinds`. ROADMAP table row 4 says so. The sentence in the ROADMAP decisions section that says alert pushes have no quiet-hours check today (about line 220) is stale and contradicts row 4; it should be corrected separately. Push is still off and unverified on the phone, so the bedtime dead end below is current behaviour of the code as soon as push is enabled, not a hypothetical.
 - The weekly counts-only digest is **already built** (B7, `digest.enabled`, admins only, Sunday 18:00, requests, grants and pauses, plus a C4 blocked-lookup line). Delivery is self-hosted ntfy. Email is not in any owner decision.
 
@@ -59,7 +59,7 @@ Categories: **A** client or copy only; **B** needs a service contract change; **
 
 ### 5.2 Child request page (B, medium)
 - Show remaining time from **server-supplied remaining seconds**, not a client clock. Client clocks are the weakness cited against device-side tools.
-- An "approving, switching on..." copy may need only a client case for the existing `approving` state; an applied or confirmed field on the link-based status endpoint would be a contract change. Verify first.
+- An "approving, switching on..." copy is not a client-only change: the server hides `approving` from the child by design (see the `childStatus()` note in section 4), so showing it would be a contract change on the link-based status endpoint and would reveal a pending grant before the router confirms it. Not recommended unless the owner wants that disclosure.
 - Copy: "A parent will see this" while pending; "Paused for focus until HH:MM, a parent decides" in place of "Not supported". Pull-based, counts-only, no child accounts.
 - Link rate limits and the 5 s poll cost are not analysed here. Check before changing poll behaviour. The offline cache of the child page must not serve a stale countdown.
 
@@ -89,10 +89,13 @@ Categories: **A** client or copy only; **B** needs a service contract change; **
 ### 5.8 Soft extension budget and "granted today" chip (deferred)
 - Based on one UNVERIFIED anecdote, adds a nag against the decided "no daily limit", and has no enforcement. Defer. Measure first: audit rows and the digest already count grants.
 
-### 5.9 Schedule editor and Extra time / Skip tonight (D, audit incomplete)
-- Findings from the static read, unverified on this router: loosening step-up is sound and the classifier fails closed; setting two windows takes about 6 taps and the second waits for the first.
-- Claim withdrawn: "no End for Extra time or Skip tonight is a safety gap". Not established. Extra time and Skip tonight are decided as an allowance with the 60-minute cap, and may already be endable through the existing allowance-end path used by request grants. A mis-tap costs at most 60 minutes for one child. Check the allowance code before claiming a router contract change. ROADMAP states S1 to S4 need no router change, so a router release is not assumed.
-- Re-audit the remaining parent tasks before scoping.
+### 5.9 Schedule editor and Extra time / Skip tonight (A, audit complete)
+Full evidence and the sorted findings: [schedule-editor-audit.md](schedule-editor-audit.md). Checked in code and in the browser fixture; unverified on this router.
+- Loosening step-up is sound and the classifier fails closed.
+- Two windows with different times take 8 taps on the editor (9 from Home), counting a select as two. The second must wait until the first settles, because the service holds one unsettled change at a time. One window already covers several days with the same times.
+- Extra time and Skip tonight **can already be ended**: any manual pause removes the allowance. "Pause 15 min" on Home ends it and the schedule applies again by itself. The editor has no End control. The claim that this is a safety gap stays withdrawn, and no router change is needed.
+- Build-ready, web only: stop the 10-second refresh rebuilding an open form (it erases a half-typed time); show results and reasons in the child's card (a missing `revisionToken` is not proof of a pending change); an End control using the existing 15-minute pause; focus and error semantics.
+- Needs a contract change: saving both windows at once; ending an allowance without a pause. Needs an owner decision: Skip tonight beyond 60 minutes; Extra time before a window starts; whether the request card's End becomes a timed pause.
 
 ### 5.10 Bypass detection (D, premature)
 - PR #257 added signals behind `bypassDetection`, but per ROADMAP item 13 there is no live producer: the C3 DNS counter, scoped conntrack read and reject rules are unbuilt router changes, thresholds are placeholders, and the C0 probe awaits approval. Tuning and a sensitivity control are premature. The coverage matrix has no web panel or audit entry yet.
@@ -114,7 +117,7 @@ Categories: **A** client or copy only; **B** needs a service contract change; **
 | 5.4 | owner sign-off; live focus and reward tests |
 | 5.5 | privacy review for chips; dependency review for QR |
 | 5.6 | RD1 before push is enabled for real use |
-| 5.9 | completed audit; allowance code check |
+| 5.9 | none beyond flags for the web-only items; the rest needs a contract change or an owner decision (audit complete) |
 | 5.10 | Phase 4 router release, C0 probe approval |
 
 Global gate: Phase 0 and the scoped grant, reward and focus live tests.
@@ -123,9 +126,9 @@ Global gate: Phase 0 and the scoped grant, reward and focus live tests.
 
 1. Phase 0 live proof (Section 2). Nothing below changes what must come first.
 2. RD1 owner decision, asked now because D3's hold is already built and push is not yet enabled.
-3. Re-audit schedule editor and read the child status states (small, unblocks 5.2 and 5.9).
+3. Read the child status states (small, unblocks 5.2). The schedule editor audit is done.
 4. 5.3 and 5.5 (client only), then 5.1 once push receipt is proven, then 5.2.
-5. 5.4 after owner sign-off; 5.9 after audit.
+5. 5.4 after owner sign-off; the web-only items of 5.9 at any time.
 6. 5.10 rides the Phase 4 release.
 
 ## 8. Success measures and kill criteria
