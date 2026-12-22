@@ -107,8 +107,7 @@ test('"approving" stays hidden: the focus field does not change between the ask 
         assert.equal(w.row(id).state, 'approving');
         const during = status(w);
         assert.equal(during.state, 'pending'); assert.equal(during.focusUntil, until); assert.equal(during.allowanceUntil, null);
-        // grantedMinutes already changes with the approval without this field; the focus notice adds no further difference.
-        assert.deepEqual({...during, grantedMinutes: null}, {...before, grantedMinutes: null});
+        assert.deepEqual(during, before);
         await w.dispatch(w.row(id).grant_operation_id!);
         await w.service.advance();
         const approved = status(w);
