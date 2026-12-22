@@ -28,8 +28,8 @@ const ALLOWED_HEADERS = new Set(['accept', 'accept-encoding', 'accept-language',
 const MAC_ANY_FORM = /[0-9a-f]{2}([:-]?)[0-9a-f]{2}(\1[0-9a-f]{2}){4}/i;
 
 /** Everything the push server saw must be content-free: fixed link, only known headers, no identifier in any form, the token only in Authorization. */
-function expectContentFree(push: Seen, origin: string) {
-  expect(push.click).toBe(`${origin}/`);
+function expectContentFree(push: Seen, origin: string, route: '/' | '/#home/requests') {
+  expect(push.click).toBe(`${origin}${route}`);
   const stray = Object.keys(push.headers).filter((name) => !ALLOWED_HEADERS.has(name) && !/^sec-fetch-[a-z]+$/.test(name));
   expect(stray).toEqual([]);
   expect(push.headers.authorization).toBe(`Bearer ${NTFY_TOKEN}`);
@@ -152,7 +152,7 @@ test('a parent sets up a child, controls time, and is alerted to a new device', 
     expect(push.url).toBe('/couvre_demo_topic_000000001');
     expect(push.title).toBe('Couvre-feu');
     expect(push.body).toBe('New alert. Open the app to see it.');
-    expectContentFree(push, walk.origin);
+    expectContentFree(push, walk.origin, '/#home/requests');
     await walk.notifications.tick();
     expect(walk.ntfy.seen).toHaveLength(1);
     await openTab(page, 'alerts');
@@ -183,7 +183,7 @@ test('a parent sets up a child, controls time, and is alerted to a new device', 
     await expect(notify.locator('[data-test-status]')).toHaveText('Sent to push service');
     expect(walk.ntfy.seen).toHaveLength(2);
     expect(walk.ntfy.seen[1].body).toBe('Test notification. Nothing needs your attention.');
-    expectContentFree(walk.ntfy.seen[1], walk.origin);
+    expectContentFree(walk.ntfy.seen[1], walk.origin, '/');
   });
   expect(walk.logs).toEqual([]);
 });

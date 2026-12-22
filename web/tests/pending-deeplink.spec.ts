@@ -1,0 +1,125 @@
+import { test, expect, enroll, openTab } from './browser-fixture.ts';
+import type { Page } from '@playwright/test';
+
+// Roadmap v2 5.1: the push link (#home/requests) and the "N waiting" count. MOCK answers GET /time-requests from the test;
+// the server side of "who may decide" (404 for everyone else) is covered in service/tests/time-requests-integration.test.ts.
+test.use({ serviceWorkers: 'block' });
+test.setTimeout(90000);
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: 'ignoreErrors' }); });
+
+const NOW = Math.floor(Date.now() / 1000);
+const item = (n: number, state = 'pending') => ({
+  id: `${String(n).repeat(8)}-1111-4111-8111-111111111111`, personId: 'alex', minutes: 30, reason: null, state,
+  createdAt: NOW - 30, expiresAt: NOW + 800, decidedBy: null, decidedAt: null, grantedMinutes: null, allowanceUntil: null,
+  code: null, repause: 'none', repauseOverdue: false, repauseError: null,
+});
+type Answer = { status?: number; requests?: unknown[]; hang?: boolean };
+async function mockList(page: Page, answer: () => Answer) {
+  await page.route((url) => url.pathname === '/time-requests', (route) => {
+    const { status = 200, requests = [], hang } = answer();
+    if (hang) return; // never answered: what is on screen only gets older
+    return status === 200 ? route.fulfill({ json: { links: [{ personId: 'alex', active: false, createdAt: null }], requests } })
+      : route.fulfill({ status, json: { error: { code: status === 404 ? 'route_not_found' : 'internal_error', message: 'Not available.' } } });
+  });
+}
+const badge = (page: Page) => page.locator('#tab-home .tab-badge');
+const heading = (page: Page) => page.locator('#time-requests .waiting-count');
+async function expectWaiting(page: Page, total: number) {
+  await expect(badge(page)).toHaveText(String(total));
+  await expect(page.locator('#tab-home')).toHaveAttribute('aria-label', `Home, ${total} waiting`);
+  await expect(page.locator('#time-requests .waiting-count')).toHaveText(`${total} waiting`);
+}
+async function expectNoCount(page: Page) {
+  await expect(badge(page)).toBeHidden();
+  await expect(page.locator('#tab-home')).toHaveAttribute('aria-label', 'Home');
+  await expect(heading(page)).toBeHidden();
+}
+
+test('MOCK: counts only pending requests, on the Home tab from any tab and in the card', async ({ page, demo }) => {
+  await mockList(page, () => ({ requests: [item(1), item(2), item(3, 'declined'), item(4, 'approving')] }));
+  await enroll(page, demo, 'bryn');
+  await expectWaiting(page, 2);
+  await openTab(page, 'alerts');
+  await expect(badge(page)).toHaveText('2');
+});
+
+test('MOCK: an empty list shows no count and points a non-request notification to Alerts', async ({ page, demo }) => {
+  await mockList(page, () => ({ requests: [item(3, 'declined')] }));
+  await enroll(page, demo, 'bryn');
+  await expect(page.locator('#time-requests')).toContainText('No pending requests.');
+  await expectNoCount(page);
+  await page.locator('#time-requests').getByRole('link', { name: 'Open Alerts' }).click();
+  await expect(page.locator('#tab-alerts')).toHaveAttribute('aria-selected', 'true');
+});
+
+test('MOCK: someone who may not decide gets no count and no card, and the link lands on Home', async ({ page, demo }) => {
+  await mockList(page, () => ({ status: 404 }));
+  await enroll(page, demo, 'bryn');
+  await page.goto(`${demo.origin}/#home/requests`);
+  await expect(page.locator('#tab-home')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#people')).toBeVisible();
+  await expect(page.locator('#time-requests')).toBeHidden();
+  await expectNoCount(page);
+});
+
+test('MOCK: the link survives the passkey gate and opens the pending requests after sign-in', async ({ page, demo }) => {
+  await page.setViewportSize({ width: 390, height: 500 });
+  await mockList(page, () => ({ requests: [item(1)] }));
+  await enroll(page, demo, 'bryn');
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.locator('#auth-view')).toBeVisible();
+  await expectNoCount(page);
+  await page.goto('about:blank');
+  await page.goto(`${demo.origin}/#home/requests`); // what tapping the notification opens
+  await expect(page.locator('#auth-view')).toBeVisible();
+  await expect(page.locator('#time-requests')).toBeHidden();
+  await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
+  await expect(page.locator('.time-request')).toBeVisible();
+  await expect(page.locator('.time-request')).toContainText('Alex (fictional) asks', { timeout: 2000 }); // the name, not the id, without waiting for a poll
+  await expect(page.locator('#tab-home')).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(() => page.evaluate(() => Math.round(document.querySelector('#time-requests')!.getBoundingClientRect().top))).toBeLessThanOrEqual(2);
+  expect(await page.evaluate(() => location.hash)).toBe('#home/requests');
+  await expectWaiting(page, 1);
+});
+
+test('MOCK: offline and a failed refresh hide the count; a good answer brings it back', async ({ page, demo }) => {
+  let status = 200;
+  await mockList(page, () => ({ status, requests: [item(1)] }));
+  await enroll(page, demo, 'bryn');
+  await expectWaiting(page, 1);
+  await page.context().setOffline(true);
+  await expectNoCount(page);
+  await page.context().setOffline(false);
+  await expectWaiting(page, 1);
+  status = 500;
+  await expect(badge(page)).toBeHidden({ timeout: 15000 });
+  await expectNoCount(page);
+  status = 200;
+  await expectWaiting(page, 1);
+});
+
+test('MOCK: a list that stops being refreshed goes stale and loses its count', async ({ page, demo }) => {
+  let hang = false;
+  await page.clock.install();
+  await mockList(page, () => ({ hang, requests: [item(1)] }));
+  await enroll(page, demo, 'bryn');
+  await expectWaiting(page, 1);
+  hang = true;
+  await page.clock.runFor(40000);
+  await expectNoCount(page);
+});
+
+test('MOCK: the count does not carry over to the next session', async ({ page, demo }) => {
+  let status = 200;
+  await mockList(page, () => ({ status, requests: [item(1)] }));
+  await enroll(page, demo, 'bryn');
+  await expectWaiting(page, 1);
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.locator('#auth-view')).toBeVisible();
+  expect(await page.locator('#time-requests').getAttribute('data-waiting')).toBeNull();
+  status = 404; // the next viewer may not decide
+  await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
+  await expect(page.locator('#status-view')).toBeVisible();
+  await expect(page.locator('#time-requests')).toBeHidden();
+  await expectNoCount(page);
+});

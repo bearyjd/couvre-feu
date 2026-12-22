@@ -15,6 +15,11 @@ export interface PushOptions { fetch?: typeof fetch; sleep?: (ms: number) => Pro
 export const PUSH_TIMEOUT_MS = 5000;
 export const PUSH_MAX_ATTEMPTS = 3;
 export const PUSH_BACKOFF_MS = 1000;
+/**
+ * Where a tap lands, a fixed hash route per message kind (web/public/tabs.js). Every alert push gets the same link, whatever the alert is,
+ * so the link says nothing about it: no id, name, kind, minutes or count.
+ */
+const CLICK_PATHS: Record<PushMessage['kind'], string> = {alert: '/#home/requests', digest: '/', test: '/'};
 /** Loopback, RFC 1918 and Tailscale CGNAT (100.64.0.0/10) IPv4 literals, plus localhost and ::1. */
 function privateHost(host: string): boolean {
     if (host === 'localhost' || host === '[::1]') return true;
@@ -66,18 +71,18 @@ function blockedLine(blocked: DigestCounts['blocked']): string {
 
 export class NtfyPush {
     readonly settings: NtfySettings;
-    private readonly click: string;
+    private readonly origin: string;
     private readonly o: Required<PushOptions>;
     /** `origin` is the service's own configured origin; it is the link target, never derived from data. */
     constructor(settings: NtfySettings, origin: string, options: PushOptions = {}) {
-        this.settings = settings; this.click = origin + '/';
+        this.settings = settings; this.origin = origin;
         this.o = {fetch: options.fetch ?? fetch, sleep: options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))), log: safeLog(options.log ?? (line => process.stderr.write(line))),
             timeoutMs: options.timeoutMs ?? PUSH_TIMEOUT_MS, maxAttempts: options.maxAttempts ?? PUSH_MAX_ATTEMPTS, backoffMs: options.backoffMs ?? PUSH_BACKOFF_MS};
     }
     /** Bounded: at most maxAttempts tries, each cut off at timeoutMs. 5xx, 429 and network errors retry; any other refusal does not. */
     async send(message: PushMessage, abort?: AbortSignal): Promise<PushResult> {
         const {title, body} = pushText(message), s = this.settings;
-        const headers: Record<string, string> = {Title: title, Click: this.click, 'Content-Type': 'text/plain; charset=utf-8', ...(s.token ? {Authorization: `Bearer ${s.token}`} : {})};
+        const headers: Record<string, string> = {Title: title, Click: this.origin + CLICK_PATHS[message.kind], 'Content-Type': 'text/plain; charset=utf-8', ...(s.token ? {Authorization: `Bearer ${s.token}`} : {})};
         let reason = 'not_sent', attempts = 0;
         while (attempts < this.o.maxAttempts) {
             if (attempts > 0) await this.o.sleep(this.o.backoffMs * 2 ** (attempts - 1));

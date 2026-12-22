@@ -133,6 +133,9 @@ export function createTabs({ bar = document.querySelector('#tabbar') } = {}) {
   const inventory = document.querySelector('#inventory-panel'), alertBadge = document.querySelector('#alert-badge');
   const readDevices = () => setBadge('devices', Number(inventory.dataset.newCount), (n) => `${n} new ${n === 1 ? 'device' : 'devices'}`);
   const readAlerts = () => setBadge('alerts', alertBadge.hidden ? 0 : Number(alertBadge.textContent), (n) => `${n} ${n === 1 ? 'alert needs' : 'alerts need'} attention`);
+  const requests = document.querySelector('#time-requests');
+  const readRequests = () => setBadge('home', Number(requests.dataset.waiting), (n) => `${n} waiting`);
+  new MutationObserver(readRequests).observe(requests, { attributes: true, attributeFilter: ['data-waiting'] });
   new MutationObserver(readDevices).observe(inventory, { attributes: true, attributeFilter: ['data-new-count', 'hidden'] });
   new MutationObserver(readAlerts).observe(alertBadge, { attributes: true, attributeFilter: ['hidden'], childList: true, characterData: true, subtree: true });
   new MutationObserver(() => { showEmptyNotes(); syncJump(); applySub(parseRoute(location.hash)); }).observe(document.querySelector('#status-view'), { attributes: true, attributeFilter: ['hidden'], subtree: true });
@@ -142,7 +145,7 @@ export function createTabs({ bar = document.querySelector('#tabbar') } = {}) {
   document.addEventListener('focusin', (event) => setTyping(typing(event.target)));
   document.addEventListener('focusout', () => setTyping(false));
   window.visualViewport?.addEventListener('resize', () => setTyping(window.innerHeight - window.visualViewport.height > 150 || typing(document.activeElement)));
-  readDevices(); readAlerts();
+  readDevices(); readAlerts(); readRequests();
 
   return {
     /** Open a tab from code (e.g. "Add to a child" on the Devices tab needs the Kids form). One new history entry, so Back returns; focus stays with the caller. */
