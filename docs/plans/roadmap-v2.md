@@ -94,7 +94,7 @@ Full evidence and the sorted findings: [schedule-editor-audit.md](schedule-edito
 - Loosening step-up is sound and the classifier fails closed.
 - Two windows with different times take 8 taps on the editor (9 from Home), counting a select as two. The second must wait until the first settles, because the service holds one unsettled change at a time. One window already covers several days with the same times.
 - Extra time and Skip tonight **can already be ended**: any manual pause removes the allowance. "Pause 15 min" on Home ends it and the schedule applies again by itself. The editor has no End control. The claim that this is a safety gap stays withdrawn, and no router change is needed.
-- Build-ready, web only: stop the 10-second refresh rebuilding an open form (it erases a half-typed time); show results and reasons in the child's card; an End control using the existing 15-minute pause; focus and error semantics.
+- Build-ready, web only: stop the 10-second refresh rebuilding an open form (it erases a half-typed time); show results and reasons in the child's card (a missing `revisionToken` is not proof of a pending change); an End control using the existing 15-minute pause; focus and error semantics.
 - Needs a contract change: saving both windows at once; ending an allowance without a pause. Needs an owner decision: Skip tonight beyond 60 minutes; Extra time before a window starts; whether the request card's End becomes a timed pause.
 
 ### 5.10 Bypass detection (D, premature)

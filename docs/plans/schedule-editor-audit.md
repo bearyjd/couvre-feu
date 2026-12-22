@@ -30,7 +30,7 @@ The earlier "about 6 taps" for two windows is 8 on the editor itself, or 6 if a 
 
 **Yes, today, for two windows with different times.** One window already covers any set of days with the same times, so it is not needed for "every school night".
 
-- Service: `IntegrationPolicy.queue` (`service/src/integration-policy.ts`) allows one unsettled operation for the whole installation and answers `409 operation_in_progress`; `people()` returns `revisionToken: null` meanwhile. Another child's change blocks too.
+- Service: `IntegrationPolicy.queue` (`service/src/integration-policy.ts`) allows one unsettled operation for the whole installation and answers `409 operation_in_progress`; `people()` returns `revisionToken: null` meanwhile (and also when the router is not confirmed, so null alone does not mean a change is pending). Another child's change blocks too.
 - Page: `controlBlock` and `unsettled` (`web/public/app.js`) disable the editor. In the browser, Add was disabled and `revisionToken` was null while the first window was pending; Add came back after the router confirmed it.
 - Length of the wait: with automatic dispatch the service polls every 2 to 15 seconds (`dispatch.pollSeconds`, `integration-config.ts`). Without it, the wait lasts until an operator dispatches the change.
 - Only sending has to wait. Not being able to open and fill the second form is a page choice.
@@ -67,7 +67,7 @@ Problems found:
 1. **The 10-second status refresh rebuilds the open form. [Browser]** `render` in `schedule-editor.js` puts `enabled` in its redraw key. `enabled` goes false and true again during every refresh, so the whole editor is replaced twice each time. A half-typed Start time was erased, the caret moved, and an opened "Each window" list closed. A native time picker open on a phone would probably lose its field too [Inference].
 2. **Results appear off screen. [Browser]** Results go to `#notice` at the top of the page, and the operation status is on the Home tab. After Save, Extra time or a cap refusal, `#notice` was 339 to 1,052 px above the viewport and the child's card said nothing. A parent sees buttons go grey with no reason.
 3. **Disabled controls give no reason. [Code, Browser]** Extra time and Skip tonight are greyed out alike for a paused child, no active window, an unverified clock and a pending change (`allowanceStatus`).
-4. **Wrong reason when another change is pending. [Browser]** Saving then says "Schedules changed elsewhere or permissions changed", because `refreshIntent` compares against a null `revisionToken`. The draft is kept.
+4. **Wrong reason when another change is pending. [Browser]** Saving then says "Schedules changed elsewhere or permissions changed", because `refreshIntent` compares against a null `revisionToken`. The draft is kept. An unconfirmed router gives the same wrong text, because it also makes the token null. Home then errs the other way: with the router unconfirmed and nothing pending, `unsettled` in `app.js` counts any `unknown` status, so the page shows "A change is already in progress".
 5. **Home contradicts the editor. [Browser]** With `rewardTime` off, Home shows a disabled "Extra time 15 / 30 / 60 min" and "not turned on for your account in this installation" while schedule Extra time is active and usable on More.
 6. **The end time is shown in UTC [Code, Browser]** ("Router reported extra time until 03:53 UTC on ..."), while windows use the router timezone. The parent has to convert it.
 
@@ -88,7 +88,24 @@ Measured in Chromium. No screen reader was run.
 No new route, field, flag or router change. Best value first.
 
 1. **Keep the open form through a refresh.** Take `enabled` out of the redraw key in `render` and set `disabled` in place on the existing buttons. Test: a half-typed time, the caret and an open "Each window" list survive two refresh cycles, and buttons still disable while a change is pending.
-2. **Show the result and the reason in the child's card.** Add one `role="status"` line per card with the pending, confirmed, refused or unknown text the page already produces, and one line saying why Extra time or Skip tonight is unavailable (paused, no active window, clock unverified, change in progress, limit reached), from fields already in `GET /people`. Use "another change is in progress" when `revisionToken` is null (error 4). Never say confirmed before the operation is.
+2. **Show the result and the reason in the child's card.** Add one `role="status"` line per card with the pending, confirmed, refused or unknown text the page already produces, and one line saying why Extra time or Skip tonight is unavailable (paused, no active window, clock unverified, change in progress, limit reached), from fields already in `GET /people`. Give a reason only on positive evidence, as set out below; otherwise use neutral text such as "Status is not confirmed. Refresh." Correct the save message in `refreshIntent` the same way (error 4). Never say confirmed before the operation is.
+
+   **When "another change is in progress" may be shown.** Integration service. Rows are [Browser] unless marked [Code]:
+
+   | State | `revisionToken` | What `GET /people` shows | Text |
+   |---|---|---|---|
+   | Change pending on a visible child | null | `latestOperation.state` is `pending` | in progress |
+   | Outcome of a sent change unknown | null | `latestOperation.state` is `unknown`, `confirmedAt` null [Code] | in progress, outcome unknown |
+   | Router unconfirmed, no change yet | null | `status` is `unknown`, `latestOperation` null | neutral |
+   | Router unconfirmed after a confirmed change | null | `status` and `latestOperation.state` are `unknown`, `confirmedAt` set | neutral |
+   | Observation stale, or a visible child's device not enrolled [Code] | null | no unsettled operation | neutral |
+   | Change pending only on a child outside the viewer's scope | null | `observationHealth` is `healthy` for every visible child, `errors` empty, no unsettled `latestOperation` | in progress, without saying whose |
+
+   - Say it when a visible child's `latestOperation.state` is `pending`, or `unknown` with `confirmedAt` null; when `revisionToken` is null while every visible child's `observationHealth` is `healthy`; or on a `409 operation_in_progress` reply. In `people()` a null token has only two causes, an unconfirmed router or enrollment and an active operation, and the first always leaves a visible child not `healthy`.
+   - A null `revisionToken` alone, a `status` of `unknown`, and `unsettled()` or `controlBlock()` as they stand are not evidence.
+   - If the router is unconfirmed while a change is pending only outside the viewer's scope, the page cannot tell, so the text stays neutral.
+   - The other reasons need the same care: check `observationHealth` is `healthy` first, because an unconfirmed router also empties the allowance fields.
+   - Tests: one per browser-observed row above, asserting the text and that the draft is kept.
 3. **Offer "End extra time" in the editor, and show its end in the router timezone.** Send the existing 15-minute pause through `mutate`. Offer it only while `allowanceStatus` reports both `until` and `available`, that is, a live allowance over an active window with no manual pause underneath: a pause replaces an existing one, so sending it over an untimed pause would shorten that. Say before the tap that it pauses the child for 15 minutes and that the schedule then applies. Format the time with `scheduleTimezone` and keep the ISO `datetime`.
 4. **Repair focus and error semantics.** Set `aria-invalid="true"` or remove it; link the day, Start and Stop errors with `aria-describedby`; return focus to Add, the row's button or the tapped amount, or to the card heading when that control is gone or disabled.
 5. **Let the next window be drafted while one is pending**, with only Save disabled. `nextId` must be recomputed at Save if untouched, or it repeats the pending window's name. This saves waiting, not taps.
