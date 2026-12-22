@@ -135,3 +135,29 @@ test('MOCK: the count does not carry over to the next session', async ({ page, d
   await expect(page.locator('#time-requests')).toBeHidden();
   await expectNoCount(page);
 });
+
+// The app redraws the card on every render, so a tapped control must stay disabled until the list has been read again.
+test('MOCK: a render between the approve answer and the next list does not re-enable the decided request', async ({ page, demo }) => {
+  let posts = 0, hold = false;
+  const held: Array<() => Promise<void>> = [];
+  const approved = { ...item(1, 'approving'), grantedMinutes: 30 };
+  await page.route((url) => url.pathname === '/time-requests', async (route) => {
+    const answer = () => route.fulfill({ json: { links: [{ personId: 'alex', active: false, createdAt: null }], requests: [posts ? approved : item(1)] } });
+    if (hold) { held.push(answer); return; }
+    await answer();
+  });
+  await page.route((url) => url.pathname.endsWith('/approve'), (route) => { posts += 1; hold = true; return route.fulfill({ json: { request: approved } }); });
+  await enroll(page, demo, 'bryn');
+  const grant = page.getByRole('button', { name: 'Grant 30 minutes for Alex (fictional)' });
+  await grant.click();
+  await expect.poll(() => held.length).toBeGreaterThan(0); // the approve is answered; the read that follows it is not
+  await page.locator('#refresh').click(); // any app render
+  await expect(page.locator('#refresh')).toBeEnabled();
+  expect(await grant.isDisabled()).toBe(true); // read once: a retrying check would wait out the window under test
+  expect(await page.getByRole('button', { name: 'Decline request from Alex (fictional)' }).isDisabled()).toBe(true);
+  expect(await page.locator('.time-request').textContent()).toContain('Applying…');
+  hold = false;
+  for (const answer of held.splice(0)) await answer();
+  await expect(page.locator('.time-request-history')).toContainText('waiting for the router to confirm');
+  expect(posts).toBe(1);
+});

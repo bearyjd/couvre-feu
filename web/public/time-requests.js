@@ -92,8 +92,9 @@ export function createTimeRequests({ session, people, offline = () => false, end
     catch (error) { failure = error.message; }
     if (asked !== sessionKey()) return; // the session changed in flight: touch neither the notice nor the one-time link
     if (failure) notice = failure; else then(result);
+    await load(); // still busy: an app render meanwhile redraws the old list, which must not offer the decided action again
+    if (asked !== sessionKey()) return;
     busy.delete(busyKey);
-    await load();
     draw(true);
     restoreFocus();
   }
@@ -107,8 +108,9 @@ export function createTimeRequests({ session, people, offline = () => false, end
     notice = result?.sent
       ? `Pause requested for ${who}. Extra time is over only once this card says it ended.`
       : `Couldn't send the pause for ${who}. ${result?.reason ?? 'No reason was given.'} The extra time is still in force until this card says it ended.`;
+    await load(); // still busy, as in act()
+    if (asked !== sessionKey()) return;
     busy.delete(personId);
-    await load();
     draw(true);
     restoreFocus();
   }
