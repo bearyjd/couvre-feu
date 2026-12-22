@@ -775,6 +775,7 @@ export function createScheduleEditor(deps) {
       ending = false;
       if (generation === state.generation) {
         if (result?.sent) { notes.delete(personId); const id = person(personId)?.latestOperation?.id; if (id === result.operationId) watched.set(personId, id); }
+        else if (result?.unknown) say(personId, 'Outcome unknown. The pause may have been accepted, so extra time may or may not end. Refresh status before another action.', { error: true, quiet: true });
         else say(personId, result?.code === 'operation_in_progress' ? 'Another change is in progress. Extra time was not ended.' : `Extra time was not ended. ${result?.reason ?? 'Refresh status and try again.'}`, { error: true, quiet: true });
         deps.render();
       }

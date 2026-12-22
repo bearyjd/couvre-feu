@@ -1,4 +1,4 @@
-import type { Page, Request } from '@playwright/test';
+import type { Page, Request, Route } from '@playwright/test';
 import { DAYS, normalizePolicy, type Schedule } from '../../shared/src/router-schema.ts';
 import type { PeopleDTO } from '../../shared/src/contracts.ts';
 import { enroll, openTab, test as demoTest } from './browser-fixture.ts';
@@ -1183,6 +1183,47 @@ test('audit 3: a busy refusal of End is named and leaves extra time in place', a
   await expect(statusLine(page)).toHaveText('Another change is in progress. Extra time was not ended.');
   await expect(page.locator('#notice')).not.toContainText('Revision conflict');
   expect(f.router.policy.allowances).toHaveLength(1);
+});
+
+// The service accepted each of these pauses, so the card must not say what happened to the extra time.
+for (const [name, answer] of [
+  ['a reset connection', (route: Route) => route.abort('connectionreset')],
+  ['a proxy error page', (route: Route) => route.fulfill({ status: 502, contentType: 'text/html', body: '<h1>Bad gateway</h1>' })],
+  ['an unspecific service error', (route: Route) => route.fulfill({ status: 503, json: { error: { code: 'service_unavailable', message: 'service_unavailable' } } })],
+] as const) {
+  test(`audit 3: an accepted End answered by ${name} is outcome unknown, not "not ended"`, async ({ page, integration: f }) => {
+    f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+    await openAllowanceEditor(page, f);
+    let sent = 0, status: number | undefined;
+    await page.route('**' + pausePath, async (route) => {
+      sent++;
+      status = (await route.fetch()).status();
+      await answer(route);
+    });
+    await endButton(page).click();
+    await expect(statusLine(page)).toHaveText('Outcome unknown. The pause may have been accepted, so extra time may or may not end. Refresh status before another action.');
+    await expect(endButton(page)).toHaveCount(0); // not offered again on a status that is out of date
+    expect(status).toBe(202);
+    expect(sent).toBe(1);
+    expect(f.store.integrationState().active_operation_id).not.toBeNull();
+    // The next status read replaces the text with what the service holds, and only the router confirms it.
+    await page.locator('#panel-more [data-refresh]').click();
+    await expect(statusLine(page)).toContainText('Pause pending');
+    await dispatchPending(f);
+    await refreshTwice(page);
+    await expect(statusLine(page)).toContainText('Pause confirmed');
+    expect(f.router.policy.allowances ?? []).toEqual([]);
+    expect(sent).toBe(1);
+  });
+}
+
+test('audit 3: a refusal of End made before anything was saved still says extra time was not ended', async ({ page, integration: f }) => {
+  f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+  await openAllowanceEditor(page, f);
+  await page.route('**' + pausePath, (route) => route.fulfill({ status: 503, json: { error: { code: 'router_runtime_unconfirmed', message: 'router_runtime_unconfirmed' } } }));
+  await endButton(page).click();
+  await expect(statusLine(page)).toContainText('Extra time was not ended.');
+  await expect(statusLine(page)).not.toContainText('Outcome unknown');
 });
 
 test('audit 3: the end of extra time is shown in the router timezone with an ISO datetime', async ({ page, integration: f }) => {

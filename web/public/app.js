@@ -310,7 +310,10 @@ async function logout() {
   }
 }
 
+// The 5xx codes the service gives before it saves anything; any other 5xx does not say whether the request was accepted.
+const UNSAVED_5XX = ['approved_router_observation_required', 'router_runtime_unconfirmed'];
 // Resolves {sent, reason}: sent is true only once the service accepted the request (never a confirmation of the outcome).
+// unknown is true when the request went out and no usable answer came back: the service may have accepted it, so never say it did not apply.
 // refuse, when given, is asked after the status read of this click and answers why the action no longer applies (null = it does).
 async function mutate(personId, action, presetSeconds, minutes, refuse) {
   if (!canControl()) return { sent: false, reason: controlBlock() };
@@ -364,10 +367,10 @@ async function mutate(personId, action, presetSeconds, minutes, refuse) {
       resetView();
       announce('This action is not authorized. Sign in again; local status has been cleared.', true);
     } else if (error instanceof APIError) {
-      outcome = { sent: false, reason: error.message };
+      outcome = { sent: false, unknown: error.status >= 500 && !UNSAVED_5XX.includes(error.code), reason: error.message };
       announce(`The request failed: ${error.message} Refresh status before another action.`, true);
     } else {
-      outcome = { sent: false, reason: 'The outcome is unknown; check the pause status before trying again.' };
+      outcome = { sent: false, unknown: true, reason: 'The outcome is unknown; check the pause status before trying again.' };
       state.localUnknown = true;
       // Same banner as refresh/followOperation, with the unknown-outcome wording (localUnknown is set); only the offline flag differs:
       // a lost mutation response must not block the Refresh that resolves it.
