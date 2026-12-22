@@ -571,12 +571,47 @@ test('a failure between the two marks does not repeat the urgent alert after a r
         assert.equal(h.ntfy.seen.length, 1, 'with the held alert resolved, nothing is left to send'); await n.stop();
     });
 });
-// Known gap, recorded as TODO so it stays visible without failing the run. The process keeps running here, so it could know it already sent.
-test('a held mark that stays unwritable does not push again on every pass', {todo: 'push-runtime.ts keeps no memory of a sent push: while held.write keeps throwing, every pass outside quiet hours pushes the open held alert again'}, async () => {
+test('a held mark that stays unwritable does not push again on every pass', async () => {
     await quiet(NIGHT, async h => {
         const {failing} = await failBetweenMarks(h);
         try { await failing.tick(); await failing.tick(); assert.equal(h.ntfy.seen.length, 1); } finally { await failing.stop(); }
     });
+});
+test('with the held mark unwritable, a newer held alert still pushes once, a failed send is retried, and the mark is saved once writes work', async () => {
+    let refuse = false;
+    await quiet(MORNING, async h => {
+        let writable = false;
+        const store = new Proxy(h.f.store, {get: (target, key) => {
+            const value = Reflect.get(target, key, target);
+            if (key !== 'run') return typeof value === 'function' ? value.bind(target) : value;
+            return (sql: string, ...args: unknown[]) => {
+                if (!writable && args[0] === 'alert_held_push_id') throw new Error('secret disk detail');
+                return (value as (...a: unknown[]) => unknown).call(target, sql, ...args);
+            };
+        }}) as typeof h.f.store;
+        const first = h.boot(); await first.tick(); await first.stop(); // seeds both marks while the store works
+        const before = mark(h.f, 'alert_held_push_id');
+        const n = startNotifications({...h.f.config, push: {enabled: true}}, store, {env: h.ntfy.env, now: () => MORNING, options: {sleep: noSleep, log: l => h.logs.push(String(l))}})!;
+        const newest = () => h.f.store.get<{m: number}>('SELECT MAX(id) m FROM parent_alerts')!.m;
+        try {
+            alertRow(h.f, 'time_request_pending'); await n.tick(); await n.tick();
+            assert.equal(h.ntfy.seen.length, 1);
+            assert.equal(mark(h.f, 'alert_held_push_id'), before, 'nothing claims the mark was saved');
+            assert.ok(h.logs.includes('push_held_mark_unsaved\n'));
+            refuse = true;
+            alertRow(h.f, 'repeated_blocked_attempts'); await n.tick();
+            const failed = h.ntfy.seen.length;
+            assert.ok(failed > 1, 'the newer held alert is attempted');
+            refuse = false; await n.tick();
+            assert.equal(h.ntfy.seen.length, failed + 1, 'a failed send is not remembered as sent');
+            await n.tick();
+            assert.equal(h.ntfy.seen.length, failed + 1);
+            writable = true; await n.tick();
+            assert.equal(mark(h.f, 'alert_held_push_id'), newest(), 'saved without another push');
+            assert.equal(h.ntfy.seen.length, failed + 1);
+            assert.ok(!h.logs.join('').includes('secret'));
+        } finally { await n.stop(); }
+    }, (_s, _n, res) => { res.statusCode = refuse ? 500 : 200; res.end('{}'); });
 });
 
 // Last send outcome: integer epochs in notify_state, read by the settings route. Never reason text.

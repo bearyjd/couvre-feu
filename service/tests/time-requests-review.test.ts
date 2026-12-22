@@ -82,6 +82,25 @@ test('childStatus hides allowanceUntil until the router confirmed the grant, and
     } finally { w.f.cleanup(); }
 });
 
+test('the child response carries grantedMinutes only once the grant is confirmed', async () => {
+    const w = await world(bedtime);
+    try {
+        const asked = w.service.submit(w.link.token, 30, '', 'a');
+        assert.equal(asked.grantedMinutes, null, 'the submit response grants nothing');
+        const id = w.f.store.get<{id: string}>('SELECT id FROM time_requests')!.id;
+        await w.service.approve(actor, id, 15);
+        assert.equal(w.row(id).state, 'approving');
+        assert.equal(w.row(id).granted_minutes, 15, 'precondition: the row already holds the decision');
+        const during = w.service.status(w.link.token, 'b');
+        assert.equal(during.state, 'pending');
+        assert.equal(during.grantedMinutes, null, 'not confirmed: no hint of the approval');
+        await w.dispatch(w.row(id).grant_operation_id!); await w.service.advance();
+        assert.equal(w.service.status(w.link.token, 'c').grantedMinutes, 15);
+        w.f.store.run("UPDATE time_requests SET state='apply_failed',decision_code='grant_not_in_force' WHERE id=?", id);
+        assert.equal(w.service.status(w.link.token, 'd').grantedMinutes, null, 'a grant that was never in force is not reported');
+    } finally { w.f.cleanup(); }
+});
+
 test('status polls and submits have separate per-child budgets', async () => {
     const w = await world(bedtime);
     try {

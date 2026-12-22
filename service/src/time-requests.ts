@@ -427,9 +427,10 @@ export class TimeRequestService {
         const now = this.now(), row = this.store.get<RequestRow>('SELECT * FROM time_requests WHERE link_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1', link.id);
         const retryAfter = row ? Math.max(0, row.created_at + REQUEST_COOLDOWN_SECONDS - now) : 0;
         // The deadline is only exposed once it is real: not while the router has not confirmed it, and not after a pause ended it.
+        // The granted minutes follow the same rule: an approval that is not in force (approving, apply_failed) is not hinted at.
         const shown = row?.state === 'approved' && row.decision_code !== 'grant_ended';
         const state = row?.state === 'approving' ? 'pending' : row?.state ?? 'none';
-        return {state, minutes: row?.minutes ?? null, grantedMinutes: row?.granted_minutes ?? null, allowanceUntil: shown ? row.allowance_until : null,
+        return {state, minutes: row?.minutes ?? null, grantedMinutes: row?.state === 'approved' ? row.granted_minutes : null, allowanceUntil: shown ? row.allowance_until : null,
             createdAt: row?.created_at ?? null, expiresAt: row?.expires_at ?? null, code: row ? row.decision_code ?? CODES[row.state] ?? null : null,
             canRequest: state !== 'pending' && retryAfter === 0, retryAfter: state === 'pending' ? 0 : retryAfter};
     }

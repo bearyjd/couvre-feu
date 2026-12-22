@@ -104,6 +104,26 @@ test('a day the sample retention has partly cut is not written: it would read as
     } finally { f.cleanup(); }
 });
 
+test('a live day the sample retention has partly cut reads as partial against the whole day, never complete or zero', () => {
+    const f = integrationFixture();
+    try {
+        // The fixture clock is 04:00 UTC, so with 3 days of samples the window starts at 04:00 three days ago.
+        const short = new ActivityStore(f.store, {retentionDays: 3, now: f.now});
+        const start = today(f) - 3 * DAY;
+        active(f, start + 4 * 3600, 20 * 60);
+        const read = () => readOnlineTime(f.policy, short, {...actor, personIds: ['pilot']}).children[0].days;
+        const day = (back: number) => read().find(d => d.date === dateOf(today(f) - back * DAY))!;
+        const cut = day(3);
+        assert.deepEqual([cut.coverage, cut.expectedMinutes, cut.coveredMinutes, cut.unknownMinutes, cut.atLeast, cut.estimatedOnlineMinutes, cut.source],
+            ['partial', 1440, 1200, 240, true, 1200, 'live']);
+        const gone = day(4);
+        assert.deepEqual([gone.coverage, gone.estimatedOnlineMinutes, gone.source], ['none', null, 'none']);
+        // A measured, fully covered day inside the window still reads as complete.
+        active(f, today(f) - 2 * DAY, 1440);
+        assert.deepEqual([day(2).coverage, day(2).atLeast], ['complete', false]);
+    } finally { f.cleanup(); }
+});
+
 const row = (f: Fixture, daysAgo: number) => f.store.get<{covered_minutes: number; online_minutes: number}>('SELECT covered_minutes,online_minutes FROM online_time_days WHERE day=?', dateOf(today(f) - daysAgo * DAY))!;
 const figures = (f: Fixture, daysAgo: number) => { const d = dayOf(f, daysAgo); return [d.source, d.coveredMinutes, d.estimatedOnlineMinutes]; };
 
