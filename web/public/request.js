@@ -27,6 +27,8 @@ function approvedText(status) {
   const rest = left(status, status.allowanceUntil);
   return `Approved: ${minutes(status.grantedMinutes)}, until ${clock(status.allowanceUntil)}.${rest === null ? '' : rest > 0 ? ` About ${rest === 1 ? '1 minute' : `${rest} minutes`} left.` : ' The extra time is about to end.'}`;
 }
+// A parent-started focus window. Older services send no focusUntil, and one that is over by server time is ignored.
+const inFocus = (status) => Number.isSafeInteger(status.focusUntil) && status.focusUntil > (status.serverNow ?? 0);
 function describe(status) {
   switch (status.state) {
     case 'pending': {
@@ -48,6 +50,11 @@ function describe(status) {
 function render(status) {
   const form = $('#child-form');
   let text = describe(status);
+  if (inFocus(status)) {
+    const notice = `Paused for focus until ${clock(status.focusUntil)}, a parent decides.`;
+    // The notice replaces "Not supported" and a grant that no longer applies; any other request state stays readable after it.
+    text = status.state === 'unsupported' || (status.state === 'approved' && status.code !== 'grant_ended') ? notice : `${notice} ${text}`;
+  }
   if (status.state !== 'pending' && status.retryAfter > 0) text += ` You can ask again in ${wait(status.retryAfter)}.`;
   $('#child-state').textContent = text;
   form.hidden = !status.canRequest;

@@ -141,3 +141,43 @@ test('child page counts remaining time from server time, not the device clock', 
     await expect(child.locator('#child-state')).toContainText('The extra time is about to end.');
   } finally { await context.close(); }
 });
+
+test('child page shows the focus notice in place of "Not supported" and ignores a missing, bad or past end time', async ({ browser, demo }) => {
+  const { page: child, context } = await childPage(browser);
+  try {
+    await child.clock.install({ time: new Date('2030-01-01T00:00:00Z') });
+    const base = 1_800_000_000, state = child.locator('#child-state');
+    const NOTICE = /^Paused for focus until \d{1,2}:\d{2}(\s?[AP]M)?, a parent decides\./;
+    await mockStatus(child, { state: 'unsupported', code: 'schedule_override_unsupported', focusUntil: base + 1800, canRequest: true }, base);
+    await child.goto(`${demo.origin}/request.html#${TOKEN}`);
+    await expect(state).toHaveText(NOTICE);
+    await expect(state).not.toContainText('Not supported');
+    await expect(child.locator('#child-form')).toBeVisible();
+    const next = async (status: Record<string, unknown>) => {
+      await child.unroute('**/child/status');
+      await mockStatus(child, status, base);
+      await child.clock.fastForward(6000);
+    };
+    await next({ state: 'pending', minutes: 30, expiresAt: base + 600, focusUntil: base + 1800 });
+    await expect(state).toContainText('Waiting for a parent');
+    await expect(state).toHaveText(NOTICE);
+    if (process.env.CF_SHOTS) await child.screenshot({ path: `${process.env.CF_SHOTS}/focus-pending.png` });
+    await next({ focusUntil: base + 1800, canRequest: true });
+    await expect(state).toContainText('Choose how much time');
+    await expect(state).toHaveText(NOTICE);
+    if (process.env.CF_SHOTS) await child.screenshot({ path: `${process.env.CF_SHOTS}/focus-ask.png` });
+    // An earlier grant that is over must not sit next to the notice as if it still applied.
+    await next({ state: 'approved', grantedMinutes: 15, allowanceUntil: base - 60, focusUntil: base + 1800 });
+    await expect(state).not.toContainText('Approved');
+    await expect(state).toHaveText(NOTICE);
+    // Missing (older service), malformed or past: the page reads as before.
+    let minutes = 10;
+    for (const extra of [{}, { focusUntil: null }, { focusUntil: 'soon' }, { focusUntil: base }]) {
+      await next({ state: 'pending', minutes: 30, expiresAt: base + 60 * ++minutes, ...extra });
+      await expect(state).toContainText(`about ${minutes} minutes more`);
+      await expect(state).not.toContainText('Paused for focus');
+    }
+    await next({ state: 'unsupported', code: 'schedule_override_unsupported' });
+    await expect(state).toContainText('Not supported yet');
+  } finally { await context.close(); }
+});

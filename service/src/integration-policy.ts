@@ -322,6 +322,17 @@ export class IntegrationPolicy {
         if (!latest || latest.action !== 'pause' || (JSON.parse(latest.request_json) as {label?: string}).label !== 'focus') return null;
         return (JSON.parse(latest.payload_json) as RouterPolicy).pauses.find(p => p.person === child)?.until === inForceUntil ? 'focus' : null;
     }
+    /**
+     * For the child request page: when the one-shot focus window in force ends, else null. Stricter than pauseLabel: also null when
+     * focus.enabled is off, the router state is stale or unconfirmed, an allowance lifts the pause, or the deadline has passed.
+     */
+    focusUntil(person: string): number | null {
+        if (this.store.config.focus?.enabled !== true) return null;
+        const o = this.store.observation().value;
+        if (o === null || !activeChildren(this.store).some(child => child.id === person) || !this.enrolled(o, person) || !this.routerHealthy() || allowanceView(o, true, person)) return null;
+        const until = o.status.effectivePauses.find(p => p.person === person)?.until;
+        return until !== undefined && until > Math.max(this.now(), o.routerTime) && this.pauseLabel(person, until) === 'focus' ? until : null;
+    }
     /** Admin-only, scoped: device identifiers never reach parents. */
     devices(actor: Actor) {
         if (actor.role !== 'admin') throw new AppError(403, 'admin_required');
