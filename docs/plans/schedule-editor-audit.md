@@ -122,9 +122,9 @@ No new route, field, flag or router change. Best value first. All six are built;
 
 The sections above keep the old name and behaviour as audited.
 
-- Skip tonight covers at most 60 minutes, so skipping a whole night takes repeated taps. **Decided: keep the 60-minute cap and rename the control to Extra 60 min.** *Built.*
-- Granting Extra time before a window starts. **Decided: keep refusing it** (`schedule_not_active`). No change.
-- Whether "End extra time" on a time request should become a timed pause as well. **Decided: yes, the 15-minute pause.** *Built. It is not offered over a manual pause in the last status read, or while the service still owes a pause back after the grant, because the 15-minute pause would replace either. The card does not say whether that pause is blocking access, because the status and the requests are separate reads.*
+- Skip tonight covers at most 60 minutes, so skipping a whole night takes repeated taps. **Decided:** keep the 60-minute cap and rename the control "Extra 60 min". Reason: the old name suggests the whole night is skipped. *Built.*
+- Granting Extra time before a window starts is refused (`schedule_not_active`). **Decided:** keep refusing. Reason: no window is active, so there is nothing to lift. No change needed.
+- "End extra time" on a time request was untimed when audited. **Decided:** it becomes a 15-minute pause. Reason: an untimed pause stays until someone resumes it, so a forgotten one still blocks the next morning. *Built. It is not offered over a manual pause in the last status read, or while the service still owes a pause back after the grant, because the 15-minute pause would replace either. The card does not say whether that pause is blocking access, because the status and the requests are separate reads.*
 
 ### Not a problem
 
@@ -132,6 +132,8 @@ The sections above keep the old name and behaviour as audited.
 - One change at a time in the service: it protects the revision check and should stay.
 - No confirmation before Extra time or Skip tonight: the effect is one child, at most 60 minutes, and it can be ended.
 - Overlapping windows: allowed and explained in the form.
+
+The reasons above are this audit's analysis, not a quotation of the owner. The next step is the live pilot, not more features.
 
 ## Limits
 
