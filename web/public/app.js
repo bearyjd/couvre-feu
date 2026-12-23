@@ -134,11 +134,12 @@ function deviceEvidenceLabel(device) {
 }
 function unsettled() { return state.localUnknown || state.operation && ['pending', 'unknown'].includes(state.operation.state) || state.people?.people.some((person) => ['pending', 'unknown'].includes(person.status)); }
 // Why mutating controls are unavailable right now (null = available). One source for per-person controls and the bulk panel.
-function controlBlock() {
+// duringRefresh: a status read under way does not block; for callers that wait for it and check again before they send.
+function controlBlock({ duringRefresh = false } = {}) {
   if (state.offline) return state.serviceDown ? 'Couvre-feu is not responding' : 'Offline';
   if (state.busy || state.operation?.state === 'pending' || changeInProgress(state.people)) return 'A change is already in progress';
   if (unsettled()) return 'Status is not confirmed — refresh'; // an unknown status alone does not say that a change is under way
-  const fresh = state.session && state.people && !state.refreshing && !state.needsRefresh && age() <= FRESH_SECONDS && typeof state.people.revisionToken === 'string' && state.people.routerDesiredRevision !== null && state.session.expiresAt > now();
+  const fresh = state.session && state.people && (duringRefresh || !state.refreshing) && !state.needsRefresh && age() <= FRESH_SECONDS && typeof state.people.revisionToken === 'string' && state.people.routerDesiredRevision !== null && state.session.expiresAt > now();
   return fresh ? null : 'Status is out of date — refresh';
 }
 function canControl() { return controlBlock() === null; }
@@ -193,11 +194,14 @@ async function completePendingLogout() {
   setServerLogoutNeeded(false);
 }
 
+let refreshDone = Promise.resolve();
 async function refresh({ quiet = false } = {}) {
   if (state.refreshing || state.busy || state.logoutRequired && state.offline) return false;
   if (!navigator.onLine || state.offline && !state.serviceDown) { state.offline = true; state.serviceDown = null; state.needsRefresh = true; render(); return false; }
   const generation = state.generation;
   state.refreshing = true;
+  let done;
+  refreshDone = new Promise((resolve) => { done = resolve; });
   renderConnection(); renderControlState(); renderAuthControls();
   try {
     await completePendingLogout();
@@ -236,7 +240,14 @@ async function refresh({ quiet = false } = {}) {
     return false;
   } finally {
     if (generation === state.generation) { state.refreshing = false; render(); }
+    done();
   }
+}
+
+/** A status read that starts after any read already under way, for a tap made during that one. */
+async function refreshNext(options) {
+  while (state.refreshing) await refreshDone;
+  return refresh(options);
 }
 
 async function authenticate(kind, token) {
@@ -409,12 +420,15 @@ function operationText(operation) {
 
 async function followOperation(id, generation) {
   // Read-only polling; mutations are never replayed. Unknown can reconcile later.
+  // A refresh can settle this operation, and a later change replace it, during a wait here. The service then calls it a conflict, which
+  // says nothing about the current change: it must not replace that one or hold the controls.
+  const superseded = () => generation !== state.generation || state.operation?.id !== id;
   while (generation === state.generation && state.operation?.id === id && ['pending', 'unknown'].includes(state.operation.state)) {
     await new Promise((resolve) => setTimeout(resolve, 750));
-    if (generation !== state.generation || state.offline || !navigator.onLine) return;
+    if (superseded() || state.offline || !navigator.onLine) return;
     try {
       const operation = await api(`/operations/${encodeURIComponent(id)}`);
-      if (generation !== state.generation) return;
+      if (superseded()) return;
       state.operation = operation;
       const person = state.people?.people.find((entry) => entry.id === operation.personId);
       if (person) { person.latestOperation = operation; person.status = operation.state; }
@@ -427,7 +441,7 @@ async function followOperation(id, generation) {
         return;
       }
     } catch (error) {
-      if (generation !== state.generation) return;
+      if (superseded()) return;
       if (error instanceof APIError && [401, 403, 404].includes(error.status)) {
         resetView(); announce('Operation access changed. Sign in again to refresh permitted status.', true);
       } else {
@@ -627,7 +641,7 @@ function tick() {
 }
 
 const scheduleEditor = createScheduleEditor({
-  root: $('#schedule-editor'), state, api, announce, canControl, refresh, render, operationText, followOperation,
+  root: $('#schedule-editor'), state, api, announce, canControl, canSubmit: () => controlBlock({ duringRefresh: true }) === null, refresh: refreshNext, render, operationText, followOperation,
   pause: (personId, seconds, refuse) => mutate(personId, 'pause', String(seconds), undefined, refuse),
   setBusy: (value) => { state.busy = value; renderControlState(); },
   unauthorized: () => { resetView(); announce('This action is not authorized. Sign in again; local status has been cleared.', true); },

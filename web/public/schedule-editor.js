@@ -392,7 +392,7 @@ export function createScheduleEditor(deps) {
 
     const idle = enabled && !view.open && !view.confirm;
     // Opening and filling a form sends nothing, so only Save has to wait for a change in progress.
-    const allowed = { edit: enabled, delete: enabled, 'confirm-delete': enabled, extra: idle && status.available, skip: idle && status.skipAvailable, end: idle,
+    const allowed = { edit: enabled, delete: enabled, 'confirm-delete': enabled, extra: idle && status.available, skip: idle && status.skipAvailable, end: idle && deps.canControl(),
       add: !active && Boolean(state.session) && !state.offline && !(integration() && atLimit), cancel: !active?.posting, 'cancel-delete': !active?.posting };
     for (const button of card.querySelectorAll('[data-sched-action]')) button.disabled = !allowed[button.dataset.schedAction];
     for (const button of card.querySelectorAll('[data-sched-submit]')) button.disabled = !enabled;
@@ -458,7 +458,8 @@ export function createScheduleEditor(deps) {
       return;
     }
     if ((view.open && !person(view.open.person)) || (view.confirm && !person(view.confirm.person))) reset();
-    const enabled = !active && !ending && deps.canControl();
+    // The background refresh runs every few seconds and must not disable a button under a tap: submit() waits for it and checks again.
+    const enabled = !active && !ending && deps.canSubmit();
     // What held the last attempt back is over: Save works again, so its reason would be out of date.
     if (enabled && view.held) { view.held = false; view.serverErrors = {}; }
     renameDraft();
@@ -798,7 +799,7 @@ export function createScheduleEditor(deps) {
       root.querySelector(first === 'weekdays' ? '[data-field="day"]' : first ? `[data-field="${first}"]` : '[data-sched-submit]')?.focus();
       return;
     }
-    if (!deps.canControl()) {
+    if (!deps.canSubmit()) {
       const hold = holdReason(person(view.open.person));
       fail(null, hold && hold !== NOT_CONFIRMED ? `${hold} Nothing was sent and your draft is kept.` : 'Controls are unavailable until status is refreshed. Nothing was sent.', true);
       return;
@@ -840,10 +841,10 @@ export function createScheduleEditor(deps) {
     else if (action === 'cancel-delete') close();
     else if (action === 'confirm-delete' && view.confirm) {
       const { person: personId, id } = view.confirm;
-      if (deps.canControl()) void submit({ personId, mode: 'delete', scheduleId: id });
+      if (deps.canSubmit()) void submit({ personId, mode: 'delete', scheduleId: id });
     } else if (action === 'end' && entry && !view.open && !view.confirm && !active && !ending && deps.canControl() && endOffered(entry)) {
       void endAllowance(entry);
-    } else if ((action === 'extra' || action === 'skip') && entry && !view.open && !view.confirm && deps.canControl() && allowanceAvailable(entry, action)) {
+    } else if ((action === 'extra' || action === 'skip') && entry && !view.open && !view.confirm && deps.canSubmit() && allowanceAvailable(entry, action)) {
       const minutes = Number(button.dataset.minutes);
       if (action === 'skip' || EXTRA_MINUTES.includes(minutes)) void submit({ personId: entry.id, mode: action, minutes });
     }

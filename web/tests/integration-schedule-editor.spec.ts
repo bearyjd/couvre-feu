@@ -1,4 +1,4 @@
-import type { Page, Request, Route } from '@playwright/test';
+import type { Locator, Page, Request, Route } from '@playwright/test';
 import { DAYS, normalizePolicy, type Schedule } from '../../shared/src/router-schema.ts';
 import type { PeopleDTO } from '../../shared/src/contracts.ts';
 import { enroll, openTab, test as demoTest } from './browser-fixture.ts';
@@ -984,16 +984,107 @@ test('audit 1: a half-typed time, the caret and an open window list survive two 
 });
 
 test('audit 1: a focused control that a refresh disables gets its focus back', async ({ page, integration: f }) => {
-  await openEditor(page, f);
-  const edit = editor(page).getByRole('button', { name: /Edit schedule bedtime/ });
-  await edit.focus();
+  f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+  await openAllowanceEditor(page, f);
+  await endButton(page).focus();
+  const release = await holdRefresh(page);
+  try { await expect(endButton(page)).toBeDisabled(); } finally { release(); }
+  await expect(endButton(page)).toBeEnabled();
+  await expect(endButton(page)).toBeFocused();
+});
+
+/** Starts the page's own background refresh and holds its status read open until the returned function is called. */
+async function holdRefresh(page: Page) {
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
-  await page.route('**/people', async (route) => { await held; await route.continue(); });
+  await page.route('**/people', async (route) => { await held; await route.fallback(); });
+  const read = page.waitForRequest((request) => new URL(request.url()).pathname === '/people');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  try { await expect(edit).toBeDisabled(); } finally { release(); }
-  await expect(edit).toBeEnabled();
-  await expect(edit).toBeFocused();
+  await read;
+  return release;
+}
+
+/** A real tap at the control's position: unlike click(), it does not wait for a disabled control to be enabled. */
+async function tap(page: Page, control: Locator) {
+  await control.scrollIntoViewIfNeeded();
+  const box = (await control.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
+
+test('a Save tapped during a background refresh is sent once, after that refresh', async ({ page, integration: f }) => {
+  await openEditor(page, f);
+  const calls = requests(page), save = editor(page).getByRole('button', { name: 'Save schedule' });
+  await addButton(page).click();
+  await fillDraft(page);
+  const release = await holdRefresh(page);
+  try {
+    await tap(page, save);
+    // The tap is seen at once: the form is locked while it waits, and a second tap adds nothing.
+    await expect(editor(page).getByLabel('Start')).toBeDisabled();
+    await tap(page, save);
+    expect(calls.attempts).toHaveLength(0);
+  } finally { release(); }
+  await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
+  await expect(statusLine(page)).toContainText('Schedule change pending');
+  expect(calls.attempts).toHaveLength(1);
+  expect(calls.attempts[0].postDataJSON()).toMatchObject({ id: 'window_1', weekdays: ['Tue'], start: '19:00', stop: '21:00' });
+});
+
+test('a Save tapped during a refresh that brings a newer revision sends nothing and says why', async ({ page, integration: f }) => {
+  await openEditor(page, f);
+  const calls = requests(page), save = editor(page).getByRole('button', { name: 'Save schedule' });
+  await addButton(page).click();
+  await fillDraft(page);
+  const release = await holdRefresh(page);
+  try {
+    await tap(page, save);
+    f.router.policy = normalizePolicy({ ...f.router.policy, revision: f.router.policy.revision + 1 });
+    f.advance(1);
+    await f.observe();
+  } finally { release(); }
+  await expect(statusLine(page)).toContainText('Schedules changed elsewhere');
+  await expect(editor(page).getByLabel('Start')).toHaveValue('19:00');
+  await expect(save).toBeEnabled();
+  expect(calls.attempts).toHaveLength(0);
+});
+
+test('a late answer about a superseded change does not hold Save or replace the current change', async ({ page, integration: f }) => {
+  await openEditor(page, f);
+  const calls = requests(page), save = editor(page).getByRole('button', { name: 'Save schedule' });
+  let answer!: () => void, first: string | undefined;
+  const late = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route('**/operations/*', async (route) => {
+    first ??= route.request().url();
+    if (route.request().url() === first) await late;
+    await route.fallback();
+  });
+  await editStart(page, '19:00');
+  await expect.poll(() => first).toBeTruthy();
+  await dispatchPending(f);
+  await page.locator('#panel-more [data-refresh]').click();
+  await expect(statusLine(page)).toContainText('Schedule change confirmed');
+  await editStart(page, '18:00');
+  await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
+  await dispatchPending(f);
+  await expect(editor(page).locator('[data-schedule-id=bedtime]')).toContainText('18:00');
+  await expect(statusLine(page)).toContainText('Schedule change confirmed');
+  await expect(page.locator('#refresh')).toBeEnabled();
+  await addButton(page).click();
+  await fillDraft(page);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/people', async (route) => { await held; await route.fallback(); });
+  const read = page.waitForResponse((response) => response.url() === first);
+  answer();
+  expect((await (await read).json()).state).toBe('conflict');
+  // Status reads are held: one started by that answer would keep Save disabled here, and the tap would go nowhere.
+  await page.evaluate(() => new Promise((resolve) => { setTimeout(resolve, 50); }));
+  await expect(page.locator('#notice')).not.toContainText('conflict');
+  await tap(page, save);
+  await expect(editor(page).getByLabel('Start')).toBeDisabled();
+  release();
+  await expect.poll(() => calls.attempts.length).toBe(3);
+  await expect(statusLine(page)).toContainText('Schedule change pending');
 });
 
 test('audit 2: the card reports pending, then confirmed only once it is, in view and with a reason', async ({ page, integration: f }) => {
