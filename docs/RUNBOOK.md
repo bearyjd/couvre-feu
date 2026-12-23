@@ -4,7 +4,7 @@ Operational reference for people running Couvre-feu. It links to the detailed ru
 
 ## Live rehearsal and pilot
 
-As of 2026-12-14 an uninstall/restoration rehearsal and then a permanent install have passed on the household router. No children are enrolled; scope acceptance and packet checks are pending ([ROADMAP live proof](ROADMAP.md#live-proof)). The installed release is older than `main` (release id changed in PR #245 and #249); upgrading means uninstall, fresh install, then scope acceptance from step 1. Only scope acceptance steps 1-3 and two key confinement probes passed on the installed release.
+Live status from operator records: on 2026-12-20 the release built from `main` at `21fc738` was permanently installed on the household router and passed, and scope acceptance steps 1 to 8 passed with one authorized device; step 9 (the log read) returned nothing and is unverified. Packet checks, a real child enrolment and pause/resume on a device are not done ([ROADMAP live proof](ROADMAP.md#live-proof)). This holds only while no later PR changes router release bytes; after one does, the installed release is older than `main`, and upgrading means uninstall, a fresh install and scope acceptance from step 1.
 
 | Task | Where |
 |---|---|
@@ -13,7 +13,7 @@ As of 2026-12-14 an uninstall/restoration rehearsal and then a permanent install
 | Ordered live gates and integration manifest | [integration-004](integration-004.md) |
 | SSH agent for the operator | [operator-ssh-agent](runbooks/operator-ssh-agent.md) |
 | Vendor platform admission | [vendor-platform-admission](runbooks/vendor-platform-admission.md) |
-| Service scope verbs acceptance (not yet run) | [live-scope-service-verbs](runbooks/live-scope-service-verbs.md) |
+| Service scope verbs acceptance (run once, step 9 unverified) | [live-scope-service-verbs](runbooks/live-scope-service-verbs.md) |
 
 Both tools run only as `python3 -I`, first `plan` (local, disclosed), then `execute ... --expect-plan-sha256 <HEX>` once. Keep the configuration, evidence and authorization record in a private directory outside the repository.
 
