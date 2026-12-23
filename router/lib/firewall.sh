@@ -197,8 +197,9 @@ cf_reference_guard() {
     cf_ref_exact=$(printf '%s\n' '-A prerouting_rule -i br-lan -m comment --comment cf:v1 -j cf_dns' | cf_normal_rules)
     printf '%s\n' "$cf_ref_lines" | cf_normal_rules | awk -v exact="$cf_ref_exact" '{for(i=1;i<NF;i++)if(($i=="-j"||$i=="-g")&&$(i+1)=="cf_dns"){if($0!=exact||++n>1)exit 1}}' || { cf_fail foreign_hook_collision;return 1; }
 }
+# $1: the schedule rows to compare with; default is what the policy wants now.
 cf_native_config_verify() {
-    cf_config_specs=$(cf_schedule_specs) || return 1
+    if [ "$#" = 1 ];then cf_config_specs=$1;else cf_config_specs=$(cf_schedule_specs) || return 1;fi
     cf_config_names=$(printf '%s\n' "$cf_config_specs" | awk -F '\t' 'NF{print $1}' | sort)
     cf_config_lines=$(cf_backend uci -q show firewall) || { cf_fail native_metadata_inspection_failed;return 1; }
     # Unknown persistent selectors can narrow the next reload even while the
@@ -225,17 +226,83 @@ cf_native_config_verify() {
 $cf_config_specs
 EOF
 }
-cf_native_apply() {
-    cf_specs=$(cf_schedule_specs) || return 1
-    cf_new_native=$(printf '%s\n' "$cf_specs" | sha256sum | awk '{print $1}')
+# True when the owned schedule sections already hold the wanted rows in $1: no write of the firewall file is needed.
+cf_native_current() {
+    cf_new_native=$(printf '%s\n' "$1" | sha256sum | awk '{print $1}')
     cf_old_native=
     if cf_safe_file "$CF_RUNTIME/firewall.snapshot";then cf_old_native=$(awk '/^SCHEDULE /{sub(/^SCHEDULE /,"");print}' "$CF_RUNTIME/firewall.snapshot" | sha256sum | awk '{print $1}');fi
     # Empty initial policy needs no UCI write or reload.
-    if [ "$cf_new_native" = "$cf_old_native" ] || { [ -z "$cf_specs" ] && [ -z "$cf_uci_sections" ]; };then
-        if cf_native_config_verify;then return 0;fi
+    if [ "$cf_new_native" = "$cf_old_native" ] || { [ -z "$1" ] && [ -z "$cf_uci_sections" ]; };then
+        if cf_native_config_verify "$1";then return 0;fi
         # Drift defeats the metadata shortcut and follows normal staged repair.
         CF_ERROR=
     fi
+    return 1
+}
+# Read-only: the installer's three shared files still have a journaled signature (sha256, mode, owner, group), as preflight in
+# install-common.sh requires. Only a positive mismatch is drift; an unusable journal is left to that strict check.
+cf_shared_files_match() {
+    for cf_sf_spec in 'etc/config/firewall etc_config_firewall' 'etc/sysupgrade.conf etc_sysupgrade.conf' 'etc/crontabs/root etc_crontabs_root';do
+        cf_sf_path=$CF_BASE/${cf_sf_spec% *};cf_sf_record=$CF_DIR/backup/${cf_sf_spec#* }
+        cf_safe_file "$cf_sf_record.before" && cf_safe_file "$cf_sf_record.after" || continue
+        cf_sf_now=absent
+        if [ -e "$cf_sf_path" ] || [ -L "$cf_sf_path" ];then
+            [ -f "$cf_sf_path" ] && [ ! -L "$cf_sf_path" ] || return 1
+            cf_sf_now=$(sha256sum "$cf_sf_path" | awk '{print $1}'):$(stat -c '%a:%u:%g' "$cf_sf_path")
+        fi
+        cf_sf_known=$(awk '{print}' "$cf_sf_record.before" "$cf_sf_record.after")
+        # An unfinished owned write of the firewall file: its journaled old and new signatures.
+        if [ "$cf_sf_record" = "$CF_DIR/backup/etc_config_firewall" ] && cf_safe_file "$CF_DIR/backup/firewall.transaction";then
+            cf_sf_known="$cf_sf_known
+$(awk '{print}' "$CF_DIR/backup/firewall.transaction")"
+        fi
+        printf '%s\n' "$cf_sf_known" | awk -v now="$cf_sf_now" '($0"")==(now""){yes=1}END{exit !yes}' || return 1
+    done
+}
+# Expiry and reload during shared-file drift: true only when the installed generation is proven to block everything the accepted
+# policy blocks now, so it can stay in force with no guard. It was built from this same policy and is unchanged in the kernel, so
+# only time can differ, and time changes a block in one place: an allowance that ended. Its blocks are installed behind an
+# xt_time gate (cf_gated_plan) that the kernel opens at `until`; the wall clock must have reached it, because after a backward
+# clock jump the latched expiry says "ended" while the kernel gate is closed again. A firewall reload may drop the five parent
+# hooks but not the generation: they are put back. Couvre-feu's own sections must be as last written; anything else is false.
+cf_installed_blocks_hold() {
+    [ ! -e "$CF_RUNTIME/firewall.cleanup" ] && [ ! -L "$CF_RUNTIME/firewall.cleanup" ] || return 1
+    cf_ownership_valid && cf_safe_file "$CF_RUNTIME/firewall.snapshot" && cf_safe_file "$CF_RUNTIME/confirmed" || return 1
+    [ "$(awk 'NR==1{print $2}' "$CF_RUNTIME/confirmed")" = "$CF_DIGEST" ] || return 1
+    cf_ih_active=$(cf_active_allowances | awk -F '\t' '{print $1}')
+    printf '%s\n' "$CF_POLICY" | awk -F '\t' -v active="$cf_ih_active" -v now="$CF_NOW_VALUE" 'BEGIN{n=split(active,a,"\n");for(i=1;i<=n;i++)on[a[i]]=1}$1=="U"&&!($2 in on)&&$3+0>now+0{exit 1}' || return 1
+    cf_native_config_verify "$(awk '/^SCHEDULE /{sub(/^SCHEDULE /,"");print}' "$CF_RUNTIME/firewall.snapshot")" || return 1
+    cf_ih_now=$(cf_snapshot) || return 1
+    cf_ih_now=$(printf '%s\n' "$cf_ih_now" | cf_snapshot_canon | awk '$1!="SCHEDULE"{print}')
+    [ "$cf_ih_now" = "$(cf_snapshot_canon "$CF_RUNTIME/firewall.snapshot" | awk '$1!="SCHEDULE"{print}')" ] || return 1
+    for cf_ih_f in 4 6;do cf_hook "$cf_ih_f" filter forwarding_rule cf_fwd && cf_hook "$cf_ih_f" filter input_rule cf_input || return 1;done
+    cf_hook 4 nat prerouting_rule cf_dns
+}
+# Runs after cf_preflight and before cf_transition_prepare, so before the policy is saved, a slot is staged or the guard is
+# attached. When the schedule sections must be rewritten but a shared file has drifted, firewall-prepare is certain to refuse,
+# and it would do so with the guard attached: every managed child cut off. Refuse here instead, with the installed rules in
+# force. The strict check in cf_native_apply stays: a file that changes after this point still ends fail-closed there.
+cf_shared_drift_gate() {
+    [ -e "$CF_DIR/backup/ready" ] || return 0
+    # An unfinished transition was already accepted; it keeps its own fail-closed recovery.
+    [ ! -e "$CF_RUNTIME/firewall.intent" ] && [ ! -L "$CF_RUNTIME/firewall.intent" ] || return 0
+    # Cheapest first: a router whose files match pays only for three signatures.
+    ! cf_shared_files_match || return 0
+    cf_dg_specs=$(cf_schedule_specs) || return 0
+    ! cf_native_current "$cf_dg_specs" || return 0
+    case ${cf_action-} in expire|apply-fw)
+        # Nothing new is being asked for: without the proof, keep the staged repair, which fails closed.
+        cf_installed_blocks_hold || { CF_ERROR=;return 0; }
+        # What a refused reconciliation still owes: latch expiry, release addresses now held by others, evict accelerated flows.
+        CF_UNION=$(cf_kids);CF_UNION_ADDRESSES=$CF_ADDRESS_DATA
+        cf_durable_record expiry "$CF_EXPIRY_NOW" && cf_release_reassigned && cf_flush_connections || return 1
+        CF_ERROR=shared_file_drift;cf_error_record;;
+    esac
+    cf_fail shared_file_drift
+}
+cf_native_apply() {
+    cf_specs=$(cf_schedule_specs) || return 1
+    ! cf_native_current "$cf_specs" || return 0
     cf_stage=$CF_RUNTIME/.uci.$$
     [ ! -e "$cf_stage" ] && [ ! -L "$cf_stage" ] || { cf_fail unsafe_staging;return 1; }
     mkdir -m 700 "$cf_stage" || return 1

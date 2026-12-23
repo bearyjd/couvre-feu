@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tests/fixtures'))
 from harness import run_owned_process
 
-SUITES = ('test-transition.py', 'test-rpc.py', 'test-core.py', 'test-fixture-process.py', 'test-penn-pilot.py', 'test-penn-pilot-leg2.py', 'test-penn-pilot-leg2-guards.py', 'test-scope-admin.py', 'test-inventory.py', 'test-router-admission-check.py')
+SUITES = ('test-transition.py', 'test-rpc.py', 'test-core.py', 'test-fixture-process.py', 'test-penn-pilot.py', 'test-penn-pilot-leg2.py', 'test-penn-pilot-leg2-guards.py', 'test-scope-admin.py', 'test-inventory.py', 'test-router-admission-check.py', 'test-shared-file-drift.py')
 # Fixed public source paths bind the plan to fixtures and the entire release.
 SOURCE_FILES = ('.github/workflows/ci.yml', 'tests/run.sh', 'tests/run-fixtures.py', 'tests/fixtures/harness.py', 'tests/fixtures/backend.py',
                 'tests/test-live-rehearsal.py', 'tests/fixtures/pinned_helper.py',
@@ -202,6 +202,23 @@ CASE_WEIGHTS = {
         'OutputBackpressureTests.test_rpc_status': 38,
         'ScopeRefusalTests.test_no_current_evidence': 32,
         'ScopeRefusalTests.test_mac_in_use_by_a_person_cannot_be_removed': 31,
+    },
+    'test-shared-file-drift.py': {  # developer host under load, not yet CI timings
+        'RefusalTests.test_plain_pause_and_resume_keep_working': 440,
+        'RefusalTests.test_device_and_child_changes': 407,
+        'RefusalTests.test_schedule_and_allowance_changes': 339,
+        'RaceTests.test_crash_before_the_save_then_drift_keeps_the_old_rules': 234,
+        'ExpiryTests.test_change_matching_the_installed_sections_passes_while_expiry_is_held': 200,
+        'RefusalTests.test_local_pause_that_ends_extra_time_and_local_sync': 179,
+        'RaceTests.test_crash_after_the_save_then_drift_fails_closed_and_recovers': 163,
+        'ExpiryTests.test_own_section_change_keeps_todays_guard_from_the_minute_job': 160,
+        'ExpiryTests.test_end_of_extra_time_reblocks_without_cutting_anyone_else_off': 158,
+        'RaceTests.test_file_changed_after_the_early_check_still_fails_closed': 157,
+        'RefusalTests.test_only_metadata_differs_or_file_is_missing': 145,
+        'ExpiryTests.test_restart_without_a_kernel_keeps_the_fail_closed_repair': 137,
+        'ExpiryTests.test_backward_clock_jump_after_a_held_expiry_fails_closed': 132,
+        'ExpiryTests.test_restart_with_nothing_to_rewrite_rebuilds_during_drift': 128,
+        'RefusalTests.test_scope_change_keeps_working_and_touches_no_rule': 110,
     },
     'test-transition.py': {
         'TransitionTests.test_all_switch_and_unguard_failures_remain_safe_and_retry': 306,

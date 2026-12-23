@@ -117,7 +117,7 @@ const PRE_WRITE_LITERAL = ['missing_dependencies', 'allowance_beyond_horizon', '
     'ssh_client_in_scope', 'ssh_client_overlap', 'ssh_client_unprotected',
     'foreign_chain_collision', 'foreign_schedule_collision', 'foreign_uci_pending_changes', 'incomplete_address_coverage', 'preflight_baseline_requires_installer',
     'transition_state_mismatch', 'uci_inspection_failed', 'unsafe_ownership_record',
-    'firewall_transition_incomplete', 'owned_rule_drift', 'incomplete_transition_address_coverage'];
+    'firewall_transition_incomplete', 'owned_rule_drift', 'incomplete_transition_address_coverage', 'shared_file_drift'];
 test('T8 S3: every pre-write refusal of our own apply is terminal, served as its own code, resolves the step and unblocks rebind; a later read changes nothing', async () => {
     for (const code of [...PRE_WRITE_LITERAL, 'policy_conflict']) {
         const f = world(true);

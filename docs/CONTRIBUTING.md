@@ -52,7 +52,7 @@ Host `sh -n` alone is not ash proof: `tests/run.sh` reports `PENDING` when BusyB
 
 **Service and web.** `npm ci && npm run typecheck && npm run test:service`, then `npx playwright install chromium && npm run test:web`. This is the CI `local-demo` job.
 
-**Router fixtures.** The ten sharded suites (`test-transition.py`, `test-rpc.py`, `test-core.py`, `test-fixture-process.py`, `test-penn-pilot.py`, `test-penn-pilot-leg2.py`, `test-penn-pilot-leg2-guards.py`, `test-scope-admin.py`, `test-inventory.py`, `test-router-admission-check.py`) include slow enforcement fixtures and the offline admission checker. CI splits each into 4 partitions, except `test-core.py`, `test-penn-pilot.py`, and `test-rpc.py` with 5 (43 shards), and proves every case ran. Mirror that locally instead of running `sh tests/run.sh` end to end:
+**Router fixtures.** The eleven sharded suites (`test-transition.py`, `test-rpc.py`, `test-core.py`, `test-fixture-process.py`, `test-penn-pilot.py`, `test-penn-pilot-leg2.py`, `test-penn-pilot-leg2-guards.py`, `test-scope-admin.py`, `test-inventory.py`, `test-router-admission-check.py`, `test-shared-file-drift.py`) include slow enforcement fixtures and the offline admission checker. CI splits each into 4 partitions, except `test-core.py`, `test-penn-pilot.py`, and `test-rpc.py` with 5 (47 shards), and proves every case ran. Mirror that locally instead of running `sh tests/run.sh` end to end:
 
 **Permanent-install preflight suite.** `tests/test-permanent-install.py` (fake-ssh fixtures for `tools/live/permanent-install.py`) is listed in `tests/run.sh --list-preflight-suites` and runs as its own `preflight_suites` matrix entry in `ci.yml` because it takes several minutes; keep both lists consistent.
 
@@ -65,7 +65,7 @@ python3 tests/run-fixtures.py --shard test-core.py --partition 0 --plan "$PRIVAT
 python3 tests/run-fixtures.py --verify-receipts "$PRIVATE_DIR/receipts" --plan "$PRIVATE_DIR/plan.json"
 ```
 
-`--shard` takes one of the ten suites (the `SUITES` tuple in `tests/run-fixtures.py`, which must match the `ci.yml` matrix) and `--partition` 0 to 3 (0 to 4 for `test-core.py`, `test-penn-pilot.py` and `test-rpc.py`). A lane that skips a case is a failure. Smaller suites (`test-install.py`, `test-no-dev-stdin.py`, `test-platform-integration.py`, `test-os-trust.py`, `test-client-probe.py`, `test-live-rehearsal.py`) run directly with `python3 tests/<name>.py`.
+`--shard` takes one of the eleven suites (the `SUITES` tuple in `tests/run-fixtures.py`, which must match the `ci.yml` matrix) and `--partition` 0 to 3 (0 to 4 for `test-core.py`, `test-penn-pilot.py` and `test-rpc.py`). A lane that skips a case is a failure. Smaller suites (`test-install.py`, `test-no-dev-stdin.py`, `test-platform-integration.py`, `test-os-trust.py`, `test-client-probe.py`, `test-live-rehearsal.py`) run directly with `python3 tests/<name>.py`.
 
 **TMPDIR.** Fixtures and the integration service require private roots. A path whose ancestors are symlinks or writable by other users (without the sticky bit, owned by root) is refused with `unsafe_private_ancestor`. Point `TMPDIR` at a directory under your home that only you can write, mode 0700, and keep evidence and manifests there, never in the repository.
 
