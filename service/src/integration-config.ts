@@ -17,6 +17,8 @@ import { parseInventoryUi } from './inventory-ui-config.ts';
 import type { InventoryUiConfig } from './inventory-ui-config.ts';
 import type { ContentFilterConfig } from './content-filter-config.ts';
 
+/** `requestsAtNight` lets `time_request_pending` push during quiet hours. Installation-wide: there is one shared topic and no per-parent subscription. Absent is off. */
+export interface PushSetting {enabled: boolean; requestsAtNight?: boolean}
 export type TimeRequestMode = 'off' | 'owner' | 'parents';
 /** The mode of a config's timeRequests setting; absent is off, and the legacy {enabled} form maps true to 'parents'. */
 export function timeRequestMode(setting: unknown): TimeRequestMode {
@@ -35,7 +37,7 @@ export interface IntegrationManifest {
     /** Audit log of parent actions; absent is off. */
     auditLog?: {enabled: boolean};
     /** Content-free admin push through ntfy (topic and token come from the environment, see push-sender.ts); absent is off. */
-    push?: {enabled: boolean};
+    push?: PushSetting;
     /** Weekly counts-only digest, sent through push (so it needs push.enabled); absent is off. */
     digest?: {enabled: boolean};
     digestPreview?: {enabled: boolean};
@@ -199,9 +201,9 @@ export function integrationConfig(path: string): IntegrationConfig {
     }
     let push: IntegrationManifest['push'];
     if (m.push !== undefined) {
-        const settings = object(m.push, ['enabled']);
-        if (typeof settings.enabled !== 'boolean') bad('invalid_push');
-        push = {enabled: settings.enabled as boolean};
+        const settings = object(m.push, ['enabled'], ['requestsAtNight']);
+        if (typeof settings.enabled !== 'boolean' || (settings.requestsAtNight !== undefined && typeof settings.requestsAtNight !== 'boolean')) bad('invalid_push');
+        push = {enabled: settings.enabled as boolean, ...(settings.requestsAtNight === undefined ? {} : {requestsAtNight: settings.requestsAtNight as boolean})};
     }
     let digest: IntegrationManifest['digest'];
     if (m.digest !== undefined) {

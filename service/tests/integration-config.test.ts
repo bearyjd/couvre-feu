@@ -74,6 +74,8 @@ test('private manifest validates explicit real bindings, pinned public keys and 
         // push and digest (B7): absent is OFF; strict {enabled: boolean}; the digest is delivered by push, so it needs push on.
         assert.equal(c.push, undefined); assert.equal(c.digest, undefined);
         for (const enabled of [true, false]) { save({...manifest, push: {enabled}}); assert.deepEqual(integrationConfig(path).push, {enabled}); }
+        for (const requestsAtNight of [true, false]) { save({...manifest, push: {enabled: true, requestsAtNight}}); assert.deepEqual(integrationConfig(path).push, {enabled: true, requestsAtNight}); }
+        for (const push of [{requestsAtNight: true}, {enabled: true, requestsAtNight: 'true'}, {enabled: true, requestsAtNight: null}, {enabled: true, requestsAtNight: ['operator']}, {enabled: true, nightAccounts: ['operator']}]) { save({...manifest, push}); assert.throws(() => integrationConfig(path)); }
         for (const push of [{enabled: 'true'}, {enabled: 1}, {}, {enabled: true, topic: 'x'}, true, null, []]) { save({...manifest, push}); assert.throws(() => integrationConfig(path)); }
         for (const digest of [{enabled: 'true'}, {}, {enabled: true, day: 1}, null]) { save({...manifest, push: {enabled: true}, digest}); assert.throws(() => integrationConfig(path)); }
         save({...manifest, digest: {enabled: true}}); assert.throws(() => integrationConfig(path), /digest_requires_push/);

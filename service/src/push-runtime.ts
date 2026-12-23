@@ -9,12 +9,21 @@ import type { BlockedWeek } from './digest-blocked.ts';
 export const NOTIFY_POLL_MS = 60000;
 /** Shutdown waits for a pass in flight at most this long (the service unit allows 30 s to stop). */
 export const STOP_WAIT_MS = 2000;
-/** Low-urgency alert kinds held during quiet hours (21:00 to 07:00 New York, owner decision D3). Every other kind, including any added later, is urgent and pushes at any hour. */
-export const HELD_KINDS = ['time_request_pending', 'repeated_blocked_attempts'] as const;
+/**
+ * Low-urgency alert kinds held during quiet hours (21:00 to 07:00 New York, owner decision D3), each with its own mark in notify_state. Every other kind,
+ * including any added later, is urgent and pushes at any hour. The kind-to-mark map never depends on an option: push.requestsAtNight only changes WHEN
+ * a request is released, so changing it across a restart can neither skip nor repeat an alert.
+ */
+const HOLDABLE = [{kind: 'time_request_pending', mark: 'alert_request_push_id'}, {kind: 'repeated_blocked_attempts', mark: 'alert_held_push_id'}] as const;
+type HoldableKind = typeof HOLDABLE[number]['kind'];
+/** The kinds held during quiet hours under these options. push.requestsAtNight (owner decision RD1) is installation-wide: one shared topic, no per-parent choice. */
+export function heldKinds(push?: {requestsAtNight?: boolean}): HoldableKind[] {
+    return HOLDABLE.map(h => h.kind).filter(kind => kind !== 'time_request_pending' || push?.requestsAtNight !== true);
+}
 // The held test uses only the immutable `kind`. A kind may be held only if its severity never rises while the alert is open: a severity-based
-// split (filter_drift can go info -> warning on the same id) would let a row fall between the two watermarks. See docs/service-contract.md.
-const HELD_SQL = HELD_KINDS.map(k => `'${k}'`).join(',');
-const IS_HELD = `kind IN (${HELD_SQL})`;
+// split (filter_drift can go info -> warning on the same id) would let a row fall between the watermarks. See docs/service-contract.md.
+const kindIn = (kinds: readonly HoldableKind[]) => `kind IN (${kinds.map(k => `'${k}'`).join(',')})`;
+const URGENT = `NOT ${kindIn(HOLDABLE.map(h => h.kind))}`;
 type Db = Pick<IntegrationStore, 'run' | 'get'>;
 const UPSERT = 'INSERT INTO notify_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value';
 
@@ -79,17 +88,20 @@ export function startNotifications(config: IntegrationConfig, store: Db, deps: N
 function begin(config: IntegrationConfig, store: Db, deps: NotificationDeps, log: (line: string) => unknown): Notifications {
     const push = new NtfyPush(ntfySettings(deps.env ?? process.env), config.origin, {...deps.options, log});
     const now = deps.now ?? (() => Math.floor(Date.now() / 1000)), slotOf = deps.slot ?? latestDigestSlot, digestOn = config.digest?.enabled === true, blockedOn = digestOn && config.contentFilter !== undefined && config.contentFilter.mode !== 'off' && config.contentFilter.counts?.enabled === true;
-    const alerts = stateStore(store, 'alert_push_id'), held = stateStore(store, 'alert_held_push_id'), digest = digestOn ? stateStore(store, 'digest_slot') : null;
+    const alerts = stateStore(store, 'alert_push_id'), digest = digestOn ? stateStore(store, 'digest_slot') : null;
     // First enable starts from now: no backlog of old alerts and no catch-up digest for the week before. (Turning push or digest off and on again later keeps the old marks, so it sends one backlog push and one catch-up digest.)
     if (!alerts.exists()) alerts.write(store.get<{m: number}>('SELECT COALESCE(MAX(id),0) m FROM parent_alerts')!.m);
-    // Upgrade: installs that predate the held mark start it where the urgent mark is, so the old backlog is not replayed.
-    if (!held.exists()) held.write(alerts.read());
+    // Upgrade: installs that predate the held mark start it where the urgent mark is, so the old backlog is not replayed. The held mark once covered
+    // requests too, so a missing request mark starts where the held one is.
+    const heldMark = stateStore(store, 'alert_held_push_id'), requestMark = stateStore(store, 'alert_request_push_id');
+    if (!heldMark.exists()) heldMark.write(alerts.read());
+    if (!requestMark.exists()) requestMark.write(heldMark.read());
+    const heldNow = heldKinds(config.push);
+    // `pushed` is the newest alert of the kind this process has pushed. It is remembered apart from the stored mark, so a mark that cannot be written
+    // does not repeat the push on every pass. Lost on restart, where the alert is pushed once more (delivery is at least once).
+    const lanes = HOLDABLE.map(({kind, mark}) => ({where: kindIn([kind]), mark: stateStore(store, mark), atNight: !heldNow.includes(kind), pushed: 0, logged: 0, release: null as number | null}));
     if (digest && !digest.exists()) digest.write(slotOf(now()));
-    const top = (last: number, held: boolean) => store.get<{m: number | null}>(`SELECT MAX(id) m FROM parent_alerts WHERE id > ? AND state='open' AND ${held ? '' : 'NOT '}${IS_HELD}`, last)!.m;
-    const heldLogged = {top: 0};
-    // The newest held alert this process has pushed. It is remembered apart from the stored mark, so a mark that cannot be written
-    // does not repeat the push on every pass. Lost on restart, where the held alert is pushed once more (delivery is at least once).
-    let heldPushed = 0;
+    const top = (last: number, where: string) => store.get<{m: number | null}>(`SELECT MAX(id) m FROM parent_alerts WHERE id > ? AND state='open' AND ${where}`, last)!.m;
     // Display only, so a failure here is logged and swallowed: it must never stop or repeat a send or touch a mark. A send cut off by shutdown is not a failure.
     const record = (kind: keyof LastOutcomes, result: PushResult): PushResult => {
         if (result.ok || (result.reason !== 'aborted' && result.reason !== 'not_sent')) {
@@ -97,24 +109,27 @@ function begin(config: IntegrationConfig, store: Db, deps: NotificationDeps, log
         }
         return result;
     };
-    // Two marks over disjoint kind sets, so neither can pass an alert it has not pushed. Held kinds are looked at only outside quiet hours; one push covers whatever is pending.
+    // One mark for the urgent kinds and one per holdable kind, over disjoint kind sets, so none can pass an alert it has not pushed. A held kind is released only outside quiet hours; one push covers whatever is releasable.
     const alertPass = async () => {
-        const urgentTop = top(alerts.read(), false);
+        const urgentTop = top(alerts.read(), URGENT);
         // The held side must never block an urgent push: if the quiet-hours check or the held query throws, nothing is released this pass
         // (the held mark does not move, so the alert is looked at again next pass) and the urgent push below still goes out.
-        let releasable: number | null = null;
-        // Save a mark that could not be written after its push. A failure here only means it is tried again next pass.
-        try { if (heldPushed > held.read()) held.write(heldPushed); } catch { log('push_held_mark_unsaved\n'); }
-        try {
-            const quiet = inQuietHours(now()), heldTop = top(Math.max(held.read(), heldPushed), true);
-            releasable = quiet ? null : heldTop;
-            if (quiet && heldTop !== null && heldLogged.top !== heldTop) { heldLogged.top = heldTop; log('push_alert_held quiet_hours\n'); }
-        } catch { log('push_held_pass_failed\n'); }
-        if (urgentTop === null && releasable === null) return;
+        for (const lane of lanes) {
+            lane.release = null;
+            // Save a mark that could not be written after its push. A failure here only means it is tried again next pass.
+            try { if (lane.pushed > lane.mark.read()) lane.mark.write(lane.pushed); } catch { log('push_held_mark_unsaved\n'); }
+            try {
+                const quiet = !lane.atNight && inQuietHours(now()), newest = top(Math.max(lane.mark.read(), lane.pushed), lane.where);
+                lane.release = quiet ? null : newest;
+                if (quiet && newest !== null && lane.logged !== newest) { lane.logged = newest; log('push_alert_held quiet_hours\n'); }
+            } catch { log('push_held_pass_failed\n'); }
+        }
+        const released = lanes.filter(lane => lane.release !== null);
+        if (urgentTop === null && released.length === 0) return;
         if (!record('alert', await push.send({kind: 'alert'}, shutdown.signal)).ok) return;
-        if (releasable !== null) heldPushed = releasable;
+        for (const lane of released) lane.pushed = lane.release!;
         if (urgentTop !== null) alerts.write(urgentTop);
-        if (releasable !== null) held.write(releasable);
+        for (const lane of released) lane.mark.write(lane.release!);
     };
     const deferralLogged = {slot: 0};
     let flight: Promise<void> | null = null;

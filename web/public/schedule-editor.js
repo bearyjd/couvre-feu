@@ -72,6 +72,33 @@ export function actionVerb(action) {
   return ({ pause: 'Pause', resume: 'Resume', schedule_create: 'Schedule addition', schedule_update: 'Schedule change', schedule_delete: 'Schedule removal', enroll: 'Device addition', unenroll: 'Device removal', pause_all: 'Block all', resume_all: 'Unblock all', move: 'Move', allow: 'Extra time' })[action] ?? 'Change';
 }
 
+const NOT_CONFIRMED = 'Status is not confirmed. Refresh.';
+const MAX_ALLOWANCE_SECONDS = 3600;
+const END_PAUSE_SECONDS = 900;
+/** A change that may still be on its way: pending, or sent with an outcome nobody knows. A confirmed one the router no longer vouches for is not. */
+const unsettledChange = (operation) => operation?.state === 'pending' || operation?.state === 'unknown' && operation.confirmedAt === null;
+/**
+ * Positive evidence in GET /people that a change is in progress, else null. A null revisionToken alone is not evidence: an unconfirmed
+ * router empties it too, but always leaves a visible child that is not healthy.
+ */
+export function changeInProgress(people) {
+  const visible = people?.people ?? [], open = visible.map((entry) => entry.latestOperation).filter(unsettledChange);
+  if (open.length) return { unknown: open.every((operation) => operation.state === 'unknown') };
+  const hidden = people?.source === 'real-router-integration' && people.revisionToken === null && visible.length > 0 &&
+    visible.every((entry) => entry.observationHealth === 'healthy') && !people.errors?.length;
+  return hidden ? { unknown: false } : null;
+}
+
+/** An epoch in the router timezone, e.g. "21:15 on 2026-01-05 (America/New_York)"; UTC when that timezone is missing or unknown here. */
+function zonedTime(epoch, timeZone) {
+  const format = (zone) => {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(new Date(epoch * 1000)).map(({ type, value }) => [type, value]));
+    return `${parts.hour}:${parts.minute} on ${parts.year}-${parts.month}-${parts.day} (${zone})`;
+  };
+  try { return format(timeZone || 'UTC'); } catch { return format('UTC'); }
+}
+
 const SERVER_FIELD = {
   invalid_id: 'id', schedule_id_exists: 'id', invalid_weekday: 'weekdays', empty_weekdays: 'weekdays', duplicate_value: 'weekdays', array_limit: 'weekdays',
   invalid_clock: 'start', empty_schedule: 'form', expanded_schedule_limit: 'form', invalid_schedule_kind: 'kind',
@@ -121,14 +148,22 @@ const describe = (schedule) => `${orderedDays(schedule.weekdays).join(', ')} · 
 export function createScheduleEditor(deps) {
   const { root, state } = deps;
   let view = { open: null, confirm: null, submitted: false, serverErrors: {} };
-  let lastKey = '';
-  let active = null;
+  let skeleton = '';
+  let active = null, ending = false;
+  // Where focus goes once the control that had it is gone or disabled: { person, keys, reveal, quiet }.
+  let returnTo = null;
+  let forms = 0;
+  const painted = new WeakMap();
+  const notes = new Map(); // person id -> what this page last said about an action on that child
+  const watched = new Map(); // person id -> the operation seen unsettled here, so its result is reported and older ones are not
 
   const editable = () => (state.people?.people ?? []).filter((person) => person.schedulesEditable === true && Array.isArray(person.schedules));
   const integration = () => state.people?.source === 'real-router-integration';
   const kindEditable = (entry) => integration() && entry?.recurringFocusEditable === true;
   const maxSchedules = () => integration() ? MAX_INTEGRATION_WINDOWS : MAX_SCHEDULES;
   const person = (id) => editable().find((entry) => entry.id === id);
+  const keyed = (key) => root.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+  const cardOf = (id) => root.querySelector(`[data-schedule-person="${CSS.escape(id)}"]`);
   const reset = () => { view = { open: null, confirm: null, submitted: false, serverErrors: {} }; };
   const context = () => {
     const entry = person(view.open.person);
@@ -141,45 +176,43 @@ export function createScheduleEditor(deps) {
     return '';
   }
 
-  function formMarkup(entry, enabled) {
+  function formMarkup(entry) {
     const { mode, draft } = view.open, key = escape(entry.id), title = mode === 'edit' ? `Edit ${escape(view.open.originalId)}` : `Add a schedule for ${escape(entry.name)}`;
-    const locked = active ? 'disabled' : '';
-    const atLimit = entry.schedules.length >= maxSchedules();
     const chooser = mode === 'create' ? `<div class="schedule-field">
         <label for="sched-template-${key}">Age band (optional)</label>
-        <select id="sched-template-${key}" data-template data-focus-key="template" aria-describedby="sched-template-help-${key}" ${locked || atLimit ? 'disabled' : ''}>
+        <select id="sched-template-${key}" data-template data-focus-key="template" aria-describedby="sched-template-help-${key}">
           <option value="">Choose a starting point</option>
           ${BANDS.flatMap((band) => PARTS.map((part) => `<option value="${band}:${part}" ${view.open.template === `${band}:${part}` ? 'selected' : ''}>${BAND_LABELS[band]}, ${PART_LABELS[part]}</option>`)).join('')}
         </select>
         <p class="field-help" id="sched-template-help-${key}">Starting point: edit before saving. Unverified on this router.</p>
         <p class="field-help" data-template-note aria-live="polite"></p>
       </div>` : '';
-    const day = (name) => `<label class="day-choice"><input type="checkbox" data-field="day" value="${name}" ${draft.weekdays.includes(name) ? 'checked' : ''} data-focus-key="day-${name}" ${locked}> ${name}</label>`;
+    const day = (name) => `<label class="day-choice"><input type="checkbox" data-field="day" value="${name}" ${draft.weekdays.includes(name) ? 'checked' : ''} data-focus-key="day-${name}" aria-describedby="sched-days-error-${key}"> ${name}</label>`;
     return `<form class="schedule-form" data-schedule-form novalidate aria-labelledby="sched-form-title-${key}">
       <h4 id="sched-form-title-${key}">${title}</h4>
       ${chooser}
-      <div class="schedule-field"><label for="sched-id-${key}">Name</label><input id="sched-id-${key}" data-field="id" data-focus-key="id" value="${escape(draft.id)}" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" ${mode === 'edit' ? 'readonly' : ''} ${locked} aria-describedby="sched-id-help-${key} sched-id-error-${key}">
+      <div class="schedule-field"><label for="sched-id-${key}">Name</label><input id="sched-id-${key}" data-field="id" data-focus-key="id" value="${escape(draft.id)}" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" ${mode === 'edit' ? 'readonly' : ''} aria-describedby="sched-id-help-${key} sched-id-error-${key}">
         <p class="field-help" id="sched-id-help-${key}">Lowercase letters, digits and underscores; starts with a letter.</p><p class="field-error" data-error="id" id="sched-id-error-${key}"></p></div>
       ${view.open.kindEditable && kindEditable(entry) ? `<div class="schedule-field">
         <label for="sched-kind-${key}">Schedule type</label>
-        <select id="sched-kind-${key}" data-field="kind" data-focus-key="kind" aria-describedby="sched-kind-error-${key}" ${locked}>
+        <select id="sched-kind-${key}" data-field="kind" data-focus-key="kind" aria-describedby="sched-kind-error-${key}">
           ${Object.entries(KIND_LABELS).map(([kind, label]) => `<option value="${kind}" ${kind === draft.kind ? 'selected' : ''}>${label}</option>`).join('')}
         </select>
         <p class="field-error" data-error="kind" id="sched-kind-error-${key}"></p>
       </div>` : ''}
-      <fieldset class="schedule-days"><legend>Days</legend><div class="day-row">${DAYS.map(day).join('')}</div><p class="field-error" data-error="weekdays"></p></fieldset>
+      <fieldset class="schedule-days"><legend>Days</legend><div class="day-row">${DAYS.map(day).join('')}</div><p class="field-error" data-error="weekdays" id="sched-days-error-${key}"></p></fieldset>
       <div class="time-row">
-        <div class="schedule-field"><label for="sched-start-${key}">Start</label><input id="sched-start-${key}" type="time" step="60" data-field="start" data-focus-key="start" value="${escape(draft.start)}" ${locked} required><p class="field-error" data-error="start"></p></div>
-        <div class="schedule-field"><label for="sched-stop-${key}">Stop</label><input id="sched-stop-${key}" type="time" step="60" data-field="stop" data-focus-key="stop" value="${escape(draft.stop)}" ${locked} required><p class="field-error" data-error="stop"></p></div>
+        <div class="schedule-field"><label for="sched-start-${key}">Start</label><input id="sched-start-${key}" type="time" step="60" data-field="start" data-focus-key="start" value="${escape(draft.start)}" required aria-describedby="sched-start-error-${key}"><p class="field-error" data-error="start" id="sched-start-error-${key}"></p></div>
+        <div class="schedule-field"><label for="sched-stop-${key}">Stop</label><input id="sched-stop-${key}" type="time" step="60" data-field="stop" data-focus-key="stop" value="${escape(draft.stop)}" required aria-describedby="sched-stop-error-${key}"><p class="field-error" data-error="stop" id="sched-stop-error-${key}"></p></div>
       </div>
       <div class="schedule-preview" data-preview aria-live="polite"></div>
       <p class="field-error form-error" data-error="form" role="alert"></p>
-      <div class="schedule-buttons"><button class="button primary" type="submit" data-sched-submit ${enabled ? '' : 'disabled'}>Save schedule</button><button class="button secondary" type="button" data-sched-action="cancel" ${active?.posting ? 'disabled' : ''}>Cancel</button></div>
+      <div class="schedule-buttons"><button class="button primary" type="submit" data-sched-submit data-focus-key="submit">Save schedule</button><button class="button secondary" type="button" data-sched-action="cancel" data-focus-key="cancel">Cancel</button></div>
     </form>`;
   }
 
   function allowanceStatus(entry) {
-    const status = { available: false, skipAvailable: false, until: null };
+    const status = { current: false, available: false, skipAvailable: false, until: null };
     const basis = state.scheduleClockBasis, observedAt = state.people?.observedAt;
     if (!integration() || !basis || !entry.schedules.length || state.offline || state.localUnknown || state.needsRefresh ||
         entry.observationHealth !== 'healthy' || !Number.isSafeInteger(observedAt)) return status;
@@ -191,6 +224,7 @@ export function createScheduleEditor(deps) {
     if (entry.scheduleWitness !== 'owner-reviewed-clock' || !Number.isSafeInteger(checkedAt) || !Number.isSafeInteger(validUntil) ||
         Math.abs(basis.wall - checkedAt) > 1 || validUntil <= claimNow ||
         validUntil > checkedAt + MAX_SCHEDULE_CLAIM_SECONDS) return status;
+    status.current = true;
     const until = entry.allowance?.until;
     if (Number.isSafeInteger(until) && until > claimNow && until * 1000 <= 8.64e15) status.until = until;
     const allowanceDeadline = entry.scheduleAllowanceValidUntil;
@@ -204,60 +238,203 @@ export function createScheduleEditor(deps) {
     return mode === 'skip' ? status.skipAvailable : status.available;
   }
 
-  function allowanceMarkup(entry, { available, skipAvailable, until }, enabled) {
-    if (!integration() || !entry.schedules.length) return '';
-    const key = escape(entry.id);
-    const disabled = enabled && !view.open && !view.confirm ? '' : 'disabled';
-    const deadline = until === null ? null : new Date(until * 1000).toISOString();
-    return `<div class="schedule-buttons" role="group" aria-label="Schedule allowances for ${escape(entry.name)}">
-      ${EXTRA_MINUTES.map(minutes => `<button class="button secondary" type="button" data-sched-action="extra" data-person-id="${key}" data-minutes="${minutes}" data-focus-key="extra-${key}-${minutes}" ${available ? disabled : 'disabled'}>Add ${minutes} minutes of extra time</button>`).join('')}
-      <button class="button secondary" type="button" data-sched-action="skip" data-person-id="${key}" data-focus-key="skip-${key}" ${skipAvailable ? disabled : 'disabled'}>Skip tonight</button>
-    </div>
-    <p class="fine-print">Skip tonight covers an active schedule for up to 60 minutes. It may end before the schedule does.</p>
-    ${deadline ? `<p class="fine-print">Router reported extra time until <time datetime="${deadline}">${deadline.slice(11, 16)} UTC on ${deadline.slice(0, 10)}</time>.</p>` : ''}`;
+  /** The End control is offered only for a live allowance over an active window with no manual pause underneath: a pause replaces an existing one. */
+  function endOffered(entry) {
+    const { until, available } = allowanceStatus(entry);
+    return until !== null && available;
   }
 
-  function cardMarkup(entry, enabled, allowance) {
+  /** What holds back a change right now, said only on evidence in the last status; '' when nothing does. */
+  function holdReason(entry) {
+    if (state.offline) return NOT_CONFIRMED;
+    const progress = changeInProgress(state.people);
+    if (progress) return `${unsettledChange(entry?.latestOperation) ? 'A' : 'Another'} change is in progress${progress.unknown ? ', outcome unknown' : ''}.`;
+    return state.needsRefresh || state.localUnknown || typeof state.people?.revisionToken !== 'string' ? NOT_CONFIRMED : '';
+  }
+
+  /** One line on why Extra time or Skip tonight is unavailable. An unconfirmed router empties the fields read here, so that is ruled out first. */
+  function allowanceReason(entry, status) {
+    if (active || ending) return '';
+    const hold = holdReason(entry);
+    if (hold) return hold === NOT_CONFIRMED ? hold : `${hold} Extra time and Skip tonight wait until it settles.`;
+    if (entry.observationHealth !== 'healthy') return NOT_CONFIRMED;
+    const pause = entry.manualPause;
+    if (pause && (pause.until === 0 || pause.until > state.people.observedAt)) return 'This child is paused, so Extra time and Skip tonight are unavailable. The pause can be ended on Home.';
+    if (!entry.devices.length) return 'This child has no device, so Extra time and Skip tonight are unavailable.';
+    if (entry.scheduleWitness === 'unverified') return 'The router clock is not verified, so Extra time and Skip tonight are unavailable.';
+    if (!status.current) return NOT_CONFIRMED;
+    if (!status.available) {
+      return entry.scheduleAllowanceValidUntil === null && entry.scheduleBlocked === false
+        ? 'No schedule window is active now, so there is nothing for Extra time or Skip tonight to lift.' : NOT_CONFIRMED;
+    }
+    if (view.open || view.confirm) return 'Close the open form or confirmation to use Extra time or Skip tonight.';
+    if (!status.skipAvailable) {
+      return status.until !== null && status.until > state.people.observedAt + MAX_ALLOWANCE_SECONDS + 60
+        ? 'Skip tonight is unavailable: the 60 minute limit is already reached.' : 'Skip tonight is unavailable right now.';
+    }
+    return '';
+  }
+
+  function say(personId, text, { error = false, live = false, progress = false, quiet = false } = {}) {
+    if (!quiet) deps.announce(text, error);
+    // A text about the present state holds only for the status it was read from; any other until a newer change or action for this child.
+    notes.set(personId, { text, error, progress, people: live || state.needsRefresh ? state.people : null, operation: person(personId)?.latestOperation?.id ?? null });
+  }
+
+  /** Editing the draft answers a refusal of the values it held. */
+  const dropRefusal = (personId) => { if (notes.get(personId)?.people === null) notes.delete(personId); };
+
+  function operationStatus(entry) {
+    const operation = entry.latestOperation;
+    if (!operation) return '';
+    if (unsettledChange(operation)) {
+      watched.set(entry.id, operation.id);
+      return state.offline ? NOT_CONFIRMED : deps.operationText(operation);
+    }
+    if (watched.get(entry.id) !== operation.id) return '';
+    // Once confirmed, a change can stop being vouched for (unknown) or be followed by a newer revision (conflict): neither is its result.
+    if (operation.confirmedAt !== null && operation.state !== 'confirmed') return operation.state === 'unknown' ? NOT_CONFIRMED : '';
+    if (operation.state === 'confirmed' && (state.offline || state.needsRefresh || state.localUnknown)) return NOT_CONFIRMED;
+    return deps.operationText(operation);
+  }
+
+  function cardStatus(entry) {
+    const note = notes.get(entry.id);
+    if (note && (note.people === null || note.people === state.people) && note.operation === (entry.latestOperation?.id ?? null)) return note;
+    notes.delete(entry.id);
+    const own = operationStatus(entry);
+    const hold = view.open?.person === entry.id && !active && !unsettledChange(entry.latestOperation) ? holdReason(entry) : '';
+    const text = [own, hold && hold !== own ? `${hold} Save waits; you can keep editing.` : ''].filter(Boolean).join(' ');
+    return { text, error: !state.offline && ['failed', 'unknown', 'conflict'].includes(entry.latestOperation?.state) && Boolean(own) };
+  }
+
+  function allowanceMarkup(entry) {
+    const key = escape(entry.id);
+    return `<div class="schedule-buttons" role="group" aria-label="Schedule allowances for ${escape(entry.name)}" aria-describedby="sched-why-${key}">
+      ${EXTRA_MINUTES.map(minutes => `<button class="button secondary" type="button" data-sched-action="extra" data-person-id="${key}" data-minutes="${minutes}" data-focus-key="extra-${key}-${minutes}">Add ${minutes} minutes of extra time</button>`).join('')}
+      <button class="button secondary" type="button" data-sched-action="skip" data-person-id="${key}" data-focus-key="skip-${key}">Skip tonight</button>
+    </div>
+    <p class="fine-print" id="sched-why-${key}" data-allowance-reason></p>
+    <p class="fine-print">Skip tonight covers an active schedule for up to 60 minutes. It may end before the schedule does.</p>`;
+  }
+
+  function runningMarkup(entry, { until, available }) {
+    if (until === null) return '';
     const key = escape(entry.id), name = escape(entry.name);
-    const atIntegrationLimit = integration() && entry.schedules.length >= MAX_INTEGRATION_WINDOWS;
+    return `<p class="fine-print">Router reported extra time until <time datetime="${new Date(until * 1000).toISOString()}">${escape(zonedTime(until, entry.scheduleTimezone))}</time>.</p>
+      ${available ? `<p class="fine-print" id="sched-end-help-${key}">End extra time pauses ${name} for 15 minutes, even if the window ends sooner. After that the schedule applies again.</p>
+      <div class="schedule-buttons"><button class="button secondary" type="button" data-sched-action="end" data-person-id="${key}" data-focus-key="end-${key}" aria-label="End extra time for ${name}" aria-describedby="sched-end-help-${key}">End extra time</button></div>` : ''}`;
+  }
+
+  function clockMarkup(entry) {
     const clock = integration() && entry.schedules.length ? [
       entry.scheduleTimezone && `Configured router timezone: ${escape(entry.scheduleTimezone)}.`,
       entry.scheduleWitness === 'unverified' && 'Router clock unverified.',
     ].filter(Boolean).join(' ') : '';
-    const open = view.open?.person === entry.id, confirming = view.confirm?.person === entry.id;
+    return clock ? `<p class="fine-print">${clock}</p>` : '';
+  }
+
+  function listMarkup(entry) {
+    const key = escape(entry.id), name = escape(entry.name);
     const items = entry.schedules.map((schedule) => {
       const id = escape(schedule.id);
       const label = kindEditable(entry) && validKind(schedule.kind)
         ? `<span data-schedule-kind="${schedule.kind}">${KIND_LABELS[schedule.kind]}</span>` : '';
       return `<li class="schedule-item" data-schedule-id="${id}"><div class="schedule-summary"><strong>${id}</strong>${label}<span>${escape(describe(schedule))}</span>
-        <details><summary>Each window</summary><ul class="window-list">${previewWindows(schedule.weekdays, schedule.start, schedule.stop).map((line) => `<li>${escape(line)}</li>`).join('')}</ul></details></div>
-        <div class="schedule-actions"><button class="button secondary" type="button" data-sched-action="edit" data-person-id="${key}" data-schedule="${id}" aria-label="Edit schedule ${id} for ${name}" ${enabled ? '' : 'disabled'}>Edit</button>
-        <button class="button secondary" type="button" data-sched-action="delete" data-person-id="${key}" data-schedule="${id}" aria-label="Delete schedule ${id} for ${name}" ${enabled ? '' : 'disabled'}>Delete</button></div></li>`;
+        <details data-windows="${id}"><summary data-focus-key="windows-${key}-${id}">Each window</summary><ul class="window-list">${previewWindows(schedule.weekdays, schedule.start, schedule.stop).map((line) => `<li>${escape(line)}</li>`).join('')}</ul></details></div>
+        <div class="schedule-actions"><button class="button secondary" type="button" data-sched-action="edit" data-person-id="${key}" data-schedule="${id}" data-focus-key="edit-${key}-${id}" aria-label="Edit schedule ${id} for ${name}">Edit</button>
+        <button class="button secondary" type="button" data-sched-action="delete" data-person-id="${key}" data-schedule="${id}" data-focus-key="delete-${key}-${id}" aria-label="Delete schedule ${id} for ${name}">Delete</button></div></li>`;
     }).join('');
-    const confirm = confirming ? `<div class="schedule-confirm" role="group" aria-label="Confirm deletion"><p>Delete schedule <strong>${escape(view.confirm.id)}</strong> for ${name}? Access stays blocked only by the windows that remain.</p>
-      <div class="schedule-buttons"><button class="button primary" type="button" data-sched-action="confirm-delete" data-focus-key="confirm-delete" ${enabled ? '' : 'disabled'}>Confirm delete ${escape(view.confirm.id)}</button><button class="button secondary" type="button" data-sched-action="cancel-delete" ${active?.posting ? 'disabled' : ''}>Keep it</button></div></div>` : '';
+    return entry.schedules.length ? `<ul class="schedule-list" aria-label="Schedules for ${name}">${items}</ul>` : '<p class="fine-print">No weekly schedule windows.</p>';
+  }
+
+  function confirmMarkup(entry) {
+    return `<div class="schedule-confirm" role="group" aria-label="Confirm deletion"><p>Delete schedule <strong>${escape(view.confirm.id)}</strong> for ${escape(entry.name)}? Access stays blocked only by the windows that remain.</p>
+      <div class="schedule-buttons"><button class="button primary" type="button" data-sched-action="confirm-delete" data-focus-key="confirm-delete">Confirm delete ${escape(view.confirm.id)}</button><button class="button secondary" type="button" data-sched-action="cancel-delete" data-focus-key="cancel-delete">Keep it</button></div></div>`;
+  }
+
+  /** The parts of a card are drawn separately, so new status text or a new window never replaces an open form. */
+  function cardMarkup(entry) {
+    const key = escape(entry.id);
     return `<article class="schedule-card" data-schedule-person="${key}" aria-labelledby="sched-title-${key}">
-      <h3 id="sched-title-${key}">Schedules for ${name}</h3>
-      ${clock ? `<p class="fine-print">${clock}</p>` : ''}
-      ${entry.schedules.length ? `<ul class="schedule-list" aria-label="Schedules for ${name}">${items}</ul>` : '<p class="fine-print">No weekly schedule windows.</p>'}
-      ${allowanceMarkup(entry, allowance, enabled)}
-      ${confirm}
-      ${open ? formMarkup(entry, enabled) : `<button class="button secondary" type="button" data-sched-action="add" data-person-id="${key}" data-focus-key="add-${key}" ${enabled && !atIntegrationLimit ? '' : 'disabled'}>Add a schedule for ${name}</button>`}
-      ${atIntegrationLimit ? `<p class="fine-print">This child has the maximum of ${MAX_INTEGRATION_WINDOWS} schedule windows.</p>` : ''}
+      <h3 id="sched-title-${key}" tabindex="-1">Schedules for ${escape(entry.name)}</h3>
+      ${['clock', 'list', 'allowance', 'running', 'confirm', 'form'].map((part) => `<div data-part="${part}"></div>`).join('')}
+      <p class="schedule-status" role="status" aria-live="polite" data-sched-status></p>
+      <div data-part="limit"></div>
     </article>`;
+  }
+
+  /** Draws a part only when its key changed; the key is the markup itself unless one is given. */
+  function paint(node, markup, key = markup) {
+    if (painted.get(node) === key) return;
+    painted.set(node, key);
+    const opened = [...node.querySelectorAll('details[data-windows][open]')].map((element) => element.dataset.windows);
+    node.innerHTML = markup;
+    for (const element of node.querySelectorAll('details[data-windows]')) element.open = opened.includes(element.dataset.windows);
+  }
+  const setText = (node, text) => { if (node && node.textContent !== text) node.textContent = text; }; // an unchanged live region is not announced again
+
+  function paintCard(entry, enabled) {
+    const card = cardOf(entry.id), part = (name) => card.querySelector(`:scope > [data-part="${name}"]`);
+    const open = view.open?.person === entry.id, confirming = view.confirm?.person === entry.id;
+    const allowances = integration() && entry.schedules.length > 0, status = allowanceStatus(entry);
+    const atLimit = entry.schedules.length >= maxSchedules(), key = escape(entry.id);
+    paint(part('clock'), clockMarkup(entry));
+    paint(part('list'), listMarkup(entry));
+    paint(part('allowance'), allowances ? allowanceMarkup(entry) : '');
+    paint(part('running'), allowances ? runningMarkup(entry, status) : '');
+    paint(part('confirm'), confirming ? confirmMarkup(entry) : '');
+    if (open) paint(part('form'), formMarkup(entry), JSON.stringify(['form', view.open.form, kindEditable(entry)]));
+    else paint(part('form'), `<button class="button secondary" type="button" data-sched-action="add" data-person-id="${key}" data-focus-key="add-${key}">Add a schedule for ${escape(entry.name)}</button>`);
+    paint(part('limit'), integration() && atLimit ? `<p class="fine-print">This child has the maximum of ${MAX_INTEGRATION_WINDOWS} schedule windows.</p>` : '');
+    if (allowances) setText(card.querySelector('[data-allowance-reason]'), allowanceReason(entry, status));
+
+    const idle = enabled && !view.open && !view.confirm;
+    // Opening and filling a form sends nothing, so only Save has to wait for a change in progress.
+    const allowed = { edit: enabled, delete: enabled, 'confirm-delete': enabled, extra: idle && status.available, skip: idle && status.skipAvailable, end: idle,
+      add: !active && Boolean(state.session) && !state.offline && !(integration() && atLimit), cancel: !active?.posting, 'cancel-delete': !active?.posting };
+    for (const button of card.querySelectorAll('[data-sched-action]')) button.disabled = !allowed[button.dataset.schedAction];
+    for (const button of card.querySelectorAll('[data-sched-submit]')) button.disabled = !enabled;
+    for (const field of card.querySelectorAll('[data-field]')) field.disabled = Boolean(active);
+    for (const field of card.querySelectorAll('[data-template]')) field.disabled = Boolean(active) || atLimit;
+  }
+
+  function paintStatus(entry) {
+    const node = cardOf(entry.id)?.querySelector('[data-sched-status]');
+    if (!node) return;
+    const { text, error } = cardStatus(entry);
+    node.classList.toggle('error', Boolean(error));
+    setText(node, text);
+  }
+
+  /** Puts lost focus back on its control when that can take it, else on the card heading. Focus that is somewhere else is left alone. */
+  function settleFocus() {
+    if (!returnTo || active || ending) return;
+    const current = document.activeElement;
+    if (current && current !== document.body && !current.disabled) { returnTo = null; return; }
+    let target = returnTo.keys.map(keyed).find((element) => element && !element.disabled);
+    if (!target && (state.refreshing || state.busy)) return; // it may be back in a moment
+    const { person: personId, reveal, quiet = false } = returnTo, card = cardOf(personId);
+    returnTo = null;
+    if (target) target.focus({ preventScroll: quiet });
+    else card?.querySelector('h3').focus({ preventScroll: true });
+    if (reveal) card?.querySelector('[data-sched-status]').scrollIntoView({ block: 'nearest' });
   }
 
   function updateLive() {
     const form = root.querySelector('[data-schedule-form]');
     if (!form || !view.open) return;
     const { draft } = view.open, errors = errorsNow();
-    for (const element of form.querySelectorAll('[data-error]')) element.textContent = errors[element.dataset.error] ?? '';
-    for (const input of form.querySelectorAll('[data-field]')) input.toggleAttribute('aria-invalid', Boolean(errors[input.dataset.field === 'day' ? 'weekdays' : input.dataset.field]));
+    for (const element of form.querySelectorAll('[data-error]')) setText(element, errors[element.dataset.error] ?? '');
+    for (const input of form.querySelectorAll('[data-field]')) {
+      if (errors[input.dataset.field === 'day' ? 'weekdays' : input.dataset.field]) input.setAttribute('aria-invalid', 'true');
+      else input.removeAttribute('aria-invalid');
+    }
     const lines = previewWindows(draft.weekdays, draft.start, draft.stop), entry = person(view.open.person);
     const clash = entry && lines.length ? entry.schedules.filter((schedule) => schedule.id !== view.open.originalId && overlaps(draft, schedule)).map((schedule) => schedule.id) : [];
-    form.querySelector('[data-preview]').innerHTML = lines.length
+    paint(form.querySelector('[data-preview]'), lines.length
       ? `<strong>Blocks access:</strong><ul class="window-list">${lines.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>${clash.length ? `<p class="fine-print">Overlaps ${escape(clash.join(', '))}. Overlaps are allowed; access is blocked whenever any window is active.</p>` : ''}`
-      : '<span class="fine-print">Choose days and two different times to preview the window.</span>';
+      : '<span class="fine-print">Choose days and two different times to preview the window.</span>');
     const note = form.querySelector('[data-template-note]');
     if (!note) return;
     const [band, part] = (view.open.template ?? '').split(':');
@@ -266,8 +443,7 @@ export function createScheduleEditor(deps) {
     const matches = template && orderedDays(template.weekdays).join() === draft.weekdays.join() && template.start === draft.start &&
       template.stop === draft.stop && (!view.open.kindEditable || draft.kind === 'bedtime');
     const text = matches ? `Filled from ${BAND_LABELS[band]}, ${PART_LABELS[part]}. Nothing is saved until you press Save.` : '';
-    // Written only on change, so typing elsewhere in the form does not announce it again.
-    if (note.textContent !== text) note.textContent = text;
+    setText(note, text);
   }
 
   function render() {
@@ -277,24 +453,41 @@ export function createScheduleEditor(deps) {
     }
     const people = editable();
     if (!state.people || people.length === 0) {
-      if (!root.hidden || lastKey) { root.hidden = true; root.replaceChildren(); lastKey = ''; reset(); }
+      if (!root.hidden || skeleton) { root.hidden = true; root.replaceChildren(); skeleton = ''; reset(); notes.clear(); watched.clear(); returnTo = null; }
       return;
     }
     if ((view.open && !person(view.open.person)) || (view.confirm && !person(view.confirm.person))) reset();
-    const enabled = !active && deps.canControl();
-    const allowances = people.map(allowanceStatus);
-    const key = JSON.stringify([integration(), allowances, people.map((entry) => [entry.id, entry.name, entry.schedules, entry.devices.length, entry.scheduleTimezone, entry.scheduleWitness, kindEditable(entry)]), enabled, Boolean(active), Boolean(active?.posting), view.open && [view.open.person, view.open.mode, view.open.originalId], view.confirm]);
-    // Server errors are left out of the key: updateLive writes and clears them in place, so an edit after a refusal does not rebuild the
-    // form (and its live regions) on the next tick. A path that must show an error without an edit resets lastKey before rendering.
-    if (key === lastKey) return;
-    lastKey = key;
-    const focused = document.activeElement?.dataset?.focusKey;
-    root.hidden = false;
-    root.innerHTML = `<h2 id="schedules-title">Weekly schedules</h2>
-      <p class="field-help">Each window blocks access on the chosen days between start and stop. A stop earlier than the start ends the next morning (for example Mon 22:00 → Tue 06:30). Times use the router clock${integration() ? '' : ' (UTC in this demo)'}. Windows may overlap; access is blocked whenever any window is active. Changes are requests until the router confirms them.</p>
-      ${people.map((entry, index) => cardMarkup(entry, enabled, allowances[index])).join('')}`;
+    const enabled = !active && !ending && deps.canControl();
+    // What held the last attempt back is over: Save works again, so its reason would be out of date.
+    if (enabled && view.held) { view.held = false; view.serverErrors = {}; }
+    renameDraft();
+    const focused = root.contains(document.activeElement) ? document.activeElement : null;
+    const owner = focused?.closest('[data-schedule-person]')?.dataset.schedulePerson ?? ''; // read first: drawing may detach it
+    const frame = JSON.stringify([integration(), people.map((entry) => [entry.id, entry.name])]);
+    if (frame !== skeleton) {
+      skeleton = frame;
+      root.hidden = false;
+      root.innerHTML = `<h2 id="schedules-title">Weekly schedules</h2>
+        <p class="field-help">Each window blocks access on the chosen days between start and stop. A stop earlier than the start ends the next morning (for example Mon 22:00 → Tue 06:30). Times use the router clock${integration() ? '' : ' (UTC in this demo)'}. Windows may overlap; access is blocked whenever any window is active. Changes are requests until the router confirms them.</p>
+        ${people.map(cardMarkup).join('')}`;
+    }
+    for (const entry of people) { paintCard(entry, enabled); paintStatus(entry); }
     updateLive();
-    if (focused) root.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`)?.focus();
+    if (focused && (!focused.isConnected || focused.disabled) && !returnTo) {
+      returnTo = { person: owner, keys: [focused.dataset.focusKey].filter(Boolean), quiet: true };
+    }
+    settleFocus();
+  }
+
+  /** An offered name follows the windows that exist, so a draft opened while window_1 was pending does not repeat it. A typed name is kept, and so is one a create may already have used. */
+  function renameDraft() {
+    if (view.open?.mode !== 'create' || view.open.named || active) return;
+    const { draft } = view.open, id = nextId(person(view.open.person));
+    if (draft.id === id) return;
+    draft.id = id;
+    delete view.serverErrors.id;
+    const input = root.querySelector('[data-field="id"]');
+    if (input) input.value = id;
   }
 
   function open(personId, mode, schedule) {
@@ -308,11 +501,13 @@ export function createScheduleEditor(deps) {
     const draft = schedule ? { id: schedule.id, weekdays: [...schedule.weekdays], start: schedule.start, stop: schedule.stop }
       : { id: nextId(entry), weekdays: [], start: '', stop: '' };
     if (kinds) draft.kind = schedule?.kind ?? 'bedtime';
-    view = { open: { person: personId, mode, originalId: schedule?.id ?? null, snapshot: windowSnapshot(schedule), kindEditable: kinds, draft },
+    notes.delete(personId);
+    view = { open: { form: ++forms, named: Boolean(schedule), person: personId, mode, originalId: schedule?.id ?? null, snapshot: windowSnapshot(schedule), kindEditable: kinds, draft },
       confirm: null, submitted: false, serverErrors: {} };
-    lastKey = '';
+    returnTo = null;
     render();
-    root.querySelector(mode === 'edit' ? '[data-field="day"]' : '[data-field="id"]')?.focus();
+    // Add starts at the age band, which fills the rest; the name is already filled in and would only open the phone keyboard.
+    root.querySelector(mode === 'edit' ? '[data-field="day"]' : '[data-template]')?.focus();
   }
 
   function applyTemplate(value) {
@@ -326,7 +521,8 @@ export function createScheduleEditor(deps) {
     const draft = { id: view.open.draft.id || nextId(entry), weekdays: orderedDays(template.weekdays), start: template.start, stop: template.stop };
     // Every template is a bedtime window, whatever type the draft had.
     if (view.open.kindEditable) draft.kind = 'bedtime';
-    view = { ...view, open: { ...view.open, draft, template: value }, submitted: false, serverErrors: {} };
+    view = { ...view, open: { ...view.open, draft, template: value, named: view.open.named && view.open.draft.id !== '' }, submitted: false, serverErrors: {} };
+    dropRefusal(entry.id);
     // Filled in place, not re-rendered: the note's live region must already exist to be announced.
     const form = root.querySelector('[data-schedule-form]');
     for (const input of form.querySelectorAll('[data-field]')) {
@@ -334,21 +530,31 @@ export function createScheduleEditor(deps) {
       else input.value = draft[input.dataset.field];
     }
     updateLive();
+    paintStatus(entry);
+  }
+
+  /** The control that opened the current form or confirmation. */
+  function originKey() {
+    if (view.confirm) return `delete-${view.confirm.person}-${view.confirm.id}`;
+    return view.open.mode === 'edit' ? `edit-${view.open.person}-${view.open.originalId}` : `add-${view.open.person}`;
   }
 
   function close() {
     if (active?.posting) return;
+    const personId = (view.open ?? view.confirm)?.person;
+    if (!personId) return;
     if (active) {
       active.controller.abort();
-      deps.announce('Schedule change cancelled before it was queued.');
+      say(personId, 'Schedule change cancelled before it was queued.');
     }
-    reset(); lastKey = ''; render();
+    returnTo = { person: personId, keys: [originKey()] };
+    reset(); render();
   }
 
-  function fail(code, message) {
+  function fail(code, message, held = false) {
     const field = SERVER_FIELD[code];
     view.serverErrors = { [field ?? 'form']: message };
-    lastKey = '';
+    view.held = held;
     render();
   }
 
@@ -359,7 +565,7 @@ export function createScheduleEditor(deps) {
     const attempt = { generation, controller: new AbortController(), posting: false }, intentView = view;
     const opened = mode === 'delete' ? view.confirm : view.open;
     const originalWindow = opened?.snapshot, beforeKindEditable = opened?.kindEditable;
-    const scheduleAction = SCHEDULE_ACTION[mode];
+    const scheduleAction = SCHEDULE_ACTION[mode], origin = allowance ? '' : originKey();
     const isIntegration = integration();
     const operationAction = allowance ? 'allow' : isIntegration ? 'schedule_update' : scheduleAction;
     const sameIntent = () => active === attempt && generation === state.generation && intentView === view;
@@ -383,18 +589,21 @@ export function createScheduleEditor(deps) {
         render();
       }
     }
-    const notice = (message) => {
+    const notice = (message, live = false) => {
       if (!sameIntent()) return;
-      deps.announce(message, true);
-      if (draft) fail(null, message);
+      say(personId, message, { error: true, live });
+      if (draft) fail(null, message, live);
     };
+    // The service may hold this name now. Following the windows would offer the same draft a new one and add the window twice.
+    const keepName = () => { if (mode === 'create') opened.named = true; };
     function writeSessionCurrent() {
       if (sameSession()) return true;
+      keepName();
       // Keep old-session operation details out of the new scope, but require observation before another write.
       if (generation === state.generation) {
         state.needsRefresh = true;
         state.localUnknown = true;
-        deps.announce('Outcome unknown. The session changed while the schedule request was pending. Refresh status before another action.', true);
+        say(personId, 'Outcome unknown. The session changed while the schedule request was pending. Refresh status before another action.', { error: true });
       }
       return false;
     }
@@ -403,6 +612,11 @@ export function createScheduleEditor(deps) {
       if (!sameIntent()) return false;
       if (!refreshed) {
         notice('Could not refresh status. No schedule change was queued.');
+        return false;
+      }
+      const hold = sameSession() && state.people?.revisionToken === null ? holdReason(person(personId)) : '';
+      if (hold) {
+        notice(`${hold} Nothing was sent${draft ? ' and your draft is kept' : ''}.`, true);
         return false;
       }
       if (!sameSession() || beforeRevision !== state.people?.revisionToken) {
@@ -424,19 +638,20 @@ export function createScheduleEditor(deps) {
       }
       if (allowance && !allowanceAvailable(entry, mode)) {
         const label = mode === 'skip' ? 'Skip tonight' : 'Schedule extra time';
-        notice(`${label} is unavailable after refreshing status. No change was queued.`);
+        notice(`${label} is unavailable after refreshing status. No change was queued.`, true);
         return false;
       }
       return true;
     }
     active = attempt;
+    returnTo = { person: personId, keys: [allowance ? mode === 'skip' ? `skip-${personId}` : `extra-${personId}-${minutes}` : draft ? 'submit' : 'confirm-delete'], reveal: true };
     render();
     let phase = 'status', busy = false;
     try {
       if (!await refreshIntent()) return;
       deps.setBusy(true); busy = true;
       const request = allowance ? 'schedule allowance' : mode === 'delete' ? 'schedule removal' : 'schedule';
-      deps.announce(`Sending ${request} request. A request is not confirmation.`);
+      say(personId, `Sending ${request} request. A request is not confirmation.`, { progress: true });
       phase = 'request';
       let result;
       try {
@@ -444,7 +659,7 @@ export function createScheduleEditor(deps) {
       } catch (error) {
         if (allowance || !isIntegration || error?.status !== 403 || error?.code !== 'step_up_required') throw error;
         if (!writeSessionCurrent() || !sameIntent()) return;
-        deps.announce('Confirm with your passkey to continue.');
+        say(personId, 'Confirm with your passkey to continue.', { progress: true });
         phase = 'options';
         const requestedAt = performance.now();
         const { options, challengeId } = await deps.api('/step-up/options', { method: 'POST', signal: attempt.controller.signal,
@@ -486,7 +701,9 @@ export function createScheduleEditor(deps) {
       const entry = state.people.people.find((candidate) => candidate.id === personId);
       if (entry) { entry.latestOperation = operation; entry.status = operation.state; }
       deps.announce(deps.operationText(operation));
-      reset(); lastKey = '';
+      notes.delete(personId); watched.set(personId, operation.id);
+      if (!allowance) returnTo = { person: personId, keys: [origin], reveal: true };
+      reset();
       deps.setBusy(false); busy = false;
       if (['pending', 'unknown'].includes(operation.state)) void deps.followOperation(operation.id, generation);
       else await deps.refresh({ quiet: true });
@@ -515,7 +732,7 @@ export function createScheduleEditor(deps) {
         if (!sameSession()) return;
         const reason = status === 409 ? 'Revision conflict. Schedules changed elsewhere.' : 'That schedule no longer exists.';
         notice(`${reason} ${refreshed ? 'Review the current schedules before trying again.' : 'Refresh status before trying again.'}`);
-        if (demoRefusal && (status === 404 || mode === 'delete') && sameIntent()) { reset(); lastKey = ''; }
+        if (demoRefusal && (status === 404 || mode === 'delete') && sameIntent()) reset();
       } else if (demoRefusal || WRITE_REFUSALS[status]?.includes(code) || (allowance && ALLOWANCE_REFUSALS[status]?.includes(code))) {
         if (demoRefusal || ['operation_in_progress', 'person_has_no_enrolled_device', 'approved_router_observation_required', 'router_runtime_unconfirmed',
           'child_paused', 'schedule_clock_unverified', 'schedule_not_active'].includes(code)) {
@@ -525,16 +742,18 @@ export function createScheduleEditor(deps) {
           ? 'Recurring focus is unavailable. You can delete this window or edit its type after recurring focus is re-enabled.'
           : (allowance ? ALLOWANCE_TEXT[code] : undefined) ?? REFUSAL_TEXT[code];
         const message = demoRefusal ? error.message : refusal ?? error.message;
-        deps.announce(demoRefusal ? `The schedule request failed: ${message} Nothing was changed.`
-          : refusal ?? `The service refused the schedule change. ${message}`, true);
-        if (draft) fail(code, message);
+        say(personId, demoRefusal ? `The schedule request failed: ${message} Nothing was changed.`
+          : refusal ?? `The service refused the schedule change. ${message}`, { error: true });
+        if (draft) fail(code, message, code === 'operation_in_progress');
       } else {
         state.needsRefresh = true;
         state.localUnknown = true;
         state.offline = !navigator.onLine;
+        keepName();
         notice('Outcome unknown. The change may have reached the router. No retry is queued. Refresh status before another action.');
       }
     } finally {
+      if (notes.get(personId)?.progress) notes.delete(personId);
       if (active === attempt) {
         active = null;
         if (generation === state.generation) { if (busy) deps.setBusy(false); deps.render(); }
@@ -542,9 +761,35 @@ export function createScheduleEditor(deps) {
     }
   }
 
+  /** Ends extra time with the existing timed pause (a pause removes the allowance); the schedule applies again when that pause runs out. */
+  async function endAllowance(entry) {
+    const personId = entry.id, generation = state.generation;
+    ending = true;
+    returnTo = { person: personId, keys: [`end-${personId}`], reveal: true };
+    say(personId, 'Sending a 15 minute pause to end extra time. A request is not confirmation.', { quiet: true });
+    render();
+    let result;
+    try {
+      // Checked again on the status read just before sending: extra time or the window may have ended since the button was drawn.
+      result = await deps.pause(personId, END_PAUSE_SECONDS, () => {
+        const latest = person(personId);
+        return latest && endOffered(latest) ? null : 'Extra time is no longer reported over an active window. Nothing was sent.';
+      });
+    } finally {
+      ending = false;
+      if (generation === state.generation) {
+        if (result?.sent) { notes.delete(personId); const id = person(personId)?.latestOperation?.id; if (id === result.operationId) watched.set(personId, id); }
+        else if (result?.unknown) say(personId, 'Outcome unknown. The pause may have been accepted, so extra time may or may not end. Refresh status before another action.', { error: true, quiet: true });
+        else say(personId, result?.code === 'operation_in_progress' ? 'Another change is in progress. Extra time was not ended.' : `Extra time was not ended. ${result?.reason ?? 'Refresh status and try again.'}`, { error: true, quiet: true });
+        deps.render();
+      }
+    }
+  }
+
   async function save() {
     if (!view.open || active) return;
     view.submitted = true; view.serverErrors = {};
+    renameDraft();
     const errors = validateDraft(view.open.draft, context());
     if (Object.keys(errors).length) {
       updateLive();
@@ -552,7 +797,11 @@ export function createScheduleEditor(deps) {
       root.querySelector(first === 'weekdays' ? '[data-field="day"]' : first ? `[data-field="${first}"]` : '[data-sched-submit]')?.focus();
       return;
     }
-    if (!deps.canControl()) { view.serverErrors = { form: 'Controls are unavailable until status is refreshed. Nothing was sent.' }; lastKey = ''; render(); return; }
+    if (!deps.canControl()) {
+      const hold = holdReason(person(view.open.person));
+      fail(null, hold && hold !== NOT_CONFIRMED ? `${hold} Nothing was sent and your draft is kept.` : 'Controls are unavailable until status is refreshed. Nothing was sent.', true);
+      return;
+    }
     const { person: personId, mode, originalId, draft } = view.open;
     await submit({ personId, mode, scheduleId: originalId, draft });
   }
@@ -566,8 +815,11 @@ export function createScheduleEditor(deps) {
       if (event.target.checked) days.add(event.target.value); else days.delete(event.target.value);
       draft.weekdays = DAYS.filter((day) => days.has(day));
     } else draft[field] = event.target.value;
+    if (field === 'id') view.open.named = true;
     view.serverErrors = {};
+    dropRefusal(view.open.person);
     updateLive();
+    paintStatus(person(view.open.person));
   });
   root.addEventListener('change', (event) => { if (event.target.dataset?.template !== undefined) applyTemplate(event.target.value); });
   root.addEventListener('submit', (event) => { event.preventDefault(); void save(); });
@@ -581,12 +833,15 @@ export function createScheduleEditor(deps) {
     else if (action === 'cancel') close();
     else if (action === 'delete' && window) {
       view = { open: null, confirm: { person: entry.id, id: window.id, snapshot: windowSnapshot(window), kindEditable: kindEditable(entry) }, submitted: false, serverErrors: {} };
-      lastKey = ''; render(); root.querySelector('[data-focus-key="confirm-delete"]')?.focus();
+      notes.delete(entry.id); returnTo = null;
+      render(); keyed('confirm-delete')?.focus();
     }
     else if (action === 'cancel-delete') close();
     else if (action === 'confirm-delete' && view.confirm) {
       const { person: personId, id } = view.confirm;
       if (deps.canControl()) void submit({ personId, mode: 'delete', scheduleId: id });
+    } else if (action === 'end' && entry && !view.open && !view.confirm && !active && !ending && deps.canControl() && endOffered(entry)) {
+      void endAllowance(entry);
     } else if ((action === 'extra' || action === 'skip') && entry && !view.open && !view.confirm && deps.canControl() && allowanceAvailable(entry, action)) {
       const minutes = Number(button.dataset.minutes);
       if (action === 'skip' || EXTRA_MINUTES.includes(minutes)) void submit({ personId: entry.id, mode: action, minutes });

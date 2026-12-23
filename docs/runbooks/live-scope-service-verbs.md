@@ -1,6 +1,7 @@
 # Live acceptance: service scope verbs (`rpc-scope-add` / `rpc-scope-remove`)
 
-Status: **checklist, not run.** Nothing here has been executed on a router. The service flag `scopeApply.enabled` stays off until every
+Status: **run once, one step unverified.** Per operator records, steps 1 to 8 passed on 2026-12-20 with one authorized device; step 9
+(the log read) returned nothing. The service flag `scopeApply.enabled` stays off until every
 step below has been done and its evidence kept privately. This is a plan to approve, not an approval: AGENTS.md requires approval for each
 exact live-router invocation, reads included.
 
