@@ -1,6 +1,6 @@
 # Schedule editor, Extra time and Skip tonight: completed audit
 
-Status: findings only. Completes section 5.9 of [roadmap-v2.md](roadmap-v2.md). Nothing here is built, enabled or decided. Everything audited sits behind `schedules.editable` (off by default) and is unverified on the live router.
+Status: completes section 5.9 of [roadmap-v2.md](roadmap-v2.md). The build-ready findings 1 to 6 are built in the web app (marked below); the contract changes and owner decisions are not. The sections above the findings describe the page as audited, before that work. Everything here sits behind `schedules.editable` (off by default) and is unverified on the live router.
 
 ## How it was checked
 
@@ -85,10 +85,10 @@ Measured in Chromium. No screen reader was run.
 
 ### Build-ready, web only
 
-No new route, field, flag or router change. Best value first.
+No new route, field, flag or router change. Best value first. All six are built; each has scenarios named `audit N: ...` in `web/tests/integration-schedule-editor.spec.ts`.
 
-1. **Keep the open form through a refresh.** Take `enabled` out of the redraw key in `render` and set `disabled` in place on the existing buttons. Test: a half-typed time, the caret and an open "Each window" list survive two refresh cycles, and buttons still disable while a change is pending.
-2. **Show the result and the reason in the child's card.** Add one `role="status"` line per card with the pending, confirmed, refused or unknown text the page already produces, and one line saying why Extra time or Skip tonight is unavailable (paused, no active window, clock unverified, change in progress, limit reached), from fields already in `GET /people`. Give a reason only on positive evidence, as set out below; otherwise use neutral text such as "Status is not confirmed. Refresh." Correct the save message in `refreshIntent` the same way (error 4). Never say confirmed before the operation is.
+1. **Keep the open form through a refresh.** *Built: each part of a card is drawn only when it changes, so a new window or status text leaves the form alone too.* Take `enabled` out of the redraw key in `render` and set `disabled` in place on the existing buttons. Test: a half-typed time, the caret and an open "Each window" list survive two refresh cycles, and buttons still disable while a change is pending.
+2. **Show the result and the reason in the child's card.** *Built. The 60-minute limit is explained by the refusal of a tap, not before it: the page has no router time to predict it exactly. The other half of error 4 is corrected in `controlBlock`.* Add one `role="status"` line per card with the pending, confirmed, refused or unknown text the page already produces, and one line saying why Extra time or Skip tonight is unavailable (paused, no active window, clock unverified, change in progress, limit reached), from fields already in `GET /people`. Give a reason only on positive evidence, as set out below; otherwise use neutral text such as "Status is not confirmed. Refresh." Correct the save message in `refreshIntent` the same way (error 4). Never say confirmed before the operation is.
 
    **When "another change is in progress" may be shown.** Integration service. Rows are [Browser] unless marked [Code]:
 
@@ -106,10 +106,10 @@ No new route, field, flag or router change. Best value first.
    - If the router is unconfirmed while a change is pending only outside the viewer's scope, the page cannot tell, so the text stays neutral.
    - The other reasons need the same care: check `observationHealth` is `healthy` first, because an unconfirmed router also empties the allowance fields.
    - Tests: one per browser-observed row above, asserting the text and that the draft is kept.
-3. **Offer "End extra time" in the editor, and show its end in the router timezone.** Send the existing 15-minute pause through `mutate`. Offer it only while `allowanceStatus` reports both `until` and `available`, that is, a live allowance over an active window with no manual pause underneath: a pause replaces an existing one, so sending it over an untimed pause would shorten that. Say before the tap that it pauses the child for 15 minutes and that the schedule then applies. Format the time with `scheduleTimezone` and keep the ISO `datetime`.
-4. **Repair focus and error semantics.** Set `aria-invalid="true"` or remove it; link the day, Start and Stop errors with `aria-describedby`; return focus to Add, the row's button or the tapped amount, or to the card heading when that control is gone or disabled.
-5. **Let the next window be drafted while one is pending**, with only Save disabled. `nextId` must be recomputed at Save if untouched, or it repeats the pending window's name. This saves waiting, not taps.
-6. **Smaller fixes.** Correct the Home wording when schedule Extra time is available (error 5); give "Each window" a 44 px target; focus the age-band choice instead of Name on Add.
+3. **Offer "End extra time" in the editor, and show its end in the router timezone.** *Built. The offer is checked again on the status read just before sending. A lost or unreadable answer is shown as "Outcome unknown", never as "not ended".* Send the existing 15-minute pause through `mutate`. Offer it only while `allowanceStatus` reports both `until` and `available`, that is, a live allowance over an active window with no manual pause underneath: a pause replaces an existing one, so sending it over an untimed pause would shorten that. Say before the tap that it pauses the child for 15 minutes and that the schedule then applies. Format the time with `scheduleTimezone` and keep the ISO `datetime`.
+4. **Repair focus and error semantics.** *Built.* Set `aria-invalid="true"` or remove it; link the day, Start and Stop errors with `aria-describedby`; return focus to Add, the row's button or the tapped amount, or to the card heading when that control is gone or disabled.
+5. **Let the next window be drafted while one is pending**, with only Save disabled. *Built for Add; Edit and Delete still wait. An offered name follows the windows as they settle, until a create is sent whose outcome is unknown: from then on it stays, so saving again cannot add the same window twice.* `nextId` must be recomputed at Save if untouched, or it repeats the pending window's name. This saves waiting, not taps.
+6. **Smaller fixes.** *Built.* Correct the Home wording when schedule Extra time is available (error 5); give "Each window" a 44 px target; focus the age-band choice instead of Name on Add.
 
 ### Needs a contract change
 

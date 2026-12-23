@@ -1,4 +1,4 @@
-import type { Page, Request } from '@playwright/test';
+import type { Page, Request, Route } from '@playwright/test';
 import { DAYS, normalizePolicy, type Schedule } from '../../shared/src/router-schema.ts';
 import type { PeopleDTO } from '../../shared/src/contracts.ts';
 import { enroll, openTab, test as demoTest } from './browser-fixture.ts';
@@ -928,4 +928,484 @@ test('a starting point sets the Bedtime type even when the draft was Focus', asy
   await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
   await expect.poll(() => calls.attempts.length).toBe(1);
   expect(calls.attempts[0].postDataJSON()).toMatchObject({ weekdays: ['Fri', 'Sat'], start: '22:30', stop: '08:00', kind: 'bedtime' });
+});
+
+// --- docs/plans/schedule-editor-audit.md, build-ready findings 1 to 6 ---
+const statusLine = (page: Page, id = 'pilot') => editor(page).locator(`[data-schedule-person="${id}"] [data-sched-status]`);
+const whyLine = (page: Page) => pilotSchedules(page).locator('[data-allowance-reason]');
+const addButton = (page: Page, name = 'Explicit test person') => editor(page).getByRole('button', { name: `Add a schedule for ${name}`, exact: true });
+const focusedKey = (page: Page) => page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset?.focusKey ?? document.activeElement?.id ?? '');
+const IN_PROGRESS = 'Another change is in progress.', NEUTRAL = 'Status is not confirmed. Refresh.';
+
+/** Two complete status reads through the page's own refresh. */
+async function refreshTwice(page: Page) {
+  for (let cycle = 0; cycle < 2; cycle++) {
+    const read = page.waitForResponse((response) => new URL(response.url()).pathname === '/people');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await read;
+    await expect(page.locator('#refresh')).toBeEnabled();
+  }
+}
+
+/** A signed-in write for `person` from another device: the page under test learns of it only by reading status. */
+async function pauseElsewhere(f: World, actorId: 'operator' | 'parent', person: string) {
+  const account = f.store.get<{ id: string; role: 'admin' | 'parent'; person_ids: string }>('SELECT id,role,person_ids FROM accounts WHERE id=?', actorId)!;
+  const actor = { id: account.id, displayName: account.id, role: account.role, personIds: JSON.parse(account.person_ids) as string[], permissionVersion: '1' };
+  f.policy.mutate(actor, person, 'pause', { until: 0 }, f.policy.people(actor).revisionToken!, `elsewhere-${person}-00000001`);
+}
+
+async function fillDraft(page: Page, start = '19:00', stop = '21:00') {
+  await editor(page).getByLabel('Tue', { exact: true }).check();
+  await editor(page).getByLabel('Start').fill(start);
+  await editor(page).getByLabel('Stop').fill(stop);
+}
+
+test('audit 1: a half-typed time, the caret and an open window list survive two refresh cycles', async ({ page, integration: f }) => {
+  await openEditor(page, f);
+  await editor(page).getByText('Each window', { exact: true }).click();
+  await addButton(page).click();
+  const name = editor(page).getByLabel('Name', { exact: true }), start = editor(page).getByLabel('Start');
+  await name.fill('late_nights');
+  await name.evaluate((input: HTMLInputElement) => input.setSelectionRange(4, 4));
+  const nodes = await Promise.all([name, start, editor(page).locator('details')].map((locator) => locator.elementHandle()));
+  await refreshTwice(page);
+  await expect(name).toBeFocused();
+  expect(await name.evaluate((input: HTMLInputElement) => input.selectionStart)).toBe(4);
+  // Only the hour is typed: the value stays empty, so only the untouched element can still hold it.
+  await start.focus();
+  await page.keyboard.type('09');
+  expect(await start.evaluate((input: HTMLInputElement) => input.validity.badInput)).toBe(true);
+  await refreshTwice(page);
+  expect(await start.evaluate((input: HTMLInputElement) => input.validity.badInput)).toBe(true);
+  await expect(start).toBeFocused();
+  await expect(editor(page).locator('details')).toHaveAttribute('open', '');
+  for (const node of nodes) expect(await node!.evaluate((element) => element.isConnected)).toBe(true);
+});
+
+test('audit 1: a focused control that a refresh disables gets its focus back', async ({ page, integration: f }) => {
+  await openEditor(page, f);
+  const edit = editor(page).getByRole('button', { name: /Edit schedule bedtime/ });
+  await edit.focus();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/people', async (route) => { await held; await route.continue(); });
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  try { await expect(edit).toBeDisabled(); } finally { release(); }
+  await expect(edit).toBeEnabled();
+  await expect(edit).toBeFocused();
+});
+
+test('audit 2: the card reports pending, then confirmed only once it is, in view and with a reason', async ({ page, integration: f }) => {
+  await openEditor(page, f);
+  await editStart(page, '19:00');
+  await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
+  await expect(statusLine(page)).toContainText('Schedule change pending');
+  await expect(statusLine(page)).not.toContainText('confirmed');
+  await expect(statusLine(page)).toBeInViewport();
+  await expect(whyLine(page)).toContainText('A change is in progress.');
+  await expect(editor(page).getByRole('button', { name: /Edit schedule bedtime/ })).toBeDisabled();
+  await dispatchPending(f);
+  await expect(statusLine(page)).toContainText('Schedule change confirmed');
+  await expect(statusLine(page, 'kid2')).toHaveText('');
+});
+
+test('audit 2: a router refusal and an outcome nobody knows are reported in the card', async ({ page, integration: f }) => {
+  await openEditor(page, f);
+  await editStart(page, '19:00');
+  await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
+  f.router.reject = 'missing_dependencies';
+  await dispatchPending(f);
+  await expect(statusLine(page)).toContainText('was not delivered');
+  f.router.reject = null;
+  await page.route('**' + schedulePath, (route) => route.abort('connectionreset'));
+  await page.getByRole('button', { name: 'Refresh status' }).click();
+  await expect(editor(page).getByRole('button', { name: /Edit schedule bedtime/ })).toBeEnabled();
+  await editStart(page, '18:00');
+  await expect(statusLine(page)).toContainText('Outcome unknown');
+  await expect(editor(page).getByLabel('Start')).toHaveValue('18:00');
+});
+
+for (const row of ['visible', 'hidden', 'unknown', 'unconfirmed', 'unconfirmed-after'] as const) {
+  // The table "When another change is in progress may be shown": one test per browser-observed row, plus an unknown outcome.
+  test(`audit 2: status evidence (${row}) gives the right reason and keeps the draft`, async ({ page, integration: f }) => {
+    await openEditor(page, f);
+    if (row === 'unconfirmed-after') {
+      await editStart(page, '19:30');
+      await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
+      await dispatchPending(f);
+      await expect(statusLine(page)).toContainText('Schedule change confirmed');
+    }
+    await expect(addButton(page)).toBeEnabled();
+    await addButton(page).click();
+    await fillDraft(page);
+    const save = editor(page).getByRole('button', { name: 'Save schedule' });
+    await expect(save).toBeEnabled();
+    const calls = requests(page);
+    if (row === 'visible') await pauseElsewhere(f, 'operator', 'kid2');
+    else if (row === 'hidden') await pauseElsewhere(f, 'operator', 'kid3');
+    else if (row === 'unknown') {
+      await pauseElsewhere(f, 'operator', 'kid2');
+      f.router.transform = (observation) => ({ ...observation, status: { ...observation.status, ok: false, errors: ['previous_apply_failed'] } });
+      const plan = f.worker.prepare('apply', f.store.integrationState().active_operation_id!);
+      await f.worker.execute(plan, plan.scriptSha256);
+    } else {
+      f.router.transform = (observation) => ({ ...observation, status: { ...observation.status, ok: false, errors: ['previous_apply_failed'] } });
+      f.advance(1); await f.observe();
+    }
+    const status: PeopleDTO = await (await page.request.get(f.origin + '/people')).json();
+    expect(status.revisionToken).toBeNull();
+    expect(status.people.map((entry) => entry.id)).toEqual(['pilot', 'kid2']);
+    const neutral = row.startsWith('unconfirmed'), unknown = row === 'unknown';
+    const said = neutral ? NEUTRAL : unknown ? 'Another change is in progress, outcome unknown.' : IN_PROGRESS;
+    // Save reads the status first, so the reason comes from that read and nothing is sent. A poll may get there first and disable Save.
+    if (await save.isEnabled()) await save.click({ timeout: 2000 }).catch(() => undefined);
+    await expect(statusLine(page)).toContainText(said);
+    await expect(save).toBeDisabled();
+    await refreshTwice(page);
+    await expect(statusLine(page)).toContainText(said);
+    await expect(whyLine(page)).toContainText(said);
+    for (const line of [statusLine(page), whyLine(page)]) {
+      if (neutral) await expect(line).not.toContainText('in progress');
+      await expect(line).not.toContainText(/changed elsewhere|Kid kid|kid3/);
+    }
+    await expect(page.locator('#notice')).not.toContainText('changed elsewhere');
+    await expect(editor(page).getByLabel('Start')).toHaveValue('19:00');
+    await expect(editor(page).getByLabel('Tue', { exact: true })).toBeChecked();
+    expect(calls.attempts).toHaveLength(0);
+    if (row !== 'visible' && row !== 'hidden') return;
+    await dispatchPending(f);
+    await refreshTwice(page);
+    await expect(save).toBeEnabled();
+    await expect(editor(page)).not.toContainText('in progress');
+    await expect(editor(page).locator('[data-error="form"]')).toHaveText('');
+  });
+}
+
+test('audit 2: bulk controls do not call an unconfirmed router a change in progress', async ({ page, integration: f }) => {
+  await openEditor(page, f);
+  f.router.transform = (observation) => ({ ...observation, status: { ...observation.status, ok: false, errors: ['previous_apply_failed'] } });
+  f.advance(1); await f.observe();
+  await refreshTwice(page);
+  await openTab(page, 'home');
+  await expect(page.locator('#panel-home')).not.toContainText('A change is already in progress');
+});
+
+test('audit 2: Extra time and Skip tonight say why they are unavailable', async ({ page, integration: f }) => {
+  await openAllowanceEditor(page, f, { active: false });
+  await expect(whyLine(page)).toContainText('No schedule window is active now');
+  f.router.policy = normalizePolicy({ ...f.router.policy, revision: f.router.policy.revision + 1, pauses: [{ person: 'pilot', until: 0 }] });
+  f.advance(1); await f.observe();
+  await page.locator('#panel-more [data-refresh]').click();
+  await expect(whyLine(page)).toContainText('This child is paused');
+});
+
+test('audit 2: an unverified clock is named as the reason, and a usable control has none', async ({ page, integration: f }) => {
+  await openAllowanceEditor(page, f, { reviewed: false });
+  await expect(whyLine(page)).toContainText('The router clock is not verified');
+});
+
+const endButton = (page: Page) => pilotSchedules(page).getByRole('button', { name: 'End extra time for Explicit test person', exact: true });
+const pausePath = '/people/pilot/pause';
+
+test('audit 3: End extra time says what it does, sends one 15 minute pause and is confirmed only by the router', async ({ page, integration: f }) => {
+  await openAllowanceEditor(page, f);
+  await expect(whyLine(page)).toHaveText('');
+  await expect(endButton(page)).toHaveCount(0);
+  await extraButton(page, 15).click();
+  await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
+  await expect(endButton(page)).toHaveCount(0);
+  await dispatchAndFollow(page, f);
+  await expect(endButton(page)).toBeEnabled();
+  await expect(pilotSchedules(page)).toContainText('End extra time pauses Explicit test person for 15 minutes, even if the window ends sooner. After that the schedule applies again.');
+  const sent: Request[] = [];
+  page.on('request', (request) => { if (request.method() === 'POST') sent.push(request); });
+  const before = f.now();
+  await endButton(page).click();
+  await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
+  await expect(statusLine(page)).toContainText('Pause pending');
+  await expect(statusLine(page)).not.toContainText('confirmed');
+  await expect(endButton(page)).toBeDisabled();
+  expect(sent.map((request) => new URL(request.url()).pathname)).toEqual([pausePath]);
+  const { until } = sent[0].postDataJSON();
+  expect(until).toBeGreaterThanOrEqual(before + 895);
+  expect(until).toBeLessThanOrEqual(before + 905);
+  await dispatchAndFollow(page, f);
+  await expect(statusLine(page)).toContainText('Pause confirmed');
+  expect(f.router.policy.allowances ?? []).toEqual([]);
+  expect(f.router.policy.pauses).toEqual([{ person: 'pilot', until }]);
+  await expect(endButton(page)).toHaveCount(0);
+  await expect(whyLine(page)).toContainText('This child is paused');
+  expect(await focusedKey(page)).toBe('sched-title-pilot');
+});
+
+test('audit 3: End is not offered over a manual pause or without extra time', async ({ page, integration: f }) => {
+  f.router.policy = normalizePolicy({ ...f.router.policy, pauses: [{ person: 'pilot', until: 0 }], allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+  await openAllowanceEditor(page, f);
+  await expect(pilotSchedules(page)).toContainText('Router reported extra time until');
+  await expect(endButton(page)).toHaveCount(0);
+  f.router.policy = normalizePolicy({ ...f.router.policy, revision: f.router.policy.revision + 1, pauses: [] });
+  f.advance(1); await f.observe();
+  await page.locator('#panel-more [data-refresh]').click();
+  await expect(endButton(page)).toBeEnabled();
+  // A control that disappears while focused hands focus to its card heading, not to the page body.
+  await endButton(page).focus();
+  f.router.policy = normalizePolicy({ ...f.router.policy, revision: f.router.policy.revision + 1, allowances: [] });
+  f.advance(1); await f.observe();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(endButton(page)).toHaveCount(0);
+  await expect.poll(() => focusedKey(page)).toBe('sched-title-pilot');
+});
+
+test('audit 3: extra time that ended before the pause was sent stops the pause', async ({ page, integration: f }) => {
+  f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+  await openAllowanceEditor(page, f);
+  await expect(endButton(page)).toBeEnabled();
+  let sent = 0;
+  page.on('request', (request) => { if (request.method() === 'POST') sent++; });
+  // The same revision, but the allowance is no longer in force: an expiry changes no policy.
+  await page.route('**/people', async (route) => {
+    const response = await route.fetch(), body = await response.json();
+    body.people[0].allowance = null;
+    await page.clock.setSystemTime(new Date(f.now() * 1000));
+    await route.fulfill({ response, json: body });
+  });
+  await endButton(page).click();
+  await expect(statusLine(page)).toContainText('Extra time is no longer reported over an active window. Nothing was sent.');
+  expect(sent).toBe(0);
+  expect(f.store.integrationState().active_operation_id).toBeNull();
+});
+
+test('audit 3: End is not offered for live extra time while no window is active', async ({ page, integration: f }) => {
+  f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+  await openAllowanceEditor(page, f, { active: false });
+  await expect(pilotSchedules(page)).toContainText('Router reported extra time until');
+  await expect(endButton(page)).toHaveCount(0);
+});
+
+test('audit 3: a window that ended before the pause was sent stops the pause while extra time is still live', async ({ page, integration: f }) => {
+  f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+  await openAllowanceEditor(page, f);
+  await expect(endButton(page)).toBeEnabled();
+  let sent = 0;
+  page.on('request', (request) => { if (request.method() === 'POST') sent++; });
+  await page.route('**/people', async (route) => {
+    const response = await route.fetch(), body = await response.json();
+    body.people[0].scheduleAllowanceValidUntil = null;
+    await page.clock.setSystemTime(new Date(f.now() * 1000));
+    await route.fulfill({ response, json: body });
+  });
+  await endButton(page).click();
+  await expect(statusLine(page)).toContainText('Extra time is no longer reported over an active window. Nothing was sent.');
+  await expect(pilotSchedules(page)).toContainText('Router reported extra time until');
+  await expect(endButton(page)).toHaveCount(0);
+  expect(sent).toBe(0);
+  expect(f.store.integrationState().active_operation_id).toBeNull();
+});
+
+test('audit 3: a busy refusal of End is named and leaves extra time in place', async ({ page, integration: f }) => {
+  f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+  await openAllowanceEditor(page, f);
+  await page.route('**' + pausePath, (route) => route.fulfill({ status: 409, json: { error: { code: 'operation_in_progress' } } }));
+  await endButton(page).click();
+  await expect(statusLine(page)).toHaveText('Another change is in progress. Extra time was not ended.');
+  await expect(page.locator('#notice')).not.toContainText('Revision conflict');
+  expect(f.router.policy.allowances).toHaveLength(1);
+});
+
+// The service accepted each of these pauses, so the card must not say what happened to the extra time.
+for (const [name, answer] of [
+  ['a reset connection', (route: Route) => route.abort('connectionreset')],
+  ['a proxy error page', (route: Route) => route.fulfill({ status: 502, contentType: 'text/html', body: '<h1>Bad gateway</h1>' })],
+  ['an unspecific service error', (route: Route) => route.fulfill({ status: 503, json: { error: { code: 'service_unavailable', message: 'service_unavailable' } } })],
+] as const) {
+  test(`audit 3: an accepted End answered by ${name} is outcome unknown, not "not ended"`, async ({ page, integration: f }) => {
+    f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+    await openAllowanceEditor(page, f);
+    let sent = 0, status: number | undefined;
+    await page.route('**' + pausePath, async (route) => {
+      sent++;
+      status = (await route.fetch()).status();
+      await answer(route);
+    });
+    await endButton(page).click();
+    await expect(statusLine(page)).toHaveText('Outcome unknown. The pause may have been accepted, so extra time may or may not end. Refresh status before another action.');
+    await expect(endButton(page)).toHaveCount(0); // not offered again on a status that is out of date
+    expect(status).toBe(202);
+    expect(sent).toBe(1);
+    expect(f.store.integrationState().active_operation_id).not.toBeNull();
+    // The next status read replaces the text with what the service holds, and only the router confirms it.
+    await page.locator('#panel-more [data-refresh]').click();
+    await expect(statusLine(page)).toContainText('Pause pending');
+    await dispatchPending(f);
+    await refreshTwice(page);
+    await expect(statusLine(page)).toContainText('Pause confirmed');
+    expect(f.router.policy.allowances ?? []).toEqual([]);
+    expect(sent).toBe(1);
+  });
+}
+
+test('audit 3: a refusal of End made before anything was saved still says extra time was not ended', async ({ page, integration: f }) => {
+  f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+  await openAllowanceEditor(page, f);
+  await page.route('**' + pausePath, (route) => route.fulfill({ status: 503, json: { error: { code: 'router_runtime_unconfirmed', message: 'router_runtime_unconfirmed' } } }));
+  await endButton(page).click();
+  await expect(statusLine(page)).toContainText('Extra time was not ended.');
+  await expect(statusLine(page)).not.toContainText('Outcome unknown');
+});
+
+test('audit 3: the end of extra time is shown in the router timezone with an ISO datetime', async ({ page, integration: f }) => {
+  const until = f.now() + 1800;
+  f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until }] });
+  await page.route('**/people', async (route) => {
+    const response = await route.fetch(), body = await response.json();
+    for (const entry of body.people) if (entry.scheduleTimezone) entry.scheduleTimezone = 'Asia/Kolkata';
+    await route.fulfill({ response, json: body });
+  });
+  await openEditor(page, f, 1, { timezone: 'UTC', conformance: { utcOffsetMinutes: 0, verifiedAt: f.now() - 5, validUntil: f.now() + 7200, evidenceSha256: 'e'.repeat(64) } });
+  const local = new Date((until + 19800) * 1000).toISOString(); // Kolkata is UTC+05:30 all year
+  await expect(pilotSchedules(page).locator('time')).toHaveText(`${local.slice(11, 16)} on ${local.slice(0, 10)} (Asia/Kolkata)`);
+  await expect(pilotSchedules(page).locator('time')).toHaveAttribute('datetime', new Date(until * 1000).toISOString());
+});
+
+test('audit 4: errors are exposed and described, and Cancel, Keep it and Save hand focus back', async ({ page, integration: f }) => {
+  await openEditor(page, f);
+  await addButton(page).click();
+  await editor(page).getByRole('button', { name: 'Save schedule' }).click();
+  for (const [label, text] of [['Mon', 'Choose at least one day.'], ['Start', 'Enter a start time (HH:MM, 24-hour).'], ['Stop', 'Enter a stop time (HH:MM, 24-hour).']] as const) {
+    const field = editor(page).getByLabel(label, { exact: true });
+    await expect(field).toHaveAttribute('aria-invalid', 'true');
+    await expect(field).toHaveAccessibleDescription(text);
+  }
+  await expect(editor(page).getByLabel('Mon', { exact: true })).toBeFocused();
+  await editor(page).getByLabel('Mon', { exact: true }).check();
+  await expect(editor(page).getByLabel('Mon', { exact: true })).not.toHaveAttribute('aria-invalid');
+  await editor(page).getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(addButton(page)).toBeFocused();
+
+  const edit = editor(page).getByRole('button', { name: /Edit schedule bedtime/ }), remove = editor(page).getByRole('button', { name: /Delete schedule bedtime/ });
+  await edit.click();
+  await editor(page).getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(edit).toBeFocused();
+  await remove.click();
+  await expect(editor(page).getByRole('button', { name: 'Confirm delete bedtime' })).toBeFocused();
+  await editor(page).getByRole('button', { name: 'Keep it' }).click();
+  await expect(remove).toBeFocused();
+
+  await addButton(page).click();
+  await fillDraft(page);
+  await editor(page).getByRole('button', { name: 'Save schedule' }).click();
+  await expect(statusLine(page)).toContainText('pending');
+  await expect(addButton(page)).toBeFocused();
+  await dispatchPending(f);
+  await expect(editor(page).locator('[data-schedule-id=window_1]')).toBeVisible();
+  await remove.click();
+  await editor(page).getByRole('button', { name: 'Confirm delete bedtime' }).click();
+  await expect(statusLine(page)).toContainText('pending');
+  await expect.poll(() => focusedKey(page)).toBe('sched-title-pilot');
+});
+
+test('audit 4: a refused amount takes focus back and a queued one leaves it on the card heading', async ({ page, integration: f }) => {
+  f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+  await openAllowanceEditor(page, f);
+  await extraButton(page, 60).click();
+  await expect(statusLine(page)).toContainText('Extra time cannot exceed 60 minutes');
+  await expect(extraButton(page, 60)).toBeFocused();
+  await extraButton(page, 15).click();
+  await expect(statusLine(page)).toContainText('Extra time pending');
+  await expect.poll(() => focusedKey(page)).toBe('sched-title-pilot');
+});
+
+test('audit 5: the next window is drafted while one is pending, with its own name and only Save waiting', async ({ page, integration: f }) => {
+  await openEditor(page, f);
+  const calls = requests(page), save = editor(page).getByRole('button', { name: 'Save schedule' }), name = editor(page).getByLabel('Name', { exact: true });
+  await addButton(page).click();
+  await editor(page).getByLabel('Age band (optional)').selectOption('10to12:schoolNight');
+  await save.click();
+  await expect(statusLine(page)).toContainText('Schedule change pending');
+  await expect(addButton(page)).toBeEnabled();
+  await addButton(page).click();
+  await editor(page).getByLabel('Age band (optional)').selectOption('10to12:weekend');
+  await expect(editor(page).getByLabel('Start')).toBeEnabled();
+  await expect(save).toBeDisabled();
+  await editor(page).locator('form').dispatchEvent('submit');
+  await expect(editor(page).locator('[data-error="form"]')).toContainText('change is in progress. Nothing was sent and your draft is kept.');
+  expect(calls.attempts).toHaveLength(1);
+  const start = await editor(page).getByLabel('Start').elementHandle();
+  await dispatchPending(f);
+  await expect(save).toBeEnabled();
+  await expect(name).toHaveValue('window_2');
+  expect(await start!.evaluate((element) => element.isConnected)).toBe(true);
+  await expect(editor(page).locator('[data-error="form"]')).toHaveText('');
+  await save.click();
+  await expect.poll(() => calls.attempts.length).toBe(2);
+  expect(calls.attempts.map((request) => request.postDataJSON().id)).toEqual(['window_1', 'window_2']);
+  await dispatchPending(f);
+  await expect(editor(page).locator('[data-schedule-id=window_2]')).toBeVisible();
+});
+
+test('audit 5: a typed name is kept while another window settles', async ({ page, integration: f }) => {
+  await openEditor(page, f);
+  await addButton(page).click();
+  await fillDraft(page);
+  await editor(page).getByRole('button', { name: 'Save schedule' }).click();
+  await expect(statusLine(page)).toContainText('pending');
+  await addButton(page).click();
+  await editor(page).getByLabel('Name', { exact: true }).fill('window_9');
+  await dispatchPending(f);
+  await expect(editor(page).locator('[data-schedule-id=window_1]')).toBeVisible();
+  await expect(editor(page).getByLabel('Name', { exact: true })).toHaveValue('window_9');
+});
+
+for (const outcome of ['lost', 'answered after a session key rotation'] as const) {
+  test(`audit 5: a create whose answer was ${outcome} keeps its name, so saving again cannot add the window twice`, async ({ page, integration: f }) => {
+    // As in the proof rotation test above: the page's state is exposed to change the session key while the write is out.
+    await page.route('**/schedule-editor.js', async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace('const { root, state } = deps;', 'const { root, state } = deps; window.fixtureScheduleState = state;');
+      await route.fulfill({ response, body });
+    });
+    await openEditor(page, f);
+    const calls = requests(page), save = editor(page).getByRole('button', { name: 'Save schedule' }), name = editor(page).getByLabel('Name', { exact: true });
+    let status: number | undefined;
+    await page.route('**' + schedulesPath, async (route) => {
+      const response = await route.fetch();
+      status = response.status();
+      if (outcome === 'lost') return route.abort('connectionreset');
+      await page.evaluate(() => {
+        const { fixtureScheduleState: state } = window as unknown as { fixtureScheduleState: { session: { csrfToken: string } } };
+        state.session = { ...state.session, csrfToken: 'rotated-fixture-session' };
+      });
+      await route.fulfill({ response });
+    });
+    await addButton(page).click();
+    await fillDraft(page);
+    await save.click();
+    await expect(statusLine(page)).toContainText('Outcome unknown');
+    expect(status).toBe(202);
+    await dispatchPending(f);
+    await page.locator('#panel-more [data-refresh]').click();
+    await expect(editor(page).locator('[data-schedule-id=window_1]')).toBeVisible();
+    await expect(save).toBeEnabled();
+    await expect(name).toHaveValue('window_1');
+    await save.click();
+    await expect(editor(page).locator('[data-error="id"]')).toHaveText('A schedule with this name already exists.');
+    expect(calls.attempts.map((request) => request.postDataJSON().id)).toEqual(['window_1']);
+    expect(f.router.policy.schedules!.map((window) => window.id).sort()).toEqual(['bedtime', 'window_1']);
+  });
+}
+
+test('audit 6: Home points to schedule extra time, Each window is a full target and Add starts at the age band', async ({ page, integration: f }) => {
+  await openEditor(page, f);
+  expect((await editor(page).locator('summary').first().boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await addButton(page).click();
+  await expect(editor(page).getByLabel('Age band (optional)')).toBeFocused();
+  await editor(page).getByRole('button', { name: 'Cancel', exact: true }).click(); // the tab bar steps aside while a field has focus
+  await openTab(page, 'home');
+  const pilot = page.locator('[data-extra-time="pilot"]');
+  await expect(pilot).not.toContainText('not turned on');
+  await expect(pilot.getByRole('button')).toHaveCount(0);
+  // A child without windows has no schedule extra time to point to.
+  await expect(page.locator('[data-extra-time="kid2"]')).toContainText('not turned on');
+  await pilot.getByRole('link', { name: 'Schedules on the More tab' }).click();
+  await expect(editor(page)).toBeInViewport();
 });
