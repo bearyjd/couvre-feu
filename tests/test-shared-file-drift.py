@@ -111,7 +111,7 @@ class DriftCommon:
             for reverse in (False, True):
                 packet = {'in': 'eth0' if reverse else 'br-lan', 'out': 'br-lan' if reverse else 'eth0', 'src': remote if reverse else address,
                           'dst': address if reverse else remote, 'mac': '02:ff:ff:ff:ff:01' if reverse else mac, 'protocol': 'udp', 'dport': '5000',
-                          'weekday': 'Mon', 'time': moment.strftime('%H:%M:%S'), 'datetime': moment.strftime('%Y-%m-%dT%H:%M:%S'), 'ctstate': 'ESTABLISHED'}
+                          'weekday': moment.strftime('%a'), 'time': moment.strftime('%H:%M:%S'), 'datetime': moment.strftime('%Y-%m-%dT%H:%M:%S'), 'ctstate': 'ESTABLISHED'}
                 verdicts.add(model.evaluate_fixture_chain(state['tables'][family]['filter'], 'FORWARD', packet, state['sets']) in ('DROP', 'REJECT'))
         self.assertEqual(len(verdicts), 1, f'{mac}: the families or directions disagree')
         return verdicts.pop()
@@ -296,6 +296,30 @@ class ExpiryTests(DriftCommon, unittest.TestCase):
         self.assertTrue(self.blocked(KID, self.until + 30))
         self.assertFalse(self.blocked(OTHER_KID, self.until + 30))
 
+    def test_change_matching_the_installed_sections_passes_while_expiry_is_held(self):
+        self.until = self.now + 600
+        windows = [NIGHT, dict(NIGHT, person='bob')]
+        both = [{'person': name, 'until': self.until} for name in ('alice', 'bob')]
+        again = [{'person': 'alice', 'until': self.until + 3600}]
+        self.accept(self.document(schedules=windows, allowances=both))
+        self.drift(FIREWALL)
+        self.assertEqual(json.loads(self.tick().stdout)['errors'], ['shared_file_drift'])
+        held = self.until + 30
+        self.assertTrue(self.blocked(KID, held) and self.blocked(OTHER_KID, held))
+        # bob's sections are still missing, so extra time for alice alone needs a rewrite.
+        self.refuse(self.document(schedules=windows, allowances=again))
+        # No windows want no sections, which is what the file holds: accepted, and it unblocks.
+        self.accept(self.document(schedules=[]))
+        self.assertFalse(self.blocked(KID, held) or self.blocked(OTHER_KID, held))
+        # The same for new extra time of the only child with a window; its end is held again.
+        self.accept(self.document(allowances=again))
+        self.assertFalse(self.blocked(KID, held))
+        self.until = again[0]['until']
+        self.assert_held(self.tick())
+        self.restore()
+        self.assertTrue(json.loads(self.tick().stdout)['ok'])
+        self.assertTrue(self.blocked(KID, self.until + 30))
+
     def test_backward_clock_jump_after_a_held_expiry_fails_closed(self):
         self.extra_time()
         self.drift(SYSUPGRADE)
@@ -353,11 +377,12 @@ class ExpiryTests(DriftCommon, unittest.TestCase):
 
 class RaceTests(DriftCommon, unittest.TestCase):
     def stopped(self, checkpoint, document):
+        payload = json.dumps(self.envelope(document))  # runs rpc-status: before Popen, because rpc-sync reads stdin for only 10 s
         (self.f.root / 'rpc-stopped').unlink(missing_ok=True)
         child = subprocess.Popen(self.f.shell + [str(TEST_ROUTER / 'cfctl'), 'rpc-sync'], env=dict(self.f.env, CF_TEST_RPC_STOP=checkpoint),
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         self.addCleanup(lambda: child.poll() is None and (os.killpg(child.pid, signal.SIGKILL), child.communicate()))
-        child.stdin.write(json.dumps(self.envelope(document)))
+        child.stdin.write(payload)
         child.stdin.close()
         child.stdin = None
         marker, deadline = self.f.root / 'rpc-stopped', time.monotonic() + COMMAND_SECONDS

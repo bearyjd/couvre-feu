@@ -208,6 +208,7 @@ CASE_WEIGHTS = {
         'RefusalTests.test_device_and_child_changes': 407,
         'RefusalTests.test_schedule_and_allowance_changes': 339,
         'RaceTests.test_crash_before_the_save_then_drift_keeps_the_old_rules': 234,
+        'ExpiryTests.test_change_matching_the_installed_sections_passes_while_expiry_is_held': 200,
         'RefusalTests.test_local_pause_that_ends_extra_time_and_local_sync': 179,
         'RaceTests.test_crash_after_the_save_then_drift_fails_closed_and_recovers': 163,
         'ExpiryTests.test_own_section_change_keeps_todays_guard_from_the_minute_job': 160,
