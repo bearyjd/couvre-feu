@@ -1,4 +1,4 @@
-<!-- Generated: 2026-11-29 | Files scanned: 503 (origin/main 85e6773, excl. .trail) | Token estimate: ~910 -->
+<!-- Generated: 2026-12-23 | Files scanned: 567 (origin/main 3524e35, excl. .trail) | Token estimate: ~1100 -->
 # Router (router/)
 | Path | Role |
 |---|---|
@@ -19,6 +19,10 @@
 
 Slot model: two slots a/b. Static hooks cf_fwd, cf_input, cf_dns (filter v4/v6 + nat v4) jump (`cf:v2` comment) to active `cf2_{s}_f|i|d`; `cf2_{s}_g` guard chain. ipsets `cf2_{s}_{k,p,d4,d6,u}` (kids, paused, DoH v4/v6, allowance). Apply builds the idle slot, verifies, swaps hooks, flushes conntrack, tears down the old slot. Owned names matched by cf_owned_chain/cf_owned_set only.
 
+Guest profile (optional policy field `guests`, at most 16; state record `GUEST`): those MACs get internet only, protected MACs are never included; same-segment br-lan traffic is not blocked. Unverified on this router.
+
+Recovery behaviour since 2026-12: `expire`/`apply-fw` restore lost hooks even while a blocked child is offline; they release an away child's reassigned address from the inbound reject; unrelated LAN devices do not count as drift; a stale platform lock is reported (`cfctl status --json` `platform_lock`) but never reclaimed automatically; the router script's IPv6 copy of the DNS chains is tolerated. Fixtures only, not packet evidence.
+
 State under /etc/couvrefeu: state (versioned policy + history), rpc-allowed (live scope MACs: a valid superset of the immutable install-time floor `backup/*rpc-allowed.staged`), protected, runtime/ (firewall.owned: line 2 = slot), backup/ (originals, ready/complete markers, *.staged, restoring, kernel-cleaned, no-kernel-mutations). Installed code: /usr/sbin/cfctl, /usr/lib/couvrefeu/, /etc/crontabs/root entry.
 
-Exactness: uninstall validates ownership/baseline and drift, restores originals by same-filesystem rename and retires all owned transients with the durable receipt unlinked last. The permanent `/etc/.couvrefeu-mutex` inode remains; owner/PREPARED/fence/receipt and owned recovery release do not. `remove-fw` refuses without installer authority. A complete authenticated external source runs `cfctl recover-install-lock` then the single `uninstall.sh`; no age-based takeover or manual lock deletion. Production legacy/ambiguous ownership refuses; historical fixture restoration is data-only. See [recovery](../runbooks/vendor-platform-admission.md).
+Exactness: uninstall validates ownership/baseline and drift ([shared-file drift](../runbooks/shared-file-drift.md)), restores originals by same-filesystem rename and retires all owned transients with the durable receipt unlinked last. The permanent `/etc/.couvrefeu-mutex` inode remains; owner/PREPARED/fence/receipt and owned recovery release do not. `remove-fw` refuses without installer authority. A complete authenticated external source runs `cfctl recover-install-lock` then the single `uninstall.sh`; no age-based takeover or manual lock deletion. Production legacy/ambiguous ownership refuses; historical fixture restoration is data-only. See [recovery](../runbooks/vendor-platform-admission.md).

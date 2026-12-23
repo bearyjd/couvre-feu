@@ -8,7 +8,7 @@ ends in `drift at /$rel; preserved current file and backup; resolve explicitly`)
 
 The installer edits three files it does not own: `/etc/config/firewall`, `/etc/crontabs/root`, `/etc/sysupgrade.conf`.
 `journal_preflight` (run by `preflight` at the start of uninstall, install resume and every firewall-prepare) accepts such a
-file only if its signature (sha256, size, mode, owner, mtime) equals the journaled `before`, `after`, or, for the firewall,
+file only if its signature (sha256, mode, owner, group) equals the journaled `before`, `after`, or, for the firewall,
 one of the two `firewall.transaction` signatures. Anything else is `drift at /<path>` and the run refuses with the journal
 preserved. Restoration is by renaming the journaled original back, so a later vendor edit is also *discarded* by a restore.
 
@@ -77,6 +77,7 @@ check to be safe.
 Do **A now**, and gate B on evidence. Concretely:
 
 1. Add a runbook section (`docs/runbooks/`) for "drift at /etc/config/firewall|crontabs|sysupgrade": preserve, diff, decide.
+   **Done:** [shared-file-drift.md](../runbooks/shared-file-drift.md).
 2. Obtain live evidence under an approved read-only invocation: after a normal GL UI settings change on a router with the
    release installed, does `signature` of the three files change? Capture only the verdict and whether any owned region
    changed, not file contents (household identities stay private).

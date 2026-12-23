@@ -72,7 +72,7 @@ Setup and details: [deploy](runbooks/deploy.md#monitoring-heartbeat).
 | `FAIL_AFTER_MUTATION` | Mutation began and a step failed. **Never retry.** Do not rerun install or uninstall to clean up. Preserve the evidence directory, read the `DIFF` lines, and get explicit operator approval for a specific recovery command |
 | Exit 2 / UNKNOWN (ssh 255, timeout) | The router may be mid-transaction. Wait until `/tmp/couvrefeu-install.lock` and `/tmp/couvrefeu-platform.lock` are gone, then use an approved read-only command to read the retained `phase.log` |
 | Install failed | The installer kept its journal and uninstall is deliberately not attempted. Recovery needs approval |
-| Uninstall refused (drift) | The journal and changed files are kept. Resolve the drift explicitly; never delete the journal |
+| Uninstall refused (drift) | The journal and changed files are kept. Resolve the drift explicitly ([shared-file drift](runbooks/shared-file-drift.md)); never delete the journal |
 | `uninstall_recovery_in_progress` | Recovery markers exist under `/etc/couvrefeu/backup`; `cfctl expire` and `resume` refuse. Only `uninstall.sh` clears them. Do not run `cfctl remove-fw` by hand |
 | `PENN_KERNEL_STATE paused` or `unknown` | The child's MAC may still be blocked and the pause has no kernel time bound. Treat `unknown` as paused. Lifting it is a mutation needing its own approval |
 | Restore `DIFF` mismatch | Report the `DIFF -` and `DIFF +` lines before doing anything else. Directory mtimes are a known non-restored attribute |
