@@ -219,7 +219,7 @@ The B7 service backend (#118) is merged behind `push.enabled` and `digest.enable
 
 On 2026-11-24 the owner accepted every recommendation in the decision briefs D1 to D9; they are recorded in the rows below and the briefs were removed. Decided means the choice is made, not that the feature exists or is verified on the router. D3 changes behaviour: low-urgency alert pushes (`time_request_pending`, `repeated_blocked_attempts`) are held from 21:00 to 07:00 New York (`HELD_KINDS` in `service/src/push-runtime.ts`); every other kind pushes at any hour. Built behind `push.enabled` (off; unverified on this router).
 
-Asked per phase, not all up front. Already decided (do not re-ask): ask-for-time 60 min cap, no daily limit, lifts pauses and schedules, pause wins; schedule editors, step-up only on loosening/deleting, Extra time/Skip tonight = allowance with the 60 min cap, merge before live proof behind a flag.
+Asked per phase, not all up front. Already decided (do not re-ask): ask-for-time 60 min cap, no daily limit, lifts pauses and schedules, pause wins; schedule editors, step-up only on loosening/deleting, Extra time/Skip tonight = allowance with the 60 min cap, merge before live proof behind a flag; and everything dated 2026-12-22 below.
 
 | Before | Decision |
 |---|---|
@@ -227,6 +227,7 @@ Asked per phase, not all up front. Already decided (do not re-ask): ask-for-time
 | Phase 1 | Decided (owner, 2026-10-27): the focus window ends only by a parent/admin; a child's ask never ends it. Reward Time total cap 60 min, audit retention 90 days |
 | Phase 2 | Decided (owner, 2026-11-24, D2 to D4): self-hosted ntfy with the iPhone relay on; digest to admins only, Sunday 18:00; digest quiet hours 21:00 to 07:00, alerts at any hour except a short list of low-urgency kinds held until morning |
 | Phase 3 | Decided (owner, 2026-11-24, D1): four age bands, each with a school-night and a weekend off-time, as editable starting points. Still open: timezone strategy at the live test |
+| Requests, grants and schedule controls (RD1 to RD5 in [roadmap v2](plans/roadmap-v2.md#9-proposed-owner-decisions-rd-prefix), and the [schedule editor audit](plans/schedule-editor-audit.md)) | Decided (owner, 2026-12-22); changes not built on `main`. RD1: yes, "ask in the morning" copy at night plus an off-by-default night push. RD2: no End focus on a request card. RD3: no escalation, say "Ask a parent directly". RD4: no auto-approve, revisit after the owner-only week. RD5: no preset reasons, the optional free text stays. Keep the 60-minute cap and rename Skip tonight to "Extra 60 min". Keep refusing extra time before a window starts. End extra time on the request card becomes a 15-minute pause (untimed today) |
 | Phase 4 | Decided (owner, 2026-11-24, D5, D6, D9): alert first; restricted = internet only for 24 h pending a parent's choice; alerts only at first, decide default-restrict after a month. Guests: internet only, no LAN, printers or casting, no time limit at first. DNS hardening rides this release |
 | Phase 5 | Decided (owner, 2026-11-24, D7 to D9): estimate only, no auto-pause; "online" = forwarded traffic in a minute; no limits until measured. Wider DoH list: keep the checked static list, refreshed by hand each quarter with a reminder, and no new router release for it alone (the rule lift for the kids' firewall DNS rules was given 2026-10-27) |
 
@@ -255,27 +256,26 @@ Needs live hardware (each exact router invocation needs approval):
 - Packet checks, one real child enrolment, pause and resume on a device, and the other rows in [Live proof](#live-proof): weekly block, grant and re-block, activity view, Reward Time and focus.
 - Confirm that the installed release protects the real appliance: an earlier note said a reinstall for that was due, and whether the 2026-12-20 install covered it is not recorded here.
 - Time windows with flow offload off and on, across midnight and DST; the timezone strategy is decided from this.
-- The live half of the [item 8 spike](runbooks/live-online-minutes-spike.md).
+- The live half of the [item 8 spike](runbooks/live-online-minutes-spike.md): postponed by the owner on 2026-12-22; online time stays off.
 - Push receipt on a phone, and whether the pending-requests link survives the ntfy iPhone relay.
 - Node 26.15.0 on the appliance before its next release deploy ([deploy runbook](runbooks/deploy.md)), unless already done.
 - Whether a vendor tool rewrites a shared file ([drift runbook](runbooks/shared-file-drift.md), [design note](plans/vendor-file-drift.md)).
 - The content-filter C0 probe (also needs approval as below).
 
-Needs an owner decision:
+Needs an owner decision (RD1 to RD5 and the three schedule editor audit questions are decided, see [Decisions](#decisions-only-the-owner-can-make)):
 
-- RD1 to RD5 in [roadmap v2](plans/roadmap-v2.md#9-proposed-owner-decisions-rd-prefix). Open PR #284 (not merged) builds RD1 and RD3.
 - Default-restrict for unassigned devices, after a month of alerts.
-- Exception E1 (NextDNS CLI on the router) and the C0 probe.
+- Exception E1 (NextDNS CLI on the router; deferred on 2026-12-22 until the pilot is stable) and the C0 probe.
 - A protected device's IPv6 rotation counting as drift. PR #251 added tests only and no narrowing, because a stale exclusion could leave a child's device unblocked.
-- Before `guest.enabled` is turned on: that same-segment (br-lan to br-lan) traffic is not restricted and that the service key may restrict up to 16 unscoped devices (neither is recorded here as accepted).
+- Before `guest.enabled` is turned on (the router guest profile is parked, 2026-12-22): that same-segment (br-lan to br-lan) traffic is not restricted and that the service key may restrict up to 16 unscoped devices (neither is recorded here as accepted).
 - The pass/fail limits in the item 8 live runbook.
-- From the schedule editor audit: Skip tonight beyond 60 minutes, Extra time before a window starts, and a timed or untimed End extra time on the request card.
-- A release for router changes: the two PR #249 follow-ups, the bypass counters (item 13, C3 and C5), an install watchdog, or a fix for the shared-file refusal that leaves every managed child cut off with Pause and Resume failing. It starts when a shared file has drifted and Couvre-feu must rewrite its schedule sections: after a schedule, device, focus or extra-time change, but also with no parent change, when extra time runs out or something else edited those sections ([full list](runbooks/shared-file-drift.md#what-starts-it); seen in the fixture only).
+- A release for router changes: the two PR #249 follow-ups, the bypass counters (item 13, C3 and C5; deferred on 2026-12-22 until the pilot is stable), an install watchdog, or a fix for the shared-file refusal that leaves every managed child cut off with Pause and Resume failing. It starts when a shared file has drifted and Couvre-feu must rewrite its schedule sections: after a schedule, device, focus or extra-time change, but also with no parent change, when extra time runs out or something else edited those sections ([full list](runbooks/shared-file-drift.md#what-starts-it); seen in the fixture only).
 
 Buildable offline:
 
+- Decided on 2026-12-22, not built on `main` ([Decisions](#decisions-only-the-owner-can-make)): RD1 (night copy and the off-by-default night push) and RD3 ("Ask a parent directly"), both in open PR #284 (not merged); rename Skip tonight to "Extra 60 min"; make End extra time on the request card a 15-minute pause.
 - Router, offline with fixtures but shipping only in a new release (owner call above): with the owned chains absent and an away child's old address held by another device, `apply-fw` reports `stale_selector_repair_failed` instead of `incomplete_transition_address_coverage` (it still refuses); the inbound reject is kept when another child holds the old address.
-- With `guest.enabled` on, give the web page a way to mark a guest, with wording that says the router restricts it.
+- Parked with the guest profile: with `guest.enabled` on, give the web page a way to mark a guest, with wording that says the router restricts it.
 - Web: labels for the four `schedule_*` actions in the Activity log; say "outcome unknown" when the answer to End extra time on a request card is lost.
 - Service: the urgent push mark still repeats while it cannot be written; unassigning a device can lower kept online minutes for the last 8 days; the activity view reads a retention-cut day as shorter than it was.
 - Contract changes (no router change expected): save two schedule windows at once; end an allowance without a pause.

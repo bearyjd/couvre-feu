@@ -1,6 +1,6 @@
 # Schedule editor, Extra time and Skip tonight: completed audit
 
-Status: completes section 5.9 of [roadmap-v2.md](roadmap-v2.md). The build-ready findings 1 to 6 are built in the web app (marked below); the contract changes and owner decisions are not. The sections above the findings describe the page as audited, before that work. Everything here sits behind `schedules.editable` (off by default) and is unverified on the live router.
+Status: completes section 5.9 of [roadmap-v2.md](roadmap-v2.md). The build-ready findings 1 to 6 are built in the web app (marked below); the contract changes are not. The owner decided the three open questions on 2026-12-22 (below); the resulting changes are not built on `main`. The sections above the findings describe the page as audited, before that work. Everything here sits behind `schedules.editable` (off by default) and is unverified on the live router.
 
 ## How it was checked
 
@@ -116,11 +116,11 @@ No new route, field, flag or router change. Best value first. All six are built;
 - Save school nights and weekend together: an HTTP route for a whole-set edit, with the same step-up on loosening.
 - End an allowance without pausing the child: a service route that removes only the allowance. The policy format already allows it, so no router change is expected, but none was tested.
 
-### Needs an owner decision
+### Decided by the owner on 2026-12-22
 
-- Skip tonight covers at most 60 minutes, so skipping a whole night takes repeated taps. Changing that reopens the decided 60-minute cap.
-- Granting Extra time before a window starts. Today it is refused (`schedule_not_active`).
-- Whether "End extra time" on a time request should become a timed pause as well. It is untimed today.
+- Skip tonight covers at most 60 minutes, so skipping a whole night takes repeated taps. **Decided:** keep the 60-minute cap and rename the control "Extra 60 min". Not built on `main`.
+- Granting Extra time before a window starts is refused (`schedule_not_active`). **Decided:** keep refusing. No change needed.
+- "End extra time" on a time request is untimed today. **Decided:** it becomes a 15-minute pause. Not built on `main`.
 
 ### Not a problem
 

@@ -1,6 +1,6 @@
 # Roadmap v2: remaining work and friction removal
 
-Status: proposal for owner review. Parts have since been built, each noted in its section as "Built since" (checked against `main` on 2026-12-23); everything built stays behind off-by-default flags and unverified on this router. The owner decisions D1 to D9 in [ROADMAP.md](../ROADMAP.md) are not changed. PRP-006 has its own D1 to D8, so new proposals here use the prefix **RD** (RD1 to RD5) to avoid collisions.
+Status: proposal; the owner decided RD1 to RD5 on 2026-12-22 ([section 9](#9-proposed-owner-decisions-rd-prefix)). Parts have since been built, each noted in its section as "Built since" (checked against `main` on 2026-12-23); everything built stays behind off-by-default flags and unverified on this router. The owner decisions D1 to D9 in [ROADMAP.md](../ROADMAP.md) are not changed. PRP-006 has its own D1 to D8, so new proposals here use the prefix **RD** (RD1 to RD5) to avoid collisions.
 
 Evidence labels:
 - **[E-market]**: public pages, forums, reviews. Mostly anecdotal. Existence of a feature in a big vendor shows a pattern, not that it works for this product.
@@ -75,18 +75,20 @@ Categories: **A** client or copy only; **B** needs a service contract change; **
 - A "N min granted today" chip is deferred, see 5.8.
 
 ### 5.4 Focus and Reward controls (C, owner sign-off)
+**Decided 2026-12-22 (RD2):** no End focus on a request card. The proposal as written:
+
 - Fewer default focus durations is cosmetic and unevidenced; low priority.
 - "End focus" on a pending-request card keeps F5 literally (parent only) but puts a one-tap undo next to a child's ask, which can make asks end focus in practice. That is the pressure F5 was meant to avoid. Treat as a behaviour change needing owner sign-off, not build-ready.
 
 ### 5.5 Request-link issuing (A, small to medium)
-**Built since:** #267. Copy link, Share (where the browser has it) and manual home-screen steps. No QR code and no reason chips (RD5). The proposal as written:
+**Built since:** #267. Copy link, Share (where the browser has it) and manual home-screen steps. No QR code. **Decided 2026-12-22 (RD5):** no reason chips; the optional free text stays. The proposal as written:
 
 - Show copy plus add-to-home-screen guidance at issue time. iOS needs manual Safari steps and cannot be triggered by script.
 - The link is a bearer credential shown once. A QR on the parent's screen can be shoulder-surfed, and a hand-written QR encoder is security-sensitive. Prefer copy and share only; add QR only with a vetted dependency and the AGENTS.md dependency review.
 - Canned reason chips (no stored text) need a privacy review. Proposal RD5 below.
 
 ### 5.6 Quiet-hours handling of requests (C, RD1)
-Not built on `main`. Open PR #284 (not merged) builds it.
+**Decided 2026-12-22 (RD1):** yes, morning copy plus an off-by-default night push, no TTL extension. Not built on `main`; open PR #284 (not merged) builds it. The proposal as written:
 
 - This changes **built** D3 behaviour (the hold list exists), so it needs the owner's decision before push is enabled for real use.
 - Today a request made at 22:00 is held by D3, and the `time_request_pending` alert is derived from unanswered requests, so by 07:00 the request has lapsed (TTL 15 minutes) and there is nothing left to push.
@@ -94,7 +96,7 @@ Not built on `main`. Open PR #284 (not merged) builds it.
 - Options: (a) per-parent opt-in to push `time_request_pending` at night (honest, no TTL change); (b) keep D3 and change child copy to "Ask a parent in the morning" at night instead of "Nobody answered in time". Minimum proposed: (b) copy, plus (a) as opt-in. A TTL extension is a separate, larger change and not recommended.
 
 ### 5.7 Escalation (C, largely redundant)
-Not built on `main`. Open PR #284 (not merged) covers the child-page copy.
+**Decided 2026-12-22 (RD3):** no escalation; say "Ask a parent directly". Not built on `main`; open PR #284 (not merged) covers the child-page copy. The proposal as written:
 
 - In owner mode only the owner may decide (F1). Pushing a request to another parent who cannot decide is a dead end, and per-parent push subscriptions are not built (Phase 2 lifecycle). The existing runbook order already moves to parents mode after a clean owner-only week. Proposal: no escalation build; instead, child copy "Ask a parent directly" when nobody can decide. RD3 asks the owner to confirm dropping this.
 
@@ -104,12 +106,15 @@ Not built on `main`. Open PR #284 (not merged) covers the child-page copy.
 ### 5.9 Schedule editor and Extra time / Skip tonight (A, audit complete)
 Full evidence and the sorted findings: [schedule-editor-audit.md](schedule-editor-audit.md). Checked in code and in the browser fixture; unverified on this router.
 
-**Built since:** #282 built the six web-only findings (including the End control). The contract changes and owner decisions below are not built. The bullets describe the page as audited.
+**Built since:** #282 built the six web-only findings (including the End control). The contract changes below are not built. The bullets describe the page as audited.
+
+**Decided 2026-12-22, not built on `main`:** keep the 60-minute cap and rename Skip tonight to "Extra 60 min"; keep refusing Extra time before a window starts (no change needed); the request card's End extra time becomes a 15-minute pause.
+
 - Loosening step-up is sound and the classifier fails closed.
 - Two windows with different times take 8 taps on the editor (9 from Home), counting a select as two. The second must wait until the first settles, because the service holds one unsettled change at a time. One window already covers several days with the same times.
 - Extra time and Skip tonight **can already be ended**: any manual pause removes the allowance. "Pause 15 min" on Home ends it and the schedule applies again by itself. The editor has no End control. The claim that this is a safety gap stays withdrawn, and no router change is needed.
 - Build-ready, web only: stop the 10-second refresh rebuilding an open form (it erases a half-typed time); show results and reasons in the child's card (a missing `revisionToken` is not proof of a pending change); an End control using the existing 15-minute pause; focus and error semantics.
-- Needs a contract change: saving both windows at once; ending an allowance without a pause. Needs an owner decision: Skip tonight beyond 60 minutes; Extra time before a window starts; whether the request card's End becomes a timed pause.
+- Needs a contract change: saving both windows at once; ending an allowance without a pause. The three owner questions (Skip tonight beyond 60 minutes, Extra time before a window starts, a timed End on the request card) are decided, see above.
 
 ### 5.10 Bypass detection (D, premature)
 - PR #257 added signals behind `bypassDetection`, but per ROADMAP item 13 there is no live producer: the C3 DNS counter, scoped conntrack read and reject rules are unbuilt router changes, thresholds are placeholders, and the C0 probe awaits approval. Tuning and a sensitivity control are premature. The hand-recorded coverage matrix has had a web panel and an audit entry since #281.
@@ -128,10 +133,10 @@ Full evidence and the sorted findings: [schedule-editor-audit.md](schedule-edito
 | 5.1 | built (#279); push receipt on phone still to check |
 | 5.2 | built in part (#266, #275); live grant proof for any "switching on" state |
 | 5.3 | built (#268) |
-| 5.4 | owner sign-off; live focus and reward tests |
-| 5.5 | built (#267); privacy review for chips; dependency review for QR |
-| 5.6 | RD1 before push is enabled for real use |
-| 5.9 | web-only items built (#282); the rest needs a contract change or an owner decision |
+| 5.4 | live focus and reward tests; End focus on a request card is not built (RD2) |
+| 5.5 | built (#267); dependency review for QR; no chips (RD5) |
+| 5.6 | decided (RD1); merge before push is enabled for real use |
+| 5.9 | web-only items built (#282); decided on 2026-12-22 and to build: the rename and the 15-minute End; the rest needs a contract change |
 | 5.10 | Phase 4 router release, C0 probe approval |
 
 Global gate: Phase 0 and the scoped grant, reward and focus live tests.
@@ -139,10 +144,10 @@ Global gate: Phase 0 and the scoped grant, reward and focus live tests.
 ## 7. Order
 
 1. Phase 0 live proof (Section 2). Nothing below changes what must come first.
-2. RD1 owner decision, asked now because D3's hold is already built and push is not yet enabled.
+2. Build RD1 (decided 2026-12-22) before push is enabled, because D3's hold is already built.
 3. Read the child status states (small, unblocks 5.2). The schedule editor audit is done.
 4. Done: 5.1, 5.2 (in part), 5.3 and 5.5, ahead of the push receipt check.
-5. 5.4 after owner sign-off. The web-only items of 5.9 are done.
+5. The 5.9 changes decided on 2026-12-22 (rename, 15-minute End on the request card). Its web-only audit items are done. 5.4 has no End focus to build (RD2).
 6. 5.10 rides the Phase 4 release.
 
 ## 8. Success measures and kill criteria
@@ -154,6 +159,8 @@ Proposed, to be agreed with the owner. Audit rows can supply most of this data c
 - Run a short parent and child walkthrough on the demo router before 5.2 and 5.6 copy is final.
 
 ## 9. Proposed owner decisions (RD prefix)
+
+**Decided 2026-12-22:** RD1 yes (morning copy plus an off-by-default night push); RD2 no End focus on a request card; RD3 no escalation, say "Ask a parent directly"; RD4 no auto-approve, revisit after the owner-only week; RD5 no preset reasons, keep the optional free text. None is built on `main`; RD2, RD4 and RD5 need no build. The questions as asked:
 
 - **RD1**: quiet-hours handling of `time_request_pending` (changes built D3 behaviour). Recommend (b) copy plus (a) opt-in; no TTL extension.
 - **RD2**: whether "End focus" on a request card is acceptable given F5.
