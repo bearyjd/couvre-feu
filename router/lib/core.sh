@@ -978,7 +978,9 @@ cf_status() {
     else cf_ok=false; cf_drift=true; fi
     if [ -e "$CF_RUNTIME/firewall.intent" ] || [ -L "$CF_RUNTIME/firewall.intent" ];then cf_ok=false;cf_drift=true;[ -n "$CF_ERROR" ] || CF_ERROR=apply_incomplete;fi
     if [ -e "$CF_RUNTIME/error" ]; then
-        cf_safe_file "$CF_RUNTIME/error" || CF_ERROR=unsafe_error_record
+        if ! cf_safe_file "$CF_RUNTIME/error";then CF_ERROR=unsafe_error_record
+        # Expiry held during shared-file drift (cf_shared_drift_gate): name the cause, not the plan difference that follows from it.
+        elif [ "$(awk 'NR==1{print}' "$CF_RUNTIME/error")" = shared_file_drift ];then CF_ERROR=shared_file_drift;fi
         cf_ok=false
         [ -n "$CF_ERROR" ] || CF_ERROR=previous_apply_failed
     fi
@@ -1056,6 +1058,7 @@ cf_main() {
     if ! cf_preflight_baseline_prepare;then cf_status;return 1;fi
     if ! cf_preflight; then cf_status;return 1;fi
     if ! cf_preflight_baseline_clear;then cf_status;return 1;fi
+    if ! cf_shared_drift_gate;then cf_status;return 1;fi
     if ! cf_transition_prepare;then cf_error_record;cf_status;return 1;fi
     case $cf_action in sync|pause|resume)
         if [ -n "$CF_METADATA" ];then

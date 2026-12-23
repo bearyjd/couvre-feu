@@ -10,7 +10,7 @@
 | release.sha256 | frozen manifest (tools/freeze-router-release.py [--check \| --emit DIR]); `--emit` refuses unless router/ is frozen, then writes the shippable tree (cfctl-ssh and cfctl-scope stripped of their CF_TEST_MODE block) to a new DIR. Emitted files are operator-owned (dirs 0700, scripts and static helper 0755, other lib 0644, release.sha256 0600): copy them to the router as root. Only these two wrappers are stripped; other CF_TEST_MODE gates remain in the tree but are unreachable over SSH because the wrappers `exec env -i` |
 | lib/busybox-static | pinned aarch64 static BusyBox setsid launcher; installed root:root0755 under /usr/lib/couvrefeu; journaled exact restore/removal, verified before execution |
 | lib/core.sh | validation, backend wrappers, state load/edit, pause/resume, CLI dispatch |
-| lib/firewall.sh | plan/apply/verify, slots, transition journal, guards, cleanup |
+| lib/firewall.sh | plan/apply/verify, slots, transition journal, guards, cleanup; `cf_shared_drift_gate` refuses a change that must rewrite `cf_sched_*` while a shared file has drifted, before the save and the guard (`shared_file_drift`) |
 | lib/rpc.sh | rpc-sync/status envelope, checkpoints, receipts, scope check |
 | lib/activity.sh | byte/blocked counters, `rpc-activity` |
 | lib/install-common.sh | shared install/uninstall, admin recovery, immutable baseline and `CFRETIREMENT 2` retirement |
@@ -21,7 +21,7 @@ Slot model: two slots a/b. Static hooks cf_fwd, cf_input, cf_dns (filter v4/v6 +
 
 Guest profile (optional policy field `guests`, at most 16; state record `GUEST`): those MACs get internet only, protected MACs are never included; same-segment br-lan traffic is not blocked. Unverified on this router.
 
-Recovery behaviour since 2026-12: `expire`/`apply-fw` restore lost hooks even while a blocked child is offline; they release an away child's reassigned address from the inbound reject; unrelated LAN devices do not count as drift; a stale platform lock is reported (`cfctl status --json` `platform_lock`) but never reclaimed automatically; the router script's IPv6 copy of the DNS chains is tolerated. Fixtures only, not packet evidence.
+Recovery behaviour since 2026-12: `expire`/`apply-fw` restore lost hooks even while a blocked child is offline; they release an away child's reassigned address from the inbound reject; unrelated LAN devices do not count as drift; a stale platform lock is reported (`cfctl status --json` `platform_lock`) but never reclaimed automatically; the router script's IPv6 copy of the DNS chains is tolerated; when extra time ends during shared-file drift, the installed kernel-gated blocks stay in force with no guard if they are proven to cover the policy, otherwise the repair fails closed as before ([contract](../enforcement-contract.md#unchanged-reconciliation-and-reconstruction-risk)). Fixtures only, not packet evidence.
 
 State under /etc/couvrefeu: state (versioned policy + history), rpc-allowed (live scope MACs: a valid superset of the immutable install-time floor `backup/*rpc-allowed.staged`), protected, runtime/ (firewall.owned: line 2 = slot), backup/ (originals, ready/complete markers, *.staged, restoring, kernel-cleaned, no-kernel-mutations). Installed code: /usr/sbin/cfctl, /usr/lib/couvrefeu/, /etc/crontabs/root entry.
 

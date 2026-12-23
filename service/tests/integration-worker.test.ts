@@ -209,9 +209,9 @@ test('an empty installed policy can be observed but cannot falsely enable the co
         const people = f.policy.people(actor); assert.equal(people.people[0].status, 'unknown'); assert.equal(people.revisionToken, null); assert.ok(people.errors.includes('pilot_device_not_enrolled'));
     } finally { f.cleanup(); }
 });
-// Only the router's own pre-write refusal of this attempt (one of the four codes, base unchanged, no receipt, not named
+// Only the router's own pre-write refusal of this attempt (one of the five codes, base unchanged, no receipt, not named
 // current) fails a change; anything else stays unknown because the outcome cannot be proven.
-const PRE_WRITE = ['incomplete_address_coverage', 'incomplete_transition_address_coverage', 'rpc_scope_overlap', 'protected_mac_overlap'];
+const PRE_WRITE = ['incomplete_address_coverage', 'incomplete_transition_address_coverage', 'rpc_scope_overlap', 'protected_mac_overlap', 'shared_file_drift'];
 async function refusedApply(reject: string, transform: ((o: any, id: string) => any) | null, before?: (f: ReturnType<typeof integrationFixture>) => void) {
     const f = integrationFixture(variant);
     try {

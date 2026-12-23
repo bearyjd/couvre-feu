@@ -15,7 +15,7 @@ export const TOKEN = /^"s(?:0|[1-9][0-9]{0,9})-r(?:0|[1-9][0-9]{0,9})-[0-9a-f]{6
 /** Client idempotency keys. The `tr-` prefix belongs to the time-request service (its re-pause keys), so a client key can never mimic one. */
 export const CLIENT_KEY = /^(?!tr-)[A-Za-z0-9_-]{16,128}$/;
 /** Router replies to an rpc-sync that it refused under its lock before writing anything (router/lib/rpc.sh). */
-export const PRE_WRITE_REJECTIONS: ReadonlySet<string> = new Set(['incomplete_address_coverage', 'incomplete_transition_address_coverage', 'rpc_scope_overlap', 'protected_mac_overlap']);
+export const PRE_WRITE_REJECTIONS: ReadonlySet<string> = new Set(['incomplete_address_coverage', 'incomplete_transition_address_coverage', 'rpc_scope_overlap', 'protected_mac_overlap', 'shared_file_drift']);
 /** The router needs a DHCP lease or neighbour entry for these MACs; it does not say which one was missing. */
 export const ADDRESS_COVERAGE_REJECTIONS: ReadonlySet<string> = new Set(['incomplete_address_coverage', 'incomplete_transition_address_coverage']);
 
