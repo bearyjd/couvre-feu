@@ -143,11 +143,13 @@ Global gate: Phase 0 and the scoped grant, reward and focus live tests.
 
 ## 7. Order
 
-1. Phase 0 live proof (Section 2). Nothing below changes what must come first.
+**The next step is the live pilot, not more features.**
+
+1. Phase 0 live proof and the pilot (Section 2). Nothing below changes what must come first.
 2. RD1: done (#284). The night push stays off by default.
 3. Read the child status states (small, unblocks 5.2). The schedule editor audit is done.
 4. Done: 5.1, 5.2 (in part), 5.3 and 5.5, ahead of the push receipt check.
-5. The 5.9 changes decided on 2026-12-22 (rename, 15-minute End on the request card). Its web-only audit items are done. 5.4 has no End focus to build (RD2).
+5. The 5.9 changes decided on 2026-12-22 (rename, 15-minute End on the request card): not on `main`; PR #286 is open. Its web-only audit items are done. 5.4 has no End focus to build (RD2).
 6. 5.10 rides the Phase 4 release.
 
 ## 8. Success measures and kill criteria
@@ -160,7 +162,17 @@ Proposed, to be agreed with the owner. Audit rows can supply most of this data c
 
 ## 9. Proposed owner decisions (RD prefix)
 
-**Decided 2026-12-22:** RD1 yes (morning copy plus an off-by-default night push); RD2 no End focus on a request card; RD3 no escalation, say "Ask a parent directly"; RD4 no auto-approve, revisit after the owner-only week; RD5 no preset reasons, keep the optional free text. RD1 and RD3 are built (#284); RD2, RD4 and RD5 need no build. The questions as asked:
+**Decided 2026-12-22.** RD1 and RD3 are built (#284); RD2, RD4 and RD5 need no build. The reasons are this plan's analysis, not a quotation of the owner:
+
+- **RD1** yes: morning copy plus an off-by-default night push. A request lapses after 15 minutes, so a held push has nothing to point to in the morning, and a longer lifetime risks a stale grant.
+- **RD2** no End focus on a request card. A one-tap end next to a child's ask could make asking end focus (F5).
+- **RD3** no escalation; say "Ask a parent directly". In owner mode only the owner can decide.
+- **RD4** no auto-approve; revisit after the owner-only week. Grants are not yet proven on this router.
+- **RD5** no preset reasons; keep the optional free text. Preset reasons would first need a privacy review.
+
+The other decisions of the same date are in [ROADMAP.md](../ROADMAP.md#decisions-of-2026-12-22). **The next step is the live pilot, not more features.**
+
+The questions as asked:
 
 - **RD1**: quiet-hours handling of `time_request_pending` (changes built D3 behaviour). Recommend (b) copy plus (a) opt-in; no TTL extension.
 - **RD2**: whether "End focus" on a request card is acceptable given F5.
