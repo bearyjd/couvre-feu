@@ -26,6 +26,23 @@ test('admin sees quiet hours, held kinds as plain labels, the digest schedule, p
   await expect(panel(page)).not.toContainText(/delivered/i);
 });
 
+test('night requests: held by default, sent at any hour with the option, always described as one setting for the installation', async ({ page, integration: f }) => {
+  let heldKinds = ['time_request_pending', 'repeated_blocked_attempts'];
+  await page.route('**/push/settings', (route) => route.fulfill(json({ push: { ...SETTINGS.push, heldKinds } })));
+  await open(page, f);
+  const night = panel(page).locator('[data-night-requests]');
+  await expect(night).toContainText('Held.');
+  await expect(night).toContainText('expires after 15 minutes');
+  await expect(night).toContainText('One setting for the whole installation, not per parent.');
+  heldKinds = ['repeated_blocked_attempts'];
+  await page.reload();
+  await page.locator('#tab-more').click();
+  await expect(night).toHaveText('Sent at any hour, to every phone on the shared push topic. One setting for the whole installation, not per parent.');
+  await expect(panel(page).locator('[data-held] li')).toHaveText(['Repeated blocked attempts']);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  if (process.env.CF_SHOTS) await panel(page).screenshot({ path: `${process.env.CF_SHOTS}/night-panel.png` });
+});
+
 test('quiet right now and not set up are shown as such', async ({ page, integration: f }) => {
   const body = { push: { ...SETTINGS.push, configured: false, quietHours: { ...SETTINGS.push.quietHours, activeNow: true } } };
   await page.route('**/push/settings', (route) => route.fulfill(json(body)));

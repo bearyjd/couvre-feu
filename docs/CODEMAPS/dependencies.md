@@ -1,7 +1,7 @@
-<!-- Generated: 2026-12-23 | Files scanned: 567 (origin/main 3524e35, excl. .trail) | Token estimate: ~650 -->
+<!-- Generated: 2026-12-23 | Files scanned: 569 (origin/main e98732f, excl. .trail) | Token estimate: ~650 -->
 # Dependencies
 Runtime: `@simplewebauthn/server` 14.2.1 only (service). Node 26.15.0, npm 11.21.3 (engines, AGENTS.md, CI, Dockerfile: exact pins).
-Dev: typescript 7.0.2, @playwright/test 1.66.0, @types/node 26.6.12, @levischuck/tiny-cbor 0.4.2. `tsc --noEmit`, no build step (node runs .ts).
+Dev: typescript 7.0.2, @playwright/test 1.66.1, @types/node 26.6.12, @levischuck/tiny-cbor 0.4.2. `tsc --noEmit`, no build step (node runs .ts).
 Node built-ins used: node:sqlite, https/http, child_process (ssh), crypto.
 
 External services (all optional or off by default):
@@ -21,4 +21,4 @@ CI (.github/workflows/ci.yml, "isolated-project-checks"; actions checkout@v7, se
 3. `fixture_shards`: 43 partitions (10 suites x 4, plus a fifth each for test-core.py, test-penn-pilot.py and test-rpc.py; `PARTITION_COUNTS` in tests/run-fixtures.py); receipts per shard.
 4. `fixtures`: gate requiring 1-3 and all 43 unique partitions.
 5. `local-demo`: `npm ci`, typecheck, `npm run test:service`, Playwright chromium, `npm run test:web`.
-Tests: tests/test-*.py (router fixtures; test-timeout-audit.py fails unjustified tight timeouts), service/tests (118 files) + shared/tests (17) via node --test, web/tests (39 specs).
+Tests: tests/test-*.py (router fixtures; test-timeout-audit.py fails unjustified tight timeouts), service/tests (119 files) + shared/tests (17) via node --test, web/tests (39 specs).

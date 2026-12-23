@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { actor, integrationFixture } from './fixtures/integration.ts';
 import { NtfyPush, ntfySettings, pushText } from '../src/push-sender.ts';
-import { startNotifications, weeklyCounts } from '../src/push-runtime.ts';
+import { heldKinds, startNotifications, weeklyCounts } from '../src/push-runtime.ts';
 import { digestTick, inQuietHours, latestDigestSlot } from '../src/digest.ts';
 import type { DigestDeps } from '../src/digest.ts';
 
@@ -349,10 +349,10 @@ test('a failed digest send is retried until it lands, and weeks missed collapse 
 const NIGHT = utc(2026, 11, 3, 4, 0), MORNING = utc(2026, 11, 3, 12, 0); // 23:00 and 07:00 EST
 const alertRow = (f: ReturnType<typeof integrationFixture>, kind: string, state = 'open', details = '{}', severity = 'info', person = 'pilot') => f.store.run("INSERT INTO parent_alerts(person_id,kind,severity,created_at,first_seen,last_seen,count,state,details) VALUES(?,?,?,?,?,?,1,?,?)", person, kind, severity, f.now(), f.now(), f.now(), state, details);
 const mark = (f: ReturnType<typeof integrationFixture>, key: string) => f.store.get<{value: number}>('SELECT value FROM notify_state WHERE key=?', key)?.value;
-async function quiet(start: number, run: (h: {f: ReturnType<typeof integrationFixture>; ntfy: Awaited<ReturnType<typeof fakeNtfy>>; logs: string[]; set(t: number): void; boot(): ReturnType<typeof startNotifications> & {}}) => Promise<void>, handler?: Parameters<typeof fakeNtfy>[0]) {
+async function quiet(start: number, run: (h: {f: ReturnType<typeof integrationFixture>; ntfy: Awaited<ReturnType<typeof fakeNtfy>>; logs: string[]; set(t: number): void; boot(requestsAtNight?: boolean): ReturnType<typeof startNotifications> & {}}) => Promise<void>, handler?: Parameters<typeof fakeNtfy>[0]) {
     const f = integrationFixture(), ntfy = await fakeNtfy(handler), logs: string[] = [];
     let clock = start;
-    const boot = () => startNotifications({...f.config, push: {enabled: true}}, f.store, {env: ntfy.env, now: () => clock, options: {sleep: noSleep, log: l => logs.push(String(l))}})!;
+    const boot = (requestsAtNight?: boolean) => startNotifications({...f.config, push: {enabled: true, ...(requestsAtNight === undefined ? {} : {requestsAtNight})}}, f.store, {env: ntfy.env, now: () => clock, options: {sleep: noSleep, log: l => logs.push(String(l))}})!;
     try { await run({f, ntfy, logs, set: t => { clock = t; }, boot}); } finally { ntfy.close(); f.cleanup(); }
 }
 
@@ -429,12 +429,12 @@ test('a failed send moves neither watermark and the next pass retries', async ()
     let failing = true;
     await quiet(MORNING, async ({f, ntfy, boot}) => {
         const n = boot(); await n.tick();
-        const urgent = mark(f, 'alert_push_id'), held = mark(f, 'alert_held_push_id');
+        const urgent = mark(f, 'alert_push_id'), held = mark(f, 'alert_request_push_id');
         alertRow(f, 'new_device'); alertRow(f, 'time_request_pending');
-        await n.tick(); assert.equal(mark(f, 'alert_push_id'), urgent); assert.equal(mark(f, 'alert_held_push_id'), held);
+        await n.tick(); assert.equal(mark(f, 'alert_push_id'), urgent); assert.equal(mark(f, 'alert_request_push_id'), held);
         failing = false; const before = ntfy.seen.length; await n.tick();
         assert.equal(ntfy.seen.length, before + 1);
-        assert.ok(mark(f, 'alert_push_id')! > urgent!); assert.ok(mark(f, 'alert_held_push_id')! > held!);
+        assert.ok(mark(f, 'alert_push_id')! > urgent!); assert.ok(mark(f, 'alert_request_push_id')! > held!);
         await n.stop();
     }, (_s, _n, res) => { res.statusCode = failing ? 500 : 200; res.end('{}'); });
 });
@@ -446,7 +446,7 @@ test('upgrade seeding: the held mark starts at the urgent mark, with no backlog 
         f.store.run("INSERT INTO notify_state(key,value) VALUES('alert_push_id',?)", top);
         alertRow(f, 'repeated_blocked_attempts');
         const n = boot(); await n.tick();
-        assert.equal(mark(f, 'alert_held_push_id'), top);
+        assert.equal(mark(f, 'alert_held_push_id'), top); assert.equal(mark(f, 'alert_request_push_id'), top);
         assert.equal(ntfy.seen.length, 0, 'old backlog not replayed, newer held alert held');
         set(MORNING); await n.tick(); assert.equal(ntfy.seen.length, 1); await n.stop();
     });
@@ -456,7 +456,7 @@ test('fresh enable seeds both marks from the newest alert', async () => {
         alertRow(f, 'time_request_pending'); alertRow(f, 'new_device');
         const n = boot(); await n.tick();
         const top = f.store.get<{m: number}>('SELECT MAX(id) m FROM parent_alerts')!.m;
-        assert.equal(mark(f, 'alert_push_id'), top); assert.equal(mark(f, 'alert_held_push_id'), top);
+        assert.equal(mark(f, 'alert_push_id'), top); assert.equal(mark(f, 'alert_held_push_id'), top); assert.equal(mark(f, 'alert_request_push_id'), top);
         assert.equal(ntfy.seen.length, 0); await n.stop();
     });
 });
@@ -533,14 +533,14 @@ test('a held alert pushes just before 21:00 and is held at and just after 21:00'
 async function failBetweenMarks({f, ntfy, logs, boot}: Parameters<Parameters<typeof quiet>[1]>[0]) {
     const night = boot(); await night.tick();
     alertRow(f, 'time_request_pending'); await night.tick(); await night.stop();
-    const heldBefore = mark(f, 'alert_held_push_id');
+    const heldBefore = mark(f, 'alert_request_push_id');
     alertRow(f, 'new_device');
     const urgentId = f.store.get<{m: number}>('SELECT MAX(id) m FROM parent_alerts')!.m;
     const store = new Proxy(f.store, {get: (target, key) => {
         const value = Reflect.get(target, key, target);
         if (key !== 'run') return typeof value === 'function' ? value.bind(target) : value;
         return (sql: string, ...args: unknown[]) => {
-            if (args[0] === 'alert_held_push_id') throw new Error('stopped between the marks');
+            if (args[0] === 'alert_request_push_id') throw new Error('stopped between the marks');
             return (value as (...a: unknown[]) => unknown).call(target, sql, ...args);
         };
     }});
@@ -549,7 +549,7 @@ async function failBetweenMarks({f, ntfy, logs, boot}: Parameters<Parameters<typ
     assert.equal(ntfy.seen.length, 1);
     assert.ok(logs.includes('push_alert_pass_failed\n'));
     assert.equal(mark(f, 'alert_push_id'), urgentId);
-    assert.equal(mark(f, 'alert_held_push_id'), heldBefore);
+    assert.equal(mark(f, 'alert_request_push_id'), heldBefore);
     return {failing, urgentId};
 }
 // Intended at-least-once behaviour: a sent mark that was not saved before a restart cannot be known, so that held alert is pushed once more.
@@ -560,7 +560,7 @@ test('a failure between the two marks loses no held alert: after a restart it is
         h.set(MORNING); const n = h.boot(); await n.tick(); await n.tick();
         assert.equal(h.ntfy.seen.length, 2, 'the held alert, whose mark was not stored, is pushed again, once');
         assert.equal(mark(h.f, 'alert_push_id'), urgentId);
-        assert.equal(mark(h.f, 'alert_held_push_id'), heldId); await n.stop();
+        assert.equal(mark(h.f, 'alert_request_push_id'), heldId); await n.stop();
     });
 });
 test('a failure between the two marks does not repeat the urgent alert after a restart', async () => {
@@ -585,18 +585,19 @@ test('with the held mark unwritable, a newer held alert still pushes once, a fai
             const value = Reflect.get(target, key, target);
             if (key !== 'run') return typeof value === 'function' ? value.bind(target) : value;
             return (sql: string, ...args: unknown[]) => {
-                if (!writable && args[0] === 'alert_held_push_id') throw new Error('secret disk detail');
+                if (!writable && (args[0] === 'alert_held_push_id' || args[0] === 'alert_request_push_id')) throw new Error('secret disk detail');
                 return (value as (...a: unknown[]) => unknown).call(target, sql, ...args);
             };
         }}) as typeof h.f.store;
-        const first = h.boot(); await first.tick(); await first.stop(); // seeds both marks while the store works
-        const before = mark(h.f, 'alert_held_push_id');
+        const first = h.boot(); await first.tick(); await first.stop(); // seeds the marks while the store works
+        const before = mark(h.f, 'alert_request_push_id'), heldBefore = mark(h.f, 'alert_held_push_id');
         const n = startNotifications({...h.f.config, push: {enabled: true}}, store, {env: h.ntfy.env, now: () => MORNING, options: {sleep: noSleep, log: l => h.logs.push(String(l))}})!;
         const newest = () => h.f.store.get<{m: number}>('SELECT MAX(id) m FROM parent_alerts')!.m;
         try {
             alertRow(h.f, 'time_request_pending'); await n.tick(); await n.tick();
             assert.equal(h.ntfy.seen.length, 1);
-            assert.equal(mark(h.f, 'alert_held_push_id'), before, 'nothing claims the mark was saved');
+            const requestId = newest();
+            assert.equal(mark(h.f, 'alert_request_push_id'), before, 'nothing claims the mark was saved');
             assert.ok(h.logs.includes('push_held_mark_unsaved\n'));
             refuse = true;
             alertRow(h.f, 'repeated_blocked_attempts'); await n.tick();
@@ -606,12 +607,84 @@ test('with the held mark unwritable, a newer held alert still pushes once, a fai
             assert.equal(h.ntfy.seen.length, failed + 1, 'a failed send is not remembered as sent');
             await n.tick();
             assert.equal(h.ntfy.seen.length, failed + 1);
+            assert.equal(mark(h.f, 'alert_held_push_id'), heldBefore);
             writable = true; await n.tick();
+            assert.equal(mark(h.f, 'alert_request_push_id'), requestId);
             assert.equal(mark(h.f, 'alert_held_push_id'), newest(), 'saved without another push');
             assert.equal(h.ntfy.seen.length, failed + 1);
             assert.ok(!h.logs.join('').includes('secret'));
         } finally { await n.stop(); }
     }, (_s, _n, res) => { res.statusCode = refuse ? 500 : 200; res.end('{}'); });
+});
+
+// ---- push.requestsAtNight (owner decision RD1): extra-time requests push at any hour, for the whole installation. ----
+test('requestsAtNight: a request pushes once during quiet hours, the other held kind still waits for 07:00', async () => {
+    await quiet(NIGHT, async ({f, ntfy, set, logs, boot}) => {
+        const n = boot(true); await n.tick();
+        alertRow(f, 'repeated_blocked_attempts'); await n.tick(); assert.equal(ntfy.seen.length, 0);
+        alertRow(f, 'time_request_pending', 'open', JSON.stringify({note: HOSTILE})); await n.tick(); await n.tick();
+        assert.equal(ntfy.seen.length, 1, 'only the request is pushed, once');
+        assert.equal(ntfy.seen[0].body, 'New alert. Open the app to see it.');
+        for (const text of [JSON.stringify(ntfy.seen[0]), logs.join('')]) for (const forbidden of [HOSTILE, 'Zed', 'pilot', 'time_request']) assert.ok(!text.includes(forbidden), forbidden);
+        set(MORNING); await n.tick(); await n.tick();
+        assert.equal(ntfy.seen.length, 2, 'the held kind with the lower id was not lost'); await n.stop();
+    });
+});
+test('requestsAtNight: absent and false hold the request like before', async () => {
+    for (const option of [undefined, false]) await quiet(NIGHT, async ({f, ntfy, set, boot}) => {
+        const n = boot(option); await n.tick();
+        alertRow(f, 'time_request_pending'); await n.tick(); assert.equal(ntfy.seen.length, 0);
+        set(MORNING); await n.tick(); assert.equal(ntfy.seen.length, 1); await n.stop();
+    });
+});
+test('turning requestsAtNight on across a restart sends the waiting request once, even below newer urgent alerts', async () => {
+    await quiet(NIGHT, async ({f, ntfy, set, boot}) => {
+        const off = boot(false); await off.tick();
+        alertRow(f, 'time_request_pending'); alertRow(f, 'repeated_blocked_attempts'); alertRow(f, 'new_device'); await off.tick(); await off.stop();
+        assert.equal(ntfy.seen.length, 1, 'the urgent alert');
+        const on = boot(true); await on.tick(); await on.tick();
+        assert.equal(ntfy.seen.length, 2, 'the request held so far, once');
+        set(MORNING); await on.tick(); await on.tick();
+        assert.equal(ntfy.seen.length, 3, 'the other held kind at 07:00'); await on.stop();
+    });
+});
+test('turning requestsAtNight off across a restart neither repeats a pushed request nor loses the next one', async () => {
+    await quiet(NIGHT, async ({f, ntfy, set, boot}) => {
+        const on = boot(true); await on.tick();
+        alertRow(f, 'repeated_blocked_attempts'); alertRow(f, 'time_request_pending'); await on.tick(); await on.stop();
+        assert.equal(ntfy.seen.length, 1);
+        const off = boot(false); await off.tick(); assert.equal(ntfy.seen.length, 1, 'not repeated at night');
+        alertRow(f, 'time_request_pending', 'open', '{}', 'info', 'kid2'); await off.tick(); assert.equal(ntfy.seen.length, 1, 'held again');
+        set(MORNING); await off.tick(); await off.tick();
+        assert.equal(ntfy.seen.length, 2, 'one push for both alerts still waiting'); await off.stop();
+        const again = boot(true); await again.tick(); assert.equal(ntfy.seen.length, 2, 'nothing repeats when it is turned on again'); await again.stop();
+    });
+});
+test('a daytime push is not repeated when requestsAtNight changes afterwards, in either direction', async () => {
+    for (const first of [true, false]) await quiet(MORNING, async ({f, ntfy, set, boot}) => {
+        const before = boot(first); await before.tick();
+        alertRow(f, 'new_device'); alertRow(f, 'time_request_pending'); await before.tick(); await before.stop();
+        assert.equal(ntfy.seen.length, 1);
+        set(NIGHT + 86400); const after = boot(!first); await after.tick();
+        set(MORNING + 86400); await after.tick();
+        assert.equal(ntfy.seen.length, 1, `first ${first}`); await after.stop();
+    });
+});
+test('upgrade with requestsAtNight on: requests already pushed under the shared held mark do not repeat, a waiting one is sent', async () => {
+    await quiet(NIGHT, async ({f, ntfy, boot}) => {
+        alertRow(f, 'time_request_pending');
+        const pushed = f.store.get<{m: number}>('SELECT MAX(id) m FROM parent_alerts')!.m;
+        f.store.run('CREATE TABLE IF NOT EXISTS notify_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT');
+        for (const [key, value] of [['alert_push_id', 0], ['alert_held_push_id', pushed]] as const) f.store.run('INSERT INTO notify_state(key,value) VALUES(?,?)', key, value);
+        const n = boot(true); await n.tick(); assert.equal(ntfy.seen.length, 0, 'no replay');
+        assert.equal(mark(f, 'alert_request_push_id'), pushed);
+        alertRow(f, 'time_request_pending', 'open', '{}', 'info', 'kid2'); await n.tick(); assert.equal(ntfy.seen.length, 1); await n.stop();
+    });
+});
+test('heldKinds names the kinds the running options really hold', () => {
+    assert.deepEqual(heldKinds(), ['time_request_pending', 'repeated_blocked_attempts']);
+    assert.deepEqual(heldKinds({requestsAtNight: false}), ['time_request_pending', 'repeated_blocked_attempts']);
+    assert.deepEqual(heldKinds({requestsAtNight: true}), ['repeated_blocked_attempts']);
 });
 
 // Last send outcome: integer epochs in notify_state, read by the settings route. Never reason text.

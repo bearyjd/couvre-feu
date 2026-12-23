@@ -12,6 +12,8 @@ const BASE_FIELDS = ['allowanceUntil', 'canRequest', 'code', 'createdAt', 'expir
 type World = Awaited<ReturnType<typeof world>>;
 const token = (w: World) => w.f.policy.people(actor).revisionToken!;
 const status = (w: World) => w.service.status(w.link.token, 'client-a');
+/** The fixture clock runs through New York quiet hours; quietHours has its own tests in request-page-night.test.ts. */
+const fields = (value: object) => Object.keys(value).filter(key => key !== 'quietHours').sort();
 /** Starts and applies a focus window; returns the deadline the router holds. */
 async function startFocus(w: World, minutes = 60, key = 'focus_key_12345678901') {
     w.f.config.focus = {enabled: true};
@@ -22,11 +24,11 @@ async function startFocus(w: World, minutes = 60, key = 'focus_key_12345678901')
 test('the child status carries only focusUntil during a focus window, on the poll and on the submit response', async () => {
     const w = await world();
     try {
-        assert.deepEqual(Object.keys(status(w)).sort(), BASE_FIELDS, 'absent without a focus window');
+        assert.deepEqual(fields(status(w)), BASE_FIELDS, 'absent without a focus window');
         const until = await startFocus(w);
         const polled = status(w);
         assert.equal(polled.focusUntil, until);
-        assert.deepEqual(Object.keys(polled).sort(), [...BASE_FIELDS, 'focusUntil'].sort(), 'nothing else is disclosed');
+        assert.deepEqual(fields(polled), [...BASE_FIELDS, 'focusUntil'].sort(), 'nothing else is disclosed');
         const ops = () => w.f.store.get<{n: number}>('SELECT count(*) n FROM operations')!.n, before = ops();
         const asked = w.service.submit(w.link.token, 15, 'homework', 'client-a');
         assert.equal(asked.state, 'pending', 'an ask during focus waits for a parent; it is not unsupported');
@@ -65,7 +67,7 @@ test('the end time disappears at expiry, on a parent Resume and when a manual pa
 test('a manual pause, a bedtime and a queued focus window that the router has not applied are not disclosed', async () => {
     for (const over of [{pauses: [{person: 'pilot', until: 0}]}, bedtime]) {
         const w = await world(over);
-        try { w.f.config.focus = {enabled: true}; assert.deepEqual(Object.keys(status(w)).sort(), BASE_FIELDS); } finally { w.f.cleanup(); }
+        try { w.f.config.focus = {enabled: true}; assert.deepEqual(fields(status(w)), BASE_FIELDS); } finally { w.f.cleanup(); }
     }
     const w = await world();
     try {
@@ -79,7 +81,7 @@ test('flag off or a stale router observation: no field, and the rest of the stat
     const w = await world();
     try {
         const until = await startFocus(w);
-        for (const flag of [undefined, {enabled: false}]) { w.f.config.focus = flag; assert.deepEqual(Object.keys(status(w)).sort(), BASE_FIELDS); }
+        for (const flag of [undefined, {enabled: false}]) { w.f.config.focus = flag; assert.deepEqual(fields(status(w)), BASE_FIELDS); }
         w.f.config.focus = {enabled: true};
         assert.equal(status(w).focusUntil, until);
         w.f.advance(600);

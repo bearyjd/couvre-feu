@@ -1,4 +1,4 @@
-<!-- Generated: 2026-12-23 | Files scanned: 567 (origin/main 3524e35, excl. .trail) | Token estimate: ~850 -->
+<!-- Generated: 2026-12-23 | Files scanned: 569 (origin/main e98732f, excl. .trail) | Token estimate: ~850 -->
 # Frontend (web/public, static PWA, no bundler)
 | File | Role |
 |---|---|
@@ -28,7 +28,7 @@
 | digest-preview.js | "Weekly digest preview" panel in More (`#more/digest`; admin only; `GET /digest/preview`; 404/403 hides it, 503 shows "unavailable", never zero; nothing persisted, cleared on sign-out; refetches after offline) |
 | install-readiness.js | "Install readiness" panel (`/admin/install-readiness`, admin) |
 | pwa-update.js | update prompt and session grace (`createUpdatePrompt`, `createSessionGrace`); pairs with the `skipWaiting` handler in sw.js |
-| request.html, request.js | child page; token in URL fragment; countdown from the server `Date` header; focus window notice (`focusUntil`) |
+| request.html, request.js | child page; token in URL fragment; countdown from the server `Date` header; focus window notice (`focusUntil`), night copy (`quietHours`), "Ask a parent directly" instead of the form (`askDirectly`) |
 | sw.js | network-first shell; offline cache fallback only for GETs of listed `ASSETS` (no query string); no API cache, no queued writes |
 | manifest.webmanifest, icon.svg | PWA metadata |
 

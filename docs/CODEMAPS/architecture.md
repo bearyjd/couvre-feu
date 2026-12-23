@@ -1,4 +1,4 @@
-<!-- Generated: 2026-12-23 | Files scanned: 567 (origin/main 3524e35, excl. .trail) | Token estimate: ~1100 -->
+<!-- Generated: 2026-12-23 | Files scanned: 569 (origin/main e98732f, excl. .trail) | Token estimate: ~1100 -->
 # Architecture
 Monorepo: router (OpenWrt ash/awk) + service (Node 26.15.0 TS, no build) + static PWA.
 

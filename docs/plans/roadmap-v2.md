@@ -45,7 +45,7 @@ These are not re-planned here, only placed. Source: ROADMAP.md.
 - The push sender sets `Click` to `origin + '/#home/requests'` for alert pushes and `origin + '/'` for digest and test pushes (service/src/push-sender.ts, #279).
 - `hiddenAlerts` (service/src/http.ts) hides `time_request_pending` from actors who may not decide. Any "N waiting" count must use the same rule.
 - The child page (web/public/request.js) has `approved` copy showing an absolute clock time. `RequestState` includes `approving`, and `describe()` in request.js has no case for it, but the child never receives that state: `childStatus()` in `service/src/time-requests.ts` maps `approving` to `pending` on purpose, so the child sees "Waiting for a parent" until the router confirms the grant (`approved`, which can later become `apply_failed`); a refused apply sends `approving` back to `pending`. A client `approving` message would be dead code and would contradict that choice. The ROADMAP already records that the child "starting..." copy was not part of F3/PR #94.
-- D3 held-until-morning is **already built and merged** (#201, #207): `HELD_KINDS` in service/src/push-runtime.ts holds `time_request_pending` and `repeated_blocked_attempts` from 21:00 to 07:00 New York, and `GET /push/settings` exposes `quietHours` and `heldKinds`. ROADMAP table row 4 says so. The sentence in the ROADMAP decisions section that says alert pushes have no quiet-hours check today (about line 220) is stale and contradicts row 4; it should be corrected separately. Push is still off and unverified on the phone, so the bedtime dead end below is current behaviour of the code as soon as push is enabled, not a hypothetical.
+- D3 held-until-morning is **already built and merged** (#201, #207): `heldKinds()` in service/src/push-runtime.ts (`HELD_KINDS` before #284) holds `time_request_pending` and `repeated_blocked_attempts` from 21:00 to 07:00 New York, and `GET /push/settings` exposes `quietHours` and `heldKinds`. ROADMAP table row 4 says so. Push is still off and unverified on the phone. Since #284 the child page says at night that a parent may not see the request, so the bedtime dead end below is no longer silent; the request is still held unless `push.requestsAtNight` is on.
 - The weekly counts-only digest is **already built** (B7, `digest.enabled`, admins only, Sunday 18:00, requests, grants and pauses, plus a C4 blocked-lookup line). Delivery is self-hosted ntfy. Email is not in any owner decision.
 
 ## 5. Proposed changes
@@ -88,7 +88,7 @@ Categories: **A** client or copy only; **B** needs a service contract change; **
 - Canned reason chips (no stored text) need a privacy review. Proposal RD5 below.
 
 ### 5.6 Quiet-hours handling of requests (C, RD1)
-**Decided 2026-12-22 (RD1):** yes, morning copy plus an off-by-default night push, no TTL extension. Not built on `main`; open PR #284 (not merged) builds it. The proposal as written:
+**Decided 2026-12-22 (RD1):** yes, morning copy plus an off-by-default night push, no TTL extension. **Built since:** #284. The child page says to ask in the morning, and `push.requestsAtNight` (off) lets requests push at night. That option covers the whole installation, not one parent, because there is one shared ntfy topic. The proposal as written:
 
 - This changes **built** D3 behaviour (the hold list exists), so it needs the owner's decision before push is enabled for real use.
 - Today a request made at 22:00 is held by D3, and the `time_request_pending` alert is derived from unanswered requests, so by 07:00 the request has lapsed (TTL 15 minutes) and there is nothing left to push.
@@ -96,7 +96,7 @@ Categories: **A** client or copy only; **B** needs a service contract change; **
 - Options: (a) per-parent opt-in to push `time_request_pending` at night (honest, no TTL change); (b) keep D3 and change child copy to "Ask a parent in the morning" at night instead of "Nobody answered in time". Minimum proposed: (b) copy, plus (a) as opt-in. A TTL extension is a separate, larger change and not recommended.
 
 ### 5.7 Escalation (C, largely redundant)
-**Decided 2026-12-22 (RD3):** no escalation; say "Ask a parent directly". Not built on `main`; open PR #284 (not merged) covers the child-page copy. The proposal as written:
+**Decided 2026-12-22 (RD3):** no escalation; say "Ask a parent directly". **Built since:** #284, on the child page in owner mode while the owner account cannot decide. The proposal as written:
 
 - In owner mode only the owner may decide (F1). Pushing a request to another parent who cannot decide is a dead end, and per-parent push subscriptions are not built (Phase 2 lifecycle). The existing runbook order already moves to parents mode after a clean owner-only week. Proposal: no escalation build; instead, child copy "Ask a parent directly" when nobody can decide. RD3 asks the owner to confirm dropping this.
 
@@ -135,7 +135,7 @@ Full evidence and the sorted findings: [schedule-editor-audit.md](schedule-edito
 | 5.3 | built (#268) |
 | 5.4 | live focus and reward tests; End focus on a request card is not built (RD2) |
 | 5.5 | built (#267); dependency review for QR; no chips (RD5) |
-| 5.6 | decided (RD1); merge before push is enabled for real use |
+| 5.6 | built (#284), night push off; phone receipt at night is unverified |
 | 5.9 | web-only items built (#282); decided on 2026-12-22 and to build: the rename and the 15-minute End; the rest needs a contract change |
 | 5.10 | Phase 4 router release, C0 probe approval |
 
@@ -144,7 +144,7 @@ Global gate: Phase 0 and the scoped grant, reward and focus live tests.
 ## 7. Order
 
 1. Phase 0 live proof (Section 2). Nothing below changes what must come first.
-2. Build RD1 (decided 2026-12-22) before push is enabled, because D3's hold is already built.
+2. RD1: done (#284). The night push stays off by default.
 3. Read the child status states (small, unblocks 5.2). The schedule editor audit is done.
 4. Done: 5.1, 5.2 (in part), 5.3 and 5.5, ahead of the push receipt check.
 5. The 5.9 changes decided on 2026-12-22 (rename, 15-minute End on the request card). Its web-only audit items are done. 5.4 has no End focus to build (RD2).
@@ -160,7 +160,7 @@ Proposed, to be agreed with the owner. Audit rows can supply most of this data c
 
 ## 9. Proposed owner decisions (RD prefix)
 
-**Decided 2026-12-22:** RD1 yes (morning copy plus an off-by-default night push); RD2 no End focus on a request card; RD3 no escalation, say "Ask a parent directly"; RD4 no auto-approve, revisit after the owner-only week; RD5 no preset reasons, keep the optional free text. None is built on `main`; RD2, RD4 and RD5 need no build. The questions as asked:
+**Decided 2026-12-22:** RD1 yes (morning copy plus an off-by-default night push); RD2 no End focus on a request card; RD3 no escalation, say "Ask a parent directly"; RD4 no auto-approve, revisit after the owner-only week; RD5 no preset reasons, keep the optional free text. RD1 and RD3 are built (#284); RD2, RD4 and RD5 need no build. The questions as asked:
 
 - **RD1**: quiet-hours handling of `time_request_pending` (changes built D3 behaviour). Recommend (b) copy plus (a) opt-in; no TTL extension.
 - **RD2**: whether "End focus" on a request card is acceptable given F5.
