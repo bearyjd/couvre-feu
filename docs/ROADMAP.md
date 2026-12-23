@@ -2,7 +2,7 @@
 
 Updated 2026-12-23. The planned additions date to 2026-10-27, with items 11–13 added on 2026-11-08. “Built” means merged and tested in CI. Hardware verification requires separate observations. [Live proof](#live-proof) records which behavior was observed on hardware and which acceptance checks remain.
 
-Live status from operator records: on 2026-12-20 the release built from `main` at `21fc738` was permanently installed on the household router and passed. [Live scope acceptance](runbooks/live-scope-service-verbs.md) steps 1 to 8 then passed with one authorized device; step 9 (the log read) returned nothing, so it is unverified. Packet checks, a real child enrolment and pause/resume on a device are still not done, so none of the planned additions below is verified on this router. No router release file has changed between `21fc738` and this update; a later PR that changes router release bytes makes the installed release older than `main` again, and upgrading then means uninstall, a fresh install and scope acceptance from step 1. Guest Wi-Fi is an explicitly [unmanaged zone](runbooks/router-admission-facts.md#guest-wi-fi-is-an-unmanaged-zone-glinet-profile-only). What is left is listed under [Open items](#open-items).
+Live status from operator records: on 2026-12-20 the release built from `main` at `21fc738` was permanently installed on the household router and passed. [Live scope acceptance](runbooks/live-scope-service-verbs.md) steps 1 to 8 then passed with one authorized device; step 9 (the log read) returned nothing, so it is unverified. Packet checks, a real child enrolment and pause/resume on a device are still not done, so none of the planned additions below is verified on this router. No router release file has changed between `21fc738` and this update; a later PR that changes router release bytes makes the installed release older than `main` again, and upgrading then means uninstall, a fresh install and scope acceptance from step 1. Guest Wi-Fi is an explicitly [unmanaged zone](runbooks/router-admission-facts.md#guest-wi-fi-is-an-unmanaged-zone-glinet-profile-only). What is left is listed under [Open items](#open-items). **The next step is the live pilot, not more features.**
 
 Proposal for the remaining work and low-friction UX changes, for owner review: [Roadmap v2 plan](plans/roadmap-v2.md).
 
@@ -227,9 +227,29 @@ Asked per phase, not all up front. Already decided (do not re-ask): ask-for-time
 | Phase 1 | Decided (owner, 2026-10-27): the focus window ends only by a parent/admin; a child's ask never ends it. Reward Time total cap 60 min, audit retention 90 days |
 | Phase 2 | Decided (owner, 2026-11-24, D2 to D4): self-hosted ntfy with the iPhone relay on; digest to admins only, Sunday 18:00; digest quiet hours 21:00 to 07:00, alerts at any hour except a short list of low-urgency kinds held until morning |
 | Phase 3 | Decided (owner, 2026-11-24, D1): four age bands, each with a school-night and a weekend off-time, as editable starting points. Still open: timezone strategy at the live test |
-| Requests, grants and schedule controls (RD1 to RD5 in [roadmap v2](plans/roadmap-v2.md#9-proposed-owner-decisions-rd-prefix), and the [schedule editor audit](plans/schedule-editor-audit.md)) | Decided (owner, 2026-12-22). RD1 and RD3 are built (#284; the night push is off by default); the rename and the 15-minute pause are not built on `main`. RD1: yes, "ask in the morning" copy at night plus an off-by-default night push. RD2: no End focus on a request card. RD3: no escalation, say "Ask a parent directly". RD4: no auto-approve, revisit after the owner-only week. RD5: no preset reasons, the optional free text stays. Keep the 60-minute cap and rename Skip tonight to "Extra 60 min". Keep refusing extra time before a window starts. End extra time on the request card becomes a 15-minute pause (untimed today) |
+| Requests, grants and schedule controls (RD1 to RD5 in [roadmap v2](plans/roadmap-v2.md#9-proposed-owner-decisions-rd-prefix), and the [schedule editor audit](plans/schedule-editor-audit.md)) | Decided (owner, 2026-12-22), listed with reasons under [Decisions of 2026-12-22](#decisions-of-2026-12-22). RD1 and RD3 are built (#284; the night push is off by default); the rename and the 15-minute pause are not built on `main` |
 | Phase 4 | Decided (owner, 2026-11-24, D5, D6, D9): alert first; restricted = internet only for 24 h pending a parent's choice; alerts only at first, decide default-restrict after a month. Guests: internet only, no LAN, printers or casting, no time limit at first. DNS hardening rides this release |
 | Phase 5 | Decided (owner, 2026-11-24, D7 to D9): estimate only, no auto-pause; "online" = forwarded traffic in a minute; no limits until measured. Wider DoH list: keep the checked static list, refreshed by hand each quarter with a reminder, and no new router release for it alone (the rule lift for the kids' firewall DNS rules was given 2026-10-27) |
+
+#### Decisions of 2026-12-22
+
+The reasons are those written in the plan and audit analysis behind each choice, not a quotation of the owner. Where none is written down, the entry says so. None of these changes a flag default.
+
+| Decision | Short reason | State |
+|---|---|---|
+| RD1: "ask in the morning" copy at night, plus an off-by-default night push | A request lapses after 15 minutes, so a held push has nothing to point to in the morning; a longer lifetime could let a stale request be granted hours later | Built (#284); `push.requestsAtNight` is off; phone receipt unverified |
+| RD2: no End focus on a request card | A one-tap end next to a child's ask could make asking end focus, which the 2026-10-27 focus decision rules out | Nothing to build |
+| RD3: no escalation; say "Ask a parent directly" | In owner mode only the owner can decide, so a push to another parent leads nowhere | Built (#284) |
+| RD4: no auto-approve; revisit after the owner-only week | Grants are not yet proven on this router, and no owner-only week is recorded | Nothing to build |
+| RD5: no preset reasons; keep the optional free text | Preset reasons would first need a privacy review | Nothing to build |
+| Keep the 60-minute cap; rename Skip tonight to "Extra 60 min" | The control covers at most 60 minutes, so it cannot skip a whole night | Not built on `main` (PR #286, open) |
+| Keep refusing extra time before a window starts | No window is active, so there is nothing to lift | Already the behaviour (`schedule_not_active`) |
+| End extra time on the request card becomes a 15-minute pause | An untimed pause stays until someone resumes it, so a forgotten one still blocks the next morning | Not built on `main` (PR #286, open) |
+| New devices: alerts only; decide default-restrict after a month of real alerts | The choice should rest on what the alerts show; restricting also needs a router release | No month of real alerts is recorded |
+| Router guest profile parked | No reason recorded | `guest.enabled` stays off |
+| NextDNS on the router (exception E1) deferred until the pilot is stable | Pilot first; it needs an exception to the router security rule | Not started |
+| Bypass counters deferred until the pilot is stable | Pilot first; they need a router release | Not built |
+| Online time stays off; its live test is postponed | No reason recorded. Accuracy stays unmeasured on the real router | `quota.enabled` stays off |
 
 ### Unverified
 
@@ -250,6 +270,8 @@ Asked per phase, not all up front. Already decided (do not re-ask): ask-for-time
 
 As of 2026-12-23. From the 2026-12-14 reviews: the two item 8 follow-ups from #254 are closed (#274); the missing PR #249 tests are added (#278), but its two router behaviour follow-ups need router bytes and are open; the scope dispatch prune, guest guard, partition and `demo:all` test gaps are closed. Open pull requests are not counted as built.
 
+**Next step: the live pilot, not more features** ([Live proof](#live-proof), [one-device MVP](#one-device-mvp-acceptance)). The live hardware list below holds the checks. The offline list records what is left; it is not a queue to start before the pilot.
+
 Needs live hardware (each exact router invocation needs approval):
 
 - The scope log evidence (scope acceptance step 9). `scopeApply.enabled` is off by default, and its [runbook](runbooks/live-scope-service-verbs.md) requires every step first.
@@ -264,8 +286,9 @@ Needs live hardware (each exact router invocation needs approval):
 
 Needs an owner decision (RD1 to RD5 and the three schedule editor audit questions are decided, see [Decisions](#decisions-only-the-owner-can-make)):
 
-- Default-restrict for unassigned devices, after a month of alerts.
+- Default-restrict for unassigned devices, after a month of real alerts (alerts only until then, 2026-12-22).
 - Exception E1 (NextDNS CLI on the router; deferred on 2026-12-22 until the pilot is stable) and the C0 probe.
+- Auto-approve (RD4): decided against for now; revisit after the owner-only week.
 - A protected device's IPv6 rotation counting as drift. PR #251 added tests only and no narrowing, because a stale exclusion could leave a child's device unblocked.
 - Before `guest.enabled` is turned on (the router guest profile is parked, 2026-12-22): that same-segment (br-lan to br-lan) traffic is not restricted and that the service key may restrict up to 16 unscoped devices (neither is recorded here as accepted).
 - The pass/fail limits in the item 8 live runbook.
@@ -273,9 +296,10 @@ Needs an owner decision (RD1 to RD5 and the three schedule editor audit question
 
 Buildable offline:
 
-- Decided on 2026-12-22, not built on `main` ([Decisions](#decisions-only-the-owner-can-make)): rename Skip tonight to "Extra 60 min"; make End extra time on the request card a 15-minute pause.
+- Decided on 2026-12-22, not built on `main` ([Decisions](#decisions-only-the-owner-can-make)): rename Skip tonight to "Extra 60 min"; make End extra time on the request card a 15-minute pause. PR #286 proposes both and is open, not merged.
 - Router, offline with fixtures but shipping only in a new release (owner call above): with the owned chains absent and an away child's old address held by another device, `apply-fw` reports `stale_selector_repair_failed` instead of `incomplete_transition_address_coverage` (it still refuses); the inbound reject is kept when another child holds the old address.
 - Parked with the guest profile: with `guest.enabled` on, give the web page a way to mark a guest, with wording that says the router restricts it.
+- Web: the Time requests intro text describes the older resume path ("if the service is down when time runs out, the child stays unblocked"), not the router allowance; the Home card shows a manual pause without looking at an allowance that is lifting it (both read from the code, not reproduced).
 - Web: labels for the four `schedule_*` actions in the Activity log; say "outcome unknown" when the answer to End extra time on a request card is lost.
 - Service: the urgent push mark still repeats while it cannot be written; unassigning a device can lower kept online minutes for the last 8 days; the activity view reads a retention-cut day as shorter than it was.
 - Contract changes (no router change expected): save two schedule windows at once; end an allowance without a pause.
