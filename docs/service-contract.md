@@ -319,7 +319,7 @@ Status: **unverified on this router.** Offline tests only (service fake router a
   - **Web copy.** An `approved` request with code `grant_ended` reads as ended on the child and parent pages, not as time in force.
 **Residuals and UNVERIFIED:**
 - **Kernel time gate.** Whether the xt_time `--datestart` gate re-blocks at `until` on this firmware with flow offload on is UNVERIFIED.
-- **Installed release.** Whether the router release currently installed includes allowances (#31) is UNVERIFIED. An older release is expected (not tested against one) to refuse the `allowances` key, so the grant would end `apply_failed`.
+- **Installed release.** Per operator records, the release installed on 2026-12-20 was built from `main` at `21fc738`, which includes allowances (#31); allowance behavior on that router is UNVERIFIED. An older release is expected (not tested against one) to refuse the `allowances` key, so the grant would end `apply_failed`.
 - **Limited web UI.** The parent card has Grant, Grant less, Decline and End extra time (`web/public/time-requests.js`), and both pages show the `grant_ended` state. There is no countdown.
 - **No alert** when a grant stays unconfirmed for a long time.
 - **Shared bad-token bucket.** In trusted-proxy mode every LAN client shares the proxy's address, so the bad-token bucket is effectively global again. Valid links are still never blocked. Guessing is prevented by the 256-bit tokens, not by the limiter.

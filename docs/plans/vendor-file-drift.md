@@ -8,7 +8,7 @@ ends in `drift at /$rel; preserved current file and backup; resolve explicitly`)
 
 The installer edits three files it does not own: `/etc/config/firewall`, `/etc/crontabs/root`, `/etc/sysupgrade.conf`.
 `journal_preflight` (run by `preflight` at the start of uninstall, install resume and every firewall-prepare) accepts such a
-file only if its signature (sha256, size, mode, owner, mtime) equals the journaled `before`, `after`, or, for the firewall,
+file only if its signature (sha256, mode, owner, group) equals the journaled `before`, `after`, or, for the firewall,
 one of the two `firewall.transaction` signatures. Anything else is `drift at /<path>` and the run refuses with the journal
 preserved. Restoration is by renaming the journaled original back, so a later vendor edit is also *discarded* by a restore.
 
@@ -36,7 +36,8 @@ The whole-file signature is load-bearing in four places, not one:
    second definition of success. `docs/enforcement-contract.md` (installation section) states exact-original recovery as a
    guarantee.
 3. **The firewall transaction** (`firewall.transaction`, `firewall.pending`): `cfctl` rewrites `/etc/config/firewall`
-   itself on every schedule change as a journaled old/new pair. Region logic must be shared by shell in `install-common.sh`
+   itself, as a journaled old/new pair, whenever its schedule sections must change
+   ([what starts it](../runbooks/shared-file-drift.md#what-starts-it)). Region logic must be shared by shell in `install-common.sh`
    and the runtime in `firewall.sh`, which already inventories `cf_sched_*` sections by `uci`.
 4. **Cron quiescence**: cron restore is fenced by a barrier that captures the live table bytes and waits for the old crond
    instance to drain. Merging into the table changes what "quiescent bytes" means.
@@ -77,6 +78,7 @@ check to be safe.
 Do **A now**, and gate B on evidence. Concretely:
 
 1. Add a runbook section (`docs/runbooks/`) for "drift at /etc/config/firewall|crontabs|sysupgrade": preserve, diff, decide.
+   **Done:** [shared-file-drift.md](../runbooks/shared-file-drift.md).
 2. Obtain live evidence under an approved read-only invocation: after a normal GL UI settings change on a router with the
    release installed, does `signature` of the three files change? Capture only the verdict and whether any owned region
    changed, not file contents (household identities stay private).
@@ -89,6 +91,14 @@ Do **A now**, and gate B on evidence. Concretely:
 
 Until then the current refusal is the safe behaviour: it can strand a parent in manual repair, but it cannot destroy a
 vendor edit or restore a half-merged file.
+
+It is not harmless when a `cfctl` run that must rewrite the schedule sections meets it: the transition guard is already
+attached, so every managed child stays cut off and Pause and Resume fail until the file is restored
+([runbook](../runbooks/shared-file-drift.md#when-the-children-are-cut-off); fixture only, unverified on a router). That run
+need not be a parent change. If the third party edited a `cf_sched_*` section, or extra time runs out for a child with a
+schedule, the minute `cfctl expire` is enough. Otherwise schedule, focus, extra-time, device and child changes start it
+([full list](../runbooks/shared-file-drift.md#what-starts-it)). Checking the shared files before the guard is attached would be
+a router change.
 
 ## 5. Not done
 
