@@ -236,6 +236,10 @@ test('when nobody can decide, the child page says to ask a parent directly, offe
       [{ state: 'expired', canRequest: true, quietHours: true }, DIRECT],
       [{ state: 'cancelled', retryAfter: 200 }, DIRECT],
     ] as const) {
+      // Several rows expect the same text. Draw a different one first, so no row can pass on what the row before it left.
+      await next({ canRequest: true });
+      await expect(state).toHaveText('Choose how much time you would like to ask for.');
+      await expect(form).toBeVisible();
       await next({ ...status, askDirectly: true });
       await expect(state).toHaveText(text);
       await expect(form).toBeHidden();
