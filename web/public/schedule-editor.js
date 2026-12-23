@@ -252,25 +252,25 @@ export function createScheduleEditor(deps) {
     return state.needsRefresh || state.localUnknown || typeof state.people?.revisionToken !== 'string' ? NOT_CONFIRMED : '';
   }
 
-  /** One line on why Extra time or Skip tonight is unavailable. An unconfirmed router empties the fields read here, so that is ruled out first. */
+  /** One line on why Extra time or Extra 60 min is unavailable. An unconfirmed router empties the fields read here, so that is ruled out first. */
   function allowanceReason(entry, status) {
     if (active || ending) return '';
     const hold = holdReason(entry);
-    if (hold) return hold === NOT_CONFIRMED ? hold : `${hold} Extra time and Skip tonight wait until it settles.`;
+    if (hold) return hold === NOT_CONFIRMED ? hold : `${hold} Extra time and Extra 60 min wait until it settles.`;
     if (entry.observationHealth !== 'healthy') return NOT_CONFIRMED;
     const pause = entry.manualPause;
-    if (pause && (pause.until === 0 || pause.until > state.people.observedAt)) return 'This child is paused, so Extra time and Skip tonight are unavailable. The pause can be ended on Home.';
-    if (!entry.devices.length) return 'This child has no device, so Extra time and Skip tonight are unavailable.';
-    if (entry.scheduleWitness === 'unverified') return 'The router clock is not verified, so Extra time and Skip tonight are unavailable.';
+    if (pause && (pause.until === 0 || pause.until > state.people.observedAt)) return 'This child is paused, so Extra time and Extra 60 min are unavailable. The pause can be ended on Home.';
+    if (!entry.devices.length) return 'This child has no device, so Extra time and Extra 60 min are unavailable.';
+    if (entry.scheduleWitness === 'unverified') return 'The router clock is not verified, so Extra time and Extra 60 min are unavailable.';
     if (!status.current) return NOT_CONFIRMED;
     if (!status.available) {
       return entry.scheduleAllowanceValidUntil === null && entry.scheduleBlocked === false
-        ? 'No schedule window is active now, so there is nothing for Extra time or Skip tonight to lift.' : NOT_CONFIRMED;
+        ? 'No schedule window is active now, so there is nothing for Extra time or Extra 60 min to lift.' : NOT_CONFIRMED;
     }
-    if (view.open || view.confirm) return 'Close the open form or confirmation to use Extra time or Skip tonight.';
+    if (view.open || view.confirm) return 'Close the open form or confirmation to use Extra time or Extra 60 min.';
     if (!status.skipAvailable) {
       return status.until !== null && status.until > state.people.observedAt + MAX_ALLOWANCE_SECONDS + 60
-        ? 'Skip tonight is unavailable: the 60 minute limit is already reached.' : 'Skip tonight is unavailable right now.';
+        ? 'Extra 60 min is unavailable: the 60 minute limit is already reached.' : 'Extra 60 min is unavailable right now.';
     }
     return '';
   }
@@ -310,12 +310,13 @@ export function createScheduleEditor(deps) {
 
   function allowanceMarkup(entry) {
     const key = escape(entry.id);
-    return `<div class="schedule-buttons" role="group" aria-label="Schedule allowances for ${escape(entry.name)}" aria-describedby="sched-why-${key}">
-      ${EXTRA_MINUTES.map(minutes => `<button class="button secondary" type="button" data-sched-action="extra" data-person-id="${key}" data-minutes="${minutes}" data-focus-key="extra-${key}-${minutes}">Add ${minutes} minutes of extra time</button>`).join('')}
-      <button class="button secondary" type="button" data-sched-action="skip" data-person-id="${key}" data-focus-key="skip-${key}">Skip tonight</button>
+    // Extra 60 min sits on its own row with its own words: the 60 minute Add button does not stop at the window's end.
+    return `<div role="group" aria-label="Schedule allowances for ${escape(entry.name)}" aria-describedby="sched-why-${key}">
+      <div class="schedule-buttons">${EXTRA_MINUTES.map(minutes => `<button class="button secondary" type="button" data-sched-action="extra" data-person-id="${key}" data-minutes="${minutes}" data-focus-key="extra-${key}-${minutes}">Add ${minutes} minutes of extra time</button>`).join('')}</div>
+      <div class="schedule-buttons"><button class="button secondary" type="button" data-sched-action="skip" data-person-id="${key}" data-focus-key="skip-${key}" aria-label="Extra 60 min, up to the window’s end" aria-describedby="sched-extra60-${key}">Extra 60 min</button></div>
+      <p class="fine-print" id="sched-extra60-${key}">Extra 60 min ends when the active window ends or after 60 minutes, whichever is sooner, so the schedule may block again before the window is over. Extra time already running longer is kept. “Add 60 minutes of extra time” is different: it runs the full 60 minutes, even past the window’s end.</p>
     </div>
-    <p class="fine-print" id="sched-why-${key}" data-allowance-reason></p>
-    <p class="fine-print">Skip tonight covers an active schedule for up to 60 minutes. It may end before the schedule does.</p>`;
+    <p class="fine-print" id="sched-why-${key}" data-allowance-reason></p>`;
   }
 
   function runningMarkup(entry, { until, available }) {
@@ -637,7 +638,7 @@ export function createScheduleEditor(deps) {
         return false;
       }
       if (allowance && !allowanceAvailable(entry, mode)) {
-        const label = mode === 'skip' ? 'Skip tonight' : 'Schedule extra time';
+        const label = mode === 'skip' ? 'Extra 60 min' : 'Schedule extra time';
         notice(`${label} is unavailable after refreshing status. No change was queued.`, true);
         return false;
       }

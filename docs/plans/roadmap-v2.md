@@ -96,6 +96,7 @@ Full evidence and the sorted findings: [schedule-editor-audit.md](schedule-edito
 - Extra time and Skip tonight **can already be ended**: any manual pause removes the allowance. "Pause 15 min" on Home ends it and the schedule applies again by itself. The editor has no End control. The claim that this is a safety gap stays withdrawn, and no router change is needed.
 - Build-ready, web only: stop the 10-second refresh rebuilding an open form (it erases a half-typed time); show results and reasons in the child's card (a missing `revisionToken` is not proof of a pending change); an End control using the existing 15-minute pause; focus and error semantics.
 - Needs a contract change: saving both windows at once; ending an allowance without a pause. Needs an owner decision: Skip tonight beyond 60 minutes; Extra time before a window starts; whether the request card's End becomes a timed pause.
+- Decided 2026-12-22: the 60-minute cap stays and Skip tonight is now labelled **Extra 60 min**; Extra time before a window starts stays refused; the request card's End extra time is a 15-minute pause (see [schedule-editor-audit.md](schedule-editor-audit.md)).
 
 ### 5.10 Bypass detection (D, premature)
 - PR #257 added signals behind `bypassDetection`, but per ROADMAP item 13 there is no live producer: the C3 DNS counter, scoped conntrack read and reject rules are unbuilt router changes, thresholds are placeholders, and the C0 probe awaits approval. Tuning and a sensitivity control are premature. The coverage matrix has no web panel or audit entry yet.

@@ -33,7 +33,8 @@ try { alertStorage = localStorage; } catch { alertStorage = null; }
 const alertJournal = createAlertJournal(alertStorage);
 const parentAlerts = createParentAlerts({ escape, time, csrfToken: () => state.session?.csrfToken, personName: (id) => state.people?.people.find((person) => person.id === id)?.name });
 const activityPanel = createActivityPanel({ container: $('#activity-panel'), api });
-const timeRequests = createTimeRequests({ session: () => state.session, people: () => state.people?.people ?? [], offline: () => state.offline, end: (personId) => mutate(personId, 'pause', '0') });
+const timeRequests = createTimeRequests({ session: () => state.session, people: () => state.people?.people ?? [], observedAt: () => state.people?.observedAt, offline: () => state.offline,
+  end: (personId, refuse) => mutate(personId, 'pause', '900', undefined, refuse) });
 const focusWindow = createFocusWindow({ session: () => state.session, people: () => state.people, send: (personId, minutes) => mutate(personId, 'focus', undefined, minutes), refresh: () => refresh({ quiet: true }), render: () => render(), escape });
 const rewardTime = createRewardTime({ session: () => state.session, people: () => state.people, send: (personId, minutes) => mutate(personId, 'reward', undefined, minutes), refresh: () => refresh({ quiet: true }), render: () => render(), escape });
 const contentFilter = createContentFilter({ session: () => state.session, people: () => state.people?.people ?? [] });

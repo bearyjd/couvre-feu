@@ -30,7 +30,7 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-export function createTimeRequests({ session, people, offline = () => false, end = async () => ({ sent: false, reason: 'Not available.' }) }) {
+export function createTimeRequests({ session, people, observedAt = () => undefined, offline = () => false, end = async () => ({ sent: false, reason: 'Not available.' }) }) {
   const root = document.querySelector('#time-requests');
   let loadedAt = 0, failed = false; // when the list on screen was last answered, and whether the last read failed
   let disabled = false, key = '', data = null, notice = '', link = null, drawn = '', timer = null, wantFocus = '', homeOpen = false;
@@ -98,16 +98,36 @@ export function createTimeRequests({ session, people, offline = () => false, end
     draw(true);
     restoreFocus();
   }
+  /**
+   * Why ending extra time with a 15 minute pause would loosen something, else ''. A pause replaces the one already there: one under a
+   * router-side grant, or one the service still owes back after the grant (it drops that obligation when it sees a newer pause).
+   */
+  function pauseHeld(personId) {
+    const pause = people().find((person) => person.id === personId)?.manualPause, who = nameOf(personId);
+    const close = 'so End extra time is not offered. To end the extra time, pause until you resume on Home.';
+    if (pause && (pause.until === 0 || pause.until > (observedAt() ?? nowSeconds()))) return `${who} has a pause. A 15 minute pause would replace it and could shorten it, ${close}`;
+    const owed = (data?.requests ?? []).some((item) => item.personId === personId && ['waiting', 'applying'].includes(item.repause));
+    return owed ? `A pause is due to return for ${who} when this extra time ends. A 15 minute pause would cancel that, ${close}` : '';
+  }
   async function endGrant(personId) {
     if (busy.has(personId)) return;
     const asked = sessionKey(), who = nameOf(personId);
     busy.set(personId, 'end'); notice = ''; wantFocus = `end:${personId}`; draw(true);
-    let result;
-    try { result = await end(personId); } catch (error) { result = { sent: false, reason: error.message }; }
+    let result, refused = '';
+    // Runs on the status read just before sending: the grant may have ended, or a pause appeared, since the button was drawn.
+    const refuse = () => {
+      refused = !data?.requests.some((item) => item.personId === personId && activeGrant(item))
+        ? `Extra time for ${who} is no longer reported in force. Nothing was sent.`
+        : pauseHeld(personId) && `${pauseHeld(personId)} Nothing was sent.`;
+      return refused || null;
+    };
+    await load();
     if (asked !== sessionKey()) return;
-    notice = result?.sent
-      ? `Pause requested for ${who}. Extra time is over only once this card says it ended.`
-      : `Couldn't send the pause for ${who}. ${result?.reason ?? 'No reason was given.'} The extra time is still in force until this card says it ended.`;
+    try { result = await end(personId, refuse); } catch (error) { result = { sent: false, reason: error.message }; }
+    if (asked !== sessionKey()) return;
+    notice = result?.sent ? `Pause requested for ${who}. Extra time is over only once this card says it ended.`
+      : result?.unknown ? 'Outcome unknown. The pause may have been accepted, so extra time may or may not end. Refresh status before another action.'
+      : refused || `Couldn't send the pause for ${who}. ${result?.reason ?? 'No reason was given.'} The extra time is still in force until this card says it ended.`;
     await load(); // still busy, as in act()
     if (asked !== sessionKey()) return;
     busy.delete(personId);
@@ -171,9 +191,12 @@ export function createTimeRequests({ session, people, offline = () => false, end
   function historyRow(item) {
     const props = item.code ? { 'data-code': item.code } : {};
     if (!activeGrant(item)) return el('li', props, resolvedText(item));
-    const who = nameOf(item.personId);
-    return el('li', props, resolvedText(item), ' ', el('button', { class: 'button secondary', type: 'button', disabled: busy.has(item.personId), 'data-focus': `end:${item.personId}`, 'aria-label': `End extra time for ${who}`,
-      onclick: () => void endGrant(item.personId) }, busy.get(item.personId) === 'end' ? 'Ending…' : 'End extra time'));
+    const who = nameOf(item.personId), ending = busy.get(item.personId) === 'end', held = ending ? '' : pauseHeld(item.personId);
+    if (held) return el('li', props, resolvedText(item), el('span', { class: 'reason-detail' }, held));
+    const help = `end-help-${item.id}`;
+    return el('li', props, resolvedText(item), el('span', { class: 'reason-detail', id: help }, `End extra time pauses ${who} for 15 minutes. After that the schedule applies again.`),
+      el('button', { class: 'button secondary', type: 'button', disabled: busy.has(item.personId), 'data-focus': `end:${item.personId}`, 'aria-label': `End extra time for ${who}`, 'aria-describedby': help,
+        onclick: () => void endGrant(item.personId) }, ending ? 'Ending…' : 'End extra time'));
   }
   // The redraw below destroys the tapped button: keep focus on its replacement (the details open state is kept in homeOpen).
   async function copyLink(url, id) {
@@ -224,7 +247,7 @@ export function createTimeRequests({ session, people, offline = () => false, end
     const pinned = settled.filter(activeGrant), others = settled.filter((item) => !activeGrant(item));
     const resolved = [...pinned, ...others.slice(0, Math.max(0, HISTORY_CAP - pinned.length))];
     const overdue = data.requests.filter((item) => item.repauseOverdue);
-    const next = JSON.stringify([data, notice, link, [...busy], people().map((person) => [person.id, person.name])]);
+    const next = JSON.stringify([data, notice, link, [...busy], people().map((person) => [person.id, person.name, pauseHeld(person.id)])]);
     if (!force && next === drawn) return;
     drawn = next;
     root.replaceChildren(
