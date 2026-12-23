@@ -137,12 +137,12 @@ test.describe('End extra time never shortens a pause', () => {
     page.on('request', (sent) => { if (new URL(sent.url()).pathname === '/people/alex/pause') posts.push(sent.postDataJSON()); });
     return posts;
   }
-  /** Rewrites Alex in every GET /people from now on, as a pause underneath a router-side grant would be reported. */
+  /** Rewrites Alex in every GET /people from now on, as the service reports a pause that a grant's allowance is lifting. */
   const pauseUnderneath = (page: Page, until: () => number | null) => page.route((url) => url.pathname === '/people', async (route) => {
     const response = await route.fetch();
     const body = await response.json();
     const value = until();
-    await route.fulfill({ response, json: value === null ? body : { ...body, people: body.people.map((person: Mock) => person.id === 'alex' ? { ...person, manualPause: { person: 'alex', until: value } } : person) } });
+    await route.fulfill({ response, json: value === null ? body : { ...body, people: body.people.map((person: Mock) => person.id === 'alex' ? { ...person, manualPause: { person: 'alex', until: value }, effectiveManualPause: { person: 'alex', until: value }, allowance: { until: NOW + 1800 } } : person) } });
   });
 
   for (const [name, until] of [['an untimed pause', 0], ['a longer timed pause', NOW + 3600]] as const) {

@@ -102,17 +102,23 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
     restoreFocus();
   }
   /**
-   * Why End extra time is not offered, else ''. A pause already blocking access (often the one End just sent) is only reported:
-   * advising another one could make it untimed. A pause replaces the one already there, so End is also withheld over one a
-   * router-side grant is lifting, or one the service still owes back after the grant (it drops that on seeing a newer pause).
+   * Why End extra time is not offered, else ''. The service keeps a pause effective while a grant's allowance lifts it, so
+   * only a pause with no allowance, on a healthy status, is blocking access (often it is the one End just sent): that is only
+   * reported, as advising another one could make it untimed. An unhealthy status carries no allowance, so it decides neither.
+   * A pause replaces the one already there, so End is also withheld over a lifted one, or one the service still owes back
+   * after the grant (it drops that on seeing a newer pause).
    */
   function pauseHeld(personId) {
     const person = people().find((entry) => entry.id === personId), who = nameOf(personId), at = observedAt() ?? nowSeconds();
     const live = (pause) => Boolean(pause) && (pause.until === 0 || pause.until > at);
-    const blocking = person?.effectiveManualPause;
-    if (live(blocking)) return `${who} is paused ${blocking.until ? `until ${clock(blocking.until)}` : 'until a parent resumes'}, and a pause blocks access even during extra time, so End extra time is not offered.`;
+    const effective = person?.effectiveManualPause;
+    if (live(effective) && !person.allowance) {
+      return person.observationHealth === 'healthy'
+        ? `${who} is paused ${effective.until ? `until ${clock(effective.until)}` : 'until a parent resumes'}, and a pause blocks access even during extra time, so End extra time is not offered.`
+        : `${who} has a pause, but the current status is not confirmed, so this card cannot say whether it is blocking access. End extra time is not offered.`;
+    }
     const close = 'so End extra time is not offered. To end the extra time, pause until you resume on Home.';
-    if (live(person?.manualPause)) return `${who} has a pause. A 15 minute pause would replace it and could shorten it, ${close}`;
+    if (live(effective) || live(person?.manualPause)) return `${who} has a pause. A 15 minute pause would replace it and could shorten it, ${close}`;
     const owed = (data?.requests ?? []).some((item) => item.personId === personId && ['waiting', 'applying'].includes(item.repause));
     return owed ? `A pause is due to return for ${who} when this extra time ends. A 15 minute pause would cancel that, ${close}` : '';
   }
