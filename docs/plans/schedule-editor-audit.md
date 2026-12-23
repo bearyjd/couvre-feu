@@ -2,7 +2,7 @@
 
 Naming: the control this audit calls Skip tonight is now labelled Extra 60 min.
 
-Status: completes section 5.9 of [roadmap-v2.md](roadmap-v2.md). The build-ready findings 1 to 6 are built in the web app (marked below); the contract changes and owner decisions are not. The sections above the findings describe the page as audited, before that work. Everything here sits behind `schedules.editable` (off by default) and is unverified on the live router.
+Status: completes section 5.9 of [roadmap-v2.md](roadmap-v2.md). The build-ready findings 1 to 6 are built in the web app (marked below), as are the owner decisions marked *Built* there; the contract changes and the other owner decisions are not. The sections above the findings describe the page as audited, before that work. Everything here sits behind `schedules.editable` (off by default) and is unverified on the live router.
 
 ## How it was checked
 

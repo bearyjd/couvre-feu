@@ -60,6 +60,36 @@ test.describe('End extra time is honest about what was sent', () => {
     await expect(card(page)).toContainText('Granted until');
   });
 
+  test('MOCK: an unknown outcome survives list reads that fail, and outlasts their error once they recover', async ({ page, demo }) => {
+    let down = false;
+    await mockList(page, () => [activeGrant()]);
+    await page.route((url) => url.pathname === '/time-requests', (route) => down ? route.abort() : route.fallback());
+    await page.route((url) => url.pathname === '/people/alex/pause', (route) => { down = true; return route.abort(); });
+    await enroll(page, demo, 'bryn');
+    await endButton(page).click();
+    const notice = card(page).locator('.notice');
+    await expect(notice).toContainText(UNKNOWN);
+    await expect(notice).toContainText('The list could not be refreshed');
+    await expect(card(page).getByRole('button', { name: 'End extra time for Alex (fictional)' })).toBeEnabled();
+    down = false;
+    await expect(notice).toHaveText(UNKNOWN, { timeout: 15000 });
+  });
+
+  test('MOCK: nothing is sent when the time requests cannot be re-read just before sending', async ({ page, demo }) => {
+    let down = false;
+    await mockList(page, () => [activeGrant()]);
+    await page.route((url) => url.pathname === '/time-requests', (route) => down ? route.fulfill({ status: 503, json: { error: { code: 'service_unavailable', message: 'Unavailable.' } } }) : route.fallback());
+    const posts: string[] = [];
+    page.on('request', (sent) => { if (new URL(sent.url()).pathname === '/people/alex/pause') posts.push(sent.url()); });
+    await enroll(page, demo, 'bryn');
+    await expect(endButton(page)).toBeVisible();
+    down = true;
+    await endButton(page).click();
+    await expect(card(page).locator('.notice')).toContainText('The latest time requests could not be read, so End extra time for Alex (fictional) was not checked. Nothing was sent.');
+    await expect(endButton(page)).toBeEnabled();
+    expect(posts).toEqual([]);
+  });
+
   test('MOCK: End says it pauses for 15 minutes before the tap and sends exactly that', async ({ page, demo }) => {
     await mockList(page, () => [activeGrant()]);
     const bodies: Array<{ until: number }> = [];
@@ -126,6 +156,21 @@ test.describe('End extra time never shortens a pause', () => {
       expect(posts).toEqual([]);
     });
   }
+
+  test('MOCK: a pause already blocking access is reported as such, without advising an untimed pause', async ({ page, demo }) => {
+    await mockList(page, () => [activeGrant()]);
+    const until = NOW + 900;
+    await page.route((url) => url.pathname === '/people', async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const pause = { person: 'alex', until };
+      await route.fulfill({ response, json: { ...body, people: body.people.map((person: Mock) => person.id === 'alex' ? { ...person, manualPause: pause, effectiveManualPause: pause } : person) } });
+    });
+    await enroll(page, demo, 'bryn');
+    await expect(card(page)).toContainText(/Alex \(fictional\) is paused until .+, and a pause blocks access even during extra time, so End extra time is not offered\./);
+    await expect(card(page)).not.toContainText('pause until you resume');
+    await expect(endButton(page)).toHaveCount(0);
+  });
 
   test('MOCK: a pause that appeared after the button was drawn stops the 15 minute pause', async ({ page, demo }) => {
     await mockList(page, () => [activeGrant()]);

@@ -33,12 +33,12 @@ function el(tag, props = {}, ...children) {
 export function createTimeRequests({ session, people, observedAt = () => undefined, offline = () => false, end = async () => ({ sent: false, reason: 'Not available.' }) }) {
   const root = document.querySelector('#time-requests');
   let loadedAt = 0, failed = false; // when the list on screen was last answered, and whether the last read failed
-  let disabled = false, key = '', data = null, notice = '', link = null, drawn = '', timer = null, wantFocus = '', homeOpen = false;
+  let disabled = false, key = '', data = null, notice = '', readError = '', link = null, drawn = '', timer = null, wantFocus = '', homeOpen = false;
   const opened = new Set(); // request ids whose 'Other amounts' disclosure is open, so a poll redraw does not fold it
   const busy = new Map(); // request id or person id -> 'grant' | 'decline' | 'end'; a control is disabled while its entry exists
   const nowSeconds = () => Math.floor(Date.now() / 1000);
   const sessionKey = () => { const current = session(); return current ? `${current.actor.id}:${current.csrfToken}` : ''; };
-  const clearAll = () => { delete root.dataset.waiting; loadedAt = 0; failed = false; data = null; link = null; homeOpen = false; notice = ''; drawn = ''; wantFocus = ''; busy.clear(); opened.clear(); root.replaceChildren(); root.hidden = true; };
+  const clearAll = () => { delete root.dataset.waiting; loadedAt = 0; failed = false; data = null; link = null; homeOpen = false; notice = ''; readError = ''; drawn = ''; wantFocus = ''; busy.clear(); opened.clear(); root.replaceChildren(); root.hidden = true; };
 
   const nameOf = (id) => people().find((person) => person.id === id)?.name ?? id;
   async function call(path, body) {
@@ -64,6 +64,7 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
     const line = root.querySelector('.waiting-count');
     if (line) { line.textContent = total ? `${total} waiting` : ''; line.hidden = !total; }
   }
+  // Answers whether the list was read. A failed read is kept apart from `notice`, so it never replaces the outcome of an action.
   async function load() {
     if (!session() || !navigator.onLine) return;
     const asked = sessionKey(); // a response that arrives after the session changed belongs to someone else
@@ -73,13 +74,15 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
       if (asked !== sessionKey()) return;
       // 404: this installation has time requests switched off. Stop polling and stay hidden.
       if (error.status === 404) { disabled = true; clearInterval(timer); timer = null; clearAll(); return; }
-      notice = error.message;
+      readError = error.message;
     }
     if (asked !== sessionKey()) return;
     failed = !result;
+    if (result) readError = '';
     if (result) { data = result; loadedAt = Date.now(); }
     draw();
     publish();
+    return Boolean(result);
   }
   // The card's own aria-live region announces results; nothing is written to the page-level status line.
   async function act(path, body, then, busyKey, kind, focus) {
@@ -99,13 +102,17 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
     restoreFocus();
   }
   /**
-   * Why ending extra time with a 15 minute pause would loosen something, else ''. A pause replaces the one already there: one under a
-   * router-side grant, or one the service still owes back after the grant (it drops that obligation when it sees a newer pause).
+   * Why End extra time is not offered, else ''. A pause already blocking access (often the one End just sent) is only reported:
+   * advising another one could make it untimed. A pause replaces the one already there, so End is also withheld over one a
+   * router-side grant is lifting, or one the service still owes back after the grant (it drops that on seeing a newer pause).
    */
   function pauseHeld(personId) {
-    const pause = people().find((person) => person.id === personId)?.manualPause, who = nameOf(personId);
+    const person = people().find((entry) => entry.id === personId), who = nameOf(personId), at = observedAt() ?? nowSeconds();
+    const live = (pause) => Boolean(pause) && (pause.until === 0 || pause.until > at);
+    const blocking = person?.effectiveManualPause;
+    if (live(blocking)) return `${who} is paused ${blocking.until ? `until ${clock(blocking.until)}` : 'until a parent resumes'}, and a pause blocks access even during extra time, so End extra time is not offered.`;
     const close = 'so End extra time is not offered. To end the extra time, pause until you resume on Home.';
-    if (pause && (pause.until === 0 || pause.until > (observedAt() ?? nowSeconds()))) return `${who} has a pause. A 15 minute pause would replace it and could shorten it, ${close}`;
+    if (live(person?.manualPause)) return `${who} has a pause. A 15 minute pause would replace it and could shorten it, ${close}`;
     const owed = (data?.requests ?? []).some((item) => item.personId === personId && ['waiting', 'applying'].includes(item.repause));
     return owed ? `A pause is due to return for ${who} when this extra time ends. A 15 minute pause would cancel that, ${close}` : '';
   }
@@ -113,15 +120,17 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
     if (busy.has(personId)) return;
     const asked = sessionKey(), who = nameOf(personId);
     busy.set(personId, 'end'); notice = ''; wantFocus = `end:${personId}`; draw(true);
-    let result, refused = '';
+    let result, refused = '', reread = false;
     // Runs on the status read just before sending: the grant may have ended, or a pause appeared, since the button was drawn.
     const refuse = () => {
-      refused = !data?.requests.some((item) => item.personId === personId && activeGrant(item))
+      // Fail closed: the list on screen says nothing about now, so neither check below can be made from it.
+      refused = !reread || failed ? `The latest time requests could not be read, so End extra time for ${who} was not checked. Nothing was sent.`
+        : !data?.requests.some((item) => item.personId === personId && activeGrant(item))
         ? `Extra time for ${who} is no longer reported in force. Nothing was sent.`
         : pauseHeld(personId) && `${pauseHeld(personId)} Nothing was sent.`;
       return refused || null;
     };
-    await load();
+    reread = await load();
     if (asked !== sessionKey()) return;
     try { result = await end(personId, refuse); } catch (error) { result = { sent: false, reason: error.message }; }
     if (asked !== sessionKey()) return;
@@ -247,7 +256,8 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
     const pinned = settled.filter(activeGrant), others = settled.filter((item) => !activeGrant(item));
     const resolved = [...pinned, ...others.slice(0, Math.max(0, HISTORY_CAP - pinned.length))];
     const overdue = data.requests.filter((item) => item.repauseOverdue);
-    const next = JSON.stringify([data, notice, link, [...busy], people().map((person) => [person.id, person.name, pauseHeld(person.id)])]);
+    const said = notice && readError ? `${notice} The list could not be refreshed: ${readError}` : notice || readError;
+    const next = JSON.stringify([data, said, link, [...busy], people().map((person) => [person.id, person.name, pauseHeld(person.id)])]);
     if (!force && next === drawn) return;
     drawn = next;
     root.replaceChildren(
@@ -255,7 +265,7 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
       el('p', { class: 'waiting-count', hidden: true }),
       el('p', { class: 'fine-print' }, 'Children ask through a private link. Approving ends a current pause for the time you choose, then restores it (if the service is down when time runs out, the child stays unblocked until it returns). Schedules cannot be overridden yet.'),
       ...overdue.map((item) => el('p', { class: 'notice error', role: 'alert' }, `${nameOf(item.personId)}: the approved time has ended but the pause is not restored yet${item.repauseError ? ` (${item.repauseError})` : ''}. The service keeps retrying; pause manually if needed.`)),
-      el('p', { class: 'notice', role: 'status', 'aria-live': 'polite', hidden: !notice }, notice),
+      el('p', { class: 'notice', role: 'status', 'aria-live': 'polite', hidden: !said }, said),
       el('p', { class: 'fine-print' }, 'Extra time is unverified on this router: it has not been proven on live hardware yet. A grant counts only once the router confirms it.'),
       pending.length ? el('ul', { class: 'time-request-list', 'aria-label': 'Pending time requests' }, ...pending.map(requestCard)) : el('p', {}, 'No pending requests. A notification may be about something else: ', el('a', { href: '#alerts' }, 'Open Alerts'), '.'),
       ...(resolved.length ? [el('ul', { class: 'time-request-history', 'aria-label': 'Recent requests' }, ...resolved.map(historyRow))] : []),
