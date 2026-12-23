@@ -108,7 +108,7 @@ Full evidence and the sorted findings: [schedule-editor-audit.md](schedule-edito
 
 **Built since:** #282 built the six web-only findings (including the End control). The contract changes below are not built. The bullets describe the page as audited.
 
-**Decided 2026-12-22, not built on `main`:** keep the 60-minute cap and rename Skip tonight to "Extra 60 min"; keep refusing Extra time before a window starts (no change needed); the request card's End extra time becomes a 15-minute pause.
+**Decided 2026-12-22 and built in the web app:** keep the 60-minute cap and rename Skip tonight to "Extra 60 min"; keep refusing Extra time before a window starts (no change needed); the request card's End extra time becomes a 15-minute pause.
 
 - Loosening step-up is sound and the classifier fails closed.
 - Two windows with different times take 8 taps on the editor (9 from Home), counting a select as two. The second must wait until the first settles, because the service holds one unsettled change at a time. One window already covers several days with the same times.
@@ -149,7 +149,7 @@ Global gate: Phase 0 and the scoped grant, reward and focus live tests.
 2. RD1: done (#284). The night push stays off by default.
 3. Read the child status states (small, unblocks 5.2). The schedule editor audit is done.
 4. Done: 5.1, 5.2 (in part), 5.3 and 5.5, ahead of the push receipt check.
-5. The 5.9 changes decided on 2026-12-22 (rename, 15-minute End on the request card): not on `main`; PR #286 is open. Its web-only audit items are done. 5.4 has no End focus to build (RD2).
+5. The 5.9 changes decided on 2026-12-22 (rename, 15-minute End on the request card): built in the web app (#286), as are its web-only audit items. 5.4 has no End focus to build (RD2).
 6. 5.10 rides the Phase 4 release.
 
 ## 8. Success measures and kill criteria

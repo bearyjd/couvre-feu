@@ -30,15 +30,15 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-export function createTimeRequests({ session, people, offline = () => false, end = async () => ({ sent: false, reason: 'Not available.' }) }) {
+export function createTimeRequests({ session, people, observedAt = () => undefined, offline = () => false, end = async () => ({ sent: false, reason: 'Not available.' }) }) {
   const root = document.querySelector('#time-requests');
   let loadedAt = 0, failed = false; // when the list on screen was last answered, and whether the last read failed
-  let disabled = false, key = '', data = null, notice = '', link = null, drawn = '', timer = null, wantFocus = '', homeOpen = false;
+  let disabled = false, key = '', data = null, notice = '', readError = '', link = null, drawn = '', timer = null, wantFocus = '', homeOpen = false;
   const opened = new Set(); // request ids whose 'Other amounts' disclosure is open, so a poll redraw does not fold it
   const busy = new Map(); // request id or person id -> 'grant' | 'decline' | 'end'; a control is disabled while its entry exists
   const nowSeconds = () => Math.floor(Date.now() / 1000);
   const sessionKey = () => { const current = session(); return current ? `${current.actor.id}:${current.csrfToken}` : ''; };
-  const clearAll = () => { delete root.dataset.waiting; loadedAt = 0; failed = false; data = null; link = null; homeOpen = false; notice = ''; drawn = ''; wantFocus = ''; busy.clear(); opened.clear(); root.replaceChildren(); root.hidden = true; };
+  const clearAll = () => { delete root.dataset.waiting; loadedAt = 0; failed = false; data = null; link = null; homeOpen = false; notice = ''; readError = ''; drawn = ''; wantFocus = ''; busy.clear(); opened.clear(); root.replaceChildren(); root.hidden = true; };
 
   const nameOf = (id) => people().find((person) => person.id === id)?.name ?? id;
   async function call(path, body) {
@@ -64,6 +64,7 @@ export function createTimeRequests({ session, people, offline = () => false, end
     const line = root.querySelector('.waiting-count');
     if (line) { line.textContent = total ? `${total} waiting` : ''; line.hidden = !total; }
   }
+  // Answers whether the list was read. A failed read is kept apart from `notice`, so it never replaces the outcome of an action.
   async function load() {
     if (!session() || !navigator.onLine) return;
     const asked = sessionKey(); // a response that arrives after the session changed belongs to someone else
@@ -73,13 +74,15 @@ export function createTimeRequests({ session, people, offline = () => false, end
       if (asked !== sessionKey()) return;
       // 404: this installation has time requests switched off. Stop polling and stay hidden.
       if (error.status === 404) { disabled = true; clearInterval(timer); timer = null; clearAll(); return; }
-      notice = error.message;
+      readError = error.message;
     }
     if (asked !== sessionKey()) return;
     failed = !result;
+    if (result) readError = '';
     if (result) { data = result; loadedAt = Date.now(); }
     draw();
     publish();
+    return Boolean(result);
   }
   // The card's own aria-live region announces results; nothing is written to the page-level status line.
   async function act(path, body, then, busyKey, kind, focus) {
@@ -98,16 +101,40 @@ export function createTimeRequests({ session, people, offline = () => false, end
     draw(true);
     restoreFocus();
   }
+  /**
+   * Why End extra time is not offered, else ''. A pause replaces the one already there, so End is withheld over any recorded pause
+   * and over one the service still owes back after the grant (it drops that on seeing a newer pause). The text never says whether
+   * the child is blocked: a grant can lift a pause that stays recorded, and GET /people and GET /time-requests are read separately,
+   * so neither proves it for the grant on screen. Nor does it advise a longer pause: the recorded one can be the one End just sent.
+   */
+  function pauseHeld(personId) {
+    const person = people().find((entry) => entry.id === personId), who = nameOf(personId), at = observedAt() ?? nowSeconds();
+    const live = (pause) => Boolean(pause) && (pause.until === 0 || pause.until > at);
+    if (live(person?.effectiveManualPause) || live(person?.manualPause)) return `The last status read showed a pause for ${who}. A 15 minute pause would replace it, even a longer one, so End extra time is not offered. Use Home to change the pause.`;
+    const owed = (data?.requests ?? []).some((item) => item.personId === personId && ['waiting', 'applying'].includes(item.repause));
+    return owed ? `A pause is due to return for ${who} when this extra time ends. A 15 minute pause would cancel that, so End extra time is not offered. To end the extra time, pause until you resume on Home.` : '';
+  }
   async function endGrant(personId) {
     if (busy.has(personId)) return;
     const asked = sessionKey(), who = nameOf(personId);
     busy.set(personId, 'end'); notice = ''; wantFocus = `end:${personId}`; draw(true);
-    let result;
-    try { result = await end(personId); } catch (error) { result = { sent: false, reason: error.message }; }
+    let result, refused = '', reread = false;
+    // Runs on the status read just before sending: the grant may have ended, or a pause appeared, since the button was drawn.
+    const refuse = () => {
+      // Fail closed: the list on screen says nothing about now, so neither check below can be made from it.
+      refused = !reread || failed ? `The latest time requests could not be read, so End extra time for ${who} was not checked. Nothing was sent.`
+        : !data?.requests.some((item) => item.personId === personId && activeGrant(item))
+        ? `Extra time for ${who} is no longer reported in force. Nothing was sent.`
+        : pauseHeld(personId) && `${pauseHeld(personId)} Nothing was sent.`;
+      return refused || null;
+    };
+    reread = await load();
     if (asked !== sessionKey()) return;
-    notice = result?.sent
-      ? `Pause requested for ${who}. Extra time is over only once this card says it ended.`
-      : `Couldn't send the pause for ${who}. ${result?.reason ?? 'No reason was given.'} The extra time is still in force until this card says it ended.`;
+    try { result = await end(personId, refuse); } catch (error) { result = { sent: false, reason: error.message }; }
+    if (asked !== sessionKey()) return;
+    notice = result?.sent ? `Pause requested for ${who}. Extra time is over only once this card says it ended.`
+      : result?.unknown ? 'Outcome unknown. The pause may have been accepted, so extra time may or may not end. Refresh status before another action.'
+      : refused || `Couldn't send the pause for ${who}. ${result?.reason ?? 'No reason was given.'} The extra time is still in force until this card says it ended.`;
     await load(); // still busy, as in act()
     if (asked !== sessionKey()) return;
     busy.delete(personId);
@@ -171,9 +198,12 @@ export function createTimeRequests({ session, people, offline = () => false, end
   function historyRow(item) {
     const props = item.code ? { 'data-code': item.code } : {};
     if (!activeGrant(item)) return el('li', props, resolvedText(item));
-    const who = nameOf(item.personId);
-    return el('li', props, resolvedText(item), ' ', el('button', { class: 'button secondary', type: 'button', disabled: busy.has(item.personId), 'data-focus': `end:${item.personId}`, 'aria-label': `End extra time for ${who}`,
-      onclick: () => void endGrant(item.personId) }, busy.get(item.personId) === 'end' ? 'Ending…' : 'End extra time'));
+    const who = nameOf(item.personId), ending = busy.get(item.personId) === 'end', held = ending ? '' : pauseHeld(item.personId);
+    if (held) return el('li', props, resolvedText(item), el('span', { class: 'reason-detail' }, held));
+    const help = `end-help-${item.id}`;
+    return el('li', props, resolvedText(item), el('span', { class: 'reason-detail', id: help }, `End extra time pauses ${who} for 15 minutes. After that the schedule applies again.`),
+      el('button', { class: 'button secondary', type: 'button', disabled: busy.has(item.personId), 'data-focus': `end:${item.personId}`, 'aria-label': `End extra time for ${who}`, 'aria-describedby': help,
+        onclick: () => void endGrant(item.personId) }, ending ? 'Ending…' : 'End extra time'));
   }
   // The redraw below destroys the tapped button: keep focus on its replacement (the details open state is kept in homeOpen).
   async function copyLink(url, id) {
@@ -224,7 +254,8 @@ export function createTimeRequests({ session, people, offline = () => false, end
     const pinned = settled.filter(activeGrant), others = settled.filter((item) => !activeGrant(item));
     const resolved = [...pinned, ...others.slice(0, Math.max(0, HISTORY_CAP - pinned.length))];
     const overdue = data.requests.filter((item) => item.repauseOverdue);
-    const next = JSON.stringify([data, notice, link, [...busy], people().map((person) => [person.id, person.name])]);
+    const said = notice && readError ? `${notice} The list could not be refreshed: ${readError}` : notice || readError;
+    const next = JSON.stringify([data, said, link, [...busy], people().map((person) => [person.id, person.name, pauseHeld(person.id)])]);
     if (!force && next === drawn) return;
     drawn = next;
     root.replaceChildren(
@@ -232,7 +263,7 @@ export function createTimeRequests({ session, people, offline = () => false, end
       el('p', { class: 'waiting-count', hidden: true }),
       el('p', { class: 'fine-print' }, 'Children ask through a private link. Approving ends a current pause for the time you choose, then restores it (if the service is down when time runs out, the child stays unblocked until it returns). Schedules cannot be overridden yet.'),
       ...overdue.map((item) => el('p', { class: 'notice error', role: 'alert' }, `${nameOf(item.personId)}: the approved time has ended but the pause is not restored yet${item.repauseError ? ` (${item.repauseError})` : ''}. The service keeps retrying; pause manually if needed.`)),
-      el('p', { class: 'notice', role: 'status', 'aria-live': 'polite', hidden: !notice }, notice),
+      el('p', { class: 'notice', role: 'status', 'aria-live': 'polite', hidden: !said }, said),
       el('p', { class: 'fine-print' }, 'Extra time is unverified on this router: it has not been proven on live hardware yet. A grant counts only once the router confirms it.'),
       pending.length ? el('ul', { class: 'time-request-list', 'aria-label': 'Pending time requests' }, ...pending.map(requestCard)) : el('p', {}, 'No pending requests. A notification may be about something else: ', el('a', { href: '#alerts' }, 'Open Alerts'), '.'),
       ...(resolved.length ? [el('ul', { class: 'time-request-history', 'aria-label': 'Recent requests' }, ...resolved.map(historyRow))] : []),

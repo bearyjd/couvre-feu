@@ -247,7 +247,7 @@ test('post-passkey refresh explains when current controls are unavailable and se
 demoTest('a demo schedule 409 keeps its original revision-conflict feedback and draft', async ({ page, demo }) => {
   await enroll(page, demo);
   await openTab(page, 'more');
-  await expect(editor(page).getByRole('button', { name: 'Skip tonight', exact: true })).toHaveCount(0);
+  await expect(editor(page).getByRole('button', { name: EXTRA_60, exact: true })).toHaveCount(0);
   let attempts = 0;
   await page.route('**/people/alex/schedules', async (route) => {
     attempts += 1;
@@ -421,6 +421,7 @@ test('integration with editable schedules off still hides the editor when focus 
 
 const extraPath = '/people/pilot/schedule-extra-time';
 const skipPath = '/people/pilot/schedule-skip-tonight';
+const EXTRA_60 = 'Extra 60 min, up to the window’s end';
 const pilotSchedules = (page: Page) => editor(page).locator('[data-schedule-person="pilot"]');
 const extraButton = (page: Page, minutes: number) => pilotSchedules(page).getByRole('button', { name: `Add ${minutes} minutes of extra time`, exact: true });
 
@@ -491,12 +492,12 @@ test('schedule extra time waits for router confirmation, permits extension, and 
   expect(sent.map(request => request.postDataJSON())).toEqual([{ minutes: 15 }, { minutes: 30 }, { minutes: 60 }]);
 });
 
-test('Skip tonight explains the cap and sends one empty allowance request', async ({ page, integration: f }) => {
+test('Extra 60 min explains the cap and sends one empty allowance request', async ({ page, integration: f }) => {
   await openAllowanceEditor(page, f);
-  await expect(pilotSchedules(page)).toContainText('up to 60 minutes');
+  await expect(pilotSchedules(page)).toContainText('Extra 60 min ends when the active window ends or after 60 minutes, whichever is sooner');
   const started = f.store.observation().value!.routerTime;
   const posted = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === skipPath);
-  await pilotSchedules(page).getByRole('button', { name: 'Skip tonight', exact: true }).click();
+  await pilotSchedules(page).getByRole('button', { name: EXTRA_60, exact: true }).click();
   expect((await posted).postDataJSON()).toEqual({});
   await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
   await dispatchAndFollow(page, f);
@@ -505,19 +506,19 @@ test('Skip tonight explains the cap and sends one empty allowance request', asyn
   await expect(pilotSchedules(page).locator('time')).toHaveAttribute('datetime', new Date((started + 3600) * 1000).toISOString());
 });
 
-test('Skip tonight is unavailable when its end equals clock review expiry', async ({ page, integration: f }) => {
+test('Extra 60 min is unavailable when its end equals clock review expiry', async ({ page, integration: f }) => {
   // openEditor advances the router's observation by one second before the initial read.
   await openAllowanceEditor(page, f, { calibrationSeconds: 3601 });
   expect(f.config.scheduleClock!.conformance!.validUntil).toBe(f.store.observation().value!.routerTime + 3600);
   await expect(extraButton(page, 15)).toBeEnabled();
-  await expect(pilotSchedules(page).getByRole('button', { name: 'Skip tonight', exact: true })).toBeDisabled();
+  await expect(pilotSchedules(page).getByRole('button', { name: EXTRA_60, exact: true })).toBeDisabled();
 });
 
 test('a schedule with an unverified clock has no enabled allowance controls', async ({ page, integration: f }) => {
   await openAllowanceEditor(page, f, { reviewed: false });
   await expect(pilotSchedules(page)).toContainText('Router clock unverified');
   await expect(extraButton(page, 15)).toBeDisabled();
-  await expect(pilotSchedules(page).getByRole('button', { name: 'Skip tonight', exact: true })).toBeDisabled();
+  await expect(pilotSchedules(page).getByRole('button', { name: EXTRA_60, exact: true })).toBeDisabled();
 });
 
 test('an unrelated allowance does not make an inactive schedule eligible', async ({ page, integration: f }) => {
@@ -525,7 +526,7 @@ test('an unrelated allowance does not make an inactive schedule eligible', async
   await openAllowanceEditor(page, f, { active: false });
   await expect(pilotSchedules(page)).toContainText('Router reported extra time until');
   await expect(extraButton(page, 15)).toBeDisabled();
-  await expect(pilotSchedules(page).getByRole('button', { name: 'Skip tonight', exact: true })).toBeDisabled();
+  await expect(pilotSchedules(page).getByRole('button', { name: EXTRA_60, exact: true })).toBeDisabled();
 });
 
 test('a manual pause keeps schedule allowances unavailable during an active window', async ({ page, integration: f }) => {
@@ -534,7 +535,7 @@ test('a manual pause keeps schedule allowances unavailable during an active wind
   await openAllowanceEditor(page, f);
   await expect(pilotSchedules(page)).toContainText('Router reported extra time until');
   await expect(extraButton(page, 15)).toBeDisabled();
-  await expect(pilotSchedules(page).getByRole('button', { name: 'Skip tonight', exact: true })).toBeDisabled();
+  await expect(pilotSchedules(page).getByRole('button', { name: EXTRA_60, exact: true })).toBeDisabled();
 });
 
 test('allowance eligibility from the service ends when the clock review expires', async ({ page, integration: f }) => {
@@ -552,7 +553,7 @@ test('schedule allowance controls expire before the overall clock witness', asyn
   // Past the 8 s claim, short of the page's 10 s status refresh (which would re-read /people and re-pin the claim).
   await page.clock.fastForward(9000);
   await expect(extraButton(page, 15)).toBeDisabled();
-  await expect(pilotSchedules(page).getByRole('button', { name: 'Skip tonight', exact: true })).toBeDisabled();
+  await expect(pilotSchedules(page).getByRole('button', { name: EXTRA_60, exact: true })).toBeDisabled();
   await expect(pilotSchedules(page).getByRole('button', { name: /Edit schedule bedtime/ })).toBeEnabled();
 });
 
@@ -1090,7 +1091,7 @@ test('audit 2: bulk controls do not call an unconfirmed router a change in progr
   await expect(page.locator('#panel-home')).not.toContainText('A change is already in progress');
 });
 
-test('audit 2: Extra time and Skip tonight say why they are unavailable', async ({ page, integration: f }) => {
+test('audit 2: Extra time and Extra 60 min say why they are unavailable', async ({ page, integration: f }) => {
   await openAllowanceEditor(page, f, { active: false });
   await expect(whyLine(page)).toContainText('No schedule window is active now');
   f.router.policy = normalizePolicy({ ...f.router.policy, revision: f.router.policy.revision + 1, pauses: [{ person: 'pilot', until: 0 }] });
@@ -1408,4 +1409,13 @@ test('audit 6: Home points to schedule extra time, Each window is a full target 
   await expect(page.locator('[data-extra-time="kid2"]')).toContainText('not turned on');
   await pilot.getByRole('link', { name: 'Schedules on the More tab' }).click();
   await expect(editor(page)).toBeInViewport();
+});
+
+test('Extra 60 min and the 60 minute Add button read differently to sight and to a screen reader', async ({ page, integration: f }) => {
+  await openAllowanceEditor(page, f);
+  const extra60 = pilotSchedules(page).getByRole('button', { name: EXTRA_60, exact: true });
+  await expect(extra60).toHaveText('Extra 60 min');
+  await expect(extraButton(page, 60)).toHaveText('Add 60 minutes of extra time');
+  await expect(extra60).toHaveAccessibleDescription('Extra 60 min ends when the active window ends or after 60 minutes, whichever is sooner, so the schedule may block again before the window is over. Extra time already running longer is kept. “Add 60 minutes of extra time” is different: it runs the full 60 minutes, even past the window’s end.');
+  await expect(pilotSchedules(page)).not.toContainText('Skip tonight');
 });

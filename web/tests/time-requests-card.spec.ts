@@ -147,6 +147,9 @@ test('demo: grant a real request, see Granted until, then End extra time pauses 
     await page.getByRole('button', { name: 'End extra time for Alex (fictional)' }).click();
     await expect(page.locator('#time-requests .notice')).toContainText('Pause requested for Alex (fictional)');
     await expect.poll(() => demo.router.observe().policy.pauses.length, { timeout: 20000 }).toBe(1);
+    // The pause just sent must not be taken for one to work around: advising a pause until resume would make it untimed.
+    await expect(page.locator('#time-requests')).toContainText('The last status read showed a pause for Alex (fictional).', { timeout: 15000 });
+    await expect(page.locator('#time-requests')).not.toContainText('pause until you resume');
   } finally { await context.close(); }
 });
 

@@ -1,6 +1,8 @@
 # Schedule editor, Extra time and Skip tonight: completed audit
 
-Status: completes section 5.9 of [roadmap-v2.md](roadmap-v2.md). The build-ready findings 1 to 6 are built in the web app (marked below); the contract changes are not. The owner decided the three open questions on 2026-12-22 (below); the resulting changes are not built on `main`. The sections above the findings describe the page as audited, before that work. Everything here sits behind `schedules.editable` (off by default) and is unverified on the live router.
+Naming: the control this audit calls Skip tonight is now labelled Extra 60 min.
+
+Status: completes section 5.9 of [roadmap-v2.md](roadmap-v2.md). The build-ready findings 1 to 6 are built in the web app (marked below), as are the owner decisions of 2026-12-22 marked *Built*; the contract changes are not. The sections above the findings describe the page as audited, before that work. Everything here sits behind `schedules.editable` (off by default) and is unverified on the live router.
 
 ## How it was checked
 
@@ -118,9 +120,11 @@ No new route, field, flag or router change. Best value first. All six are built;
 
 ### Decided by the owner on 2026-12-22
 
-- Skip tonight covers at most 60 minutes, so skipping a whole night takes repeated taps. **Decided:** keep the 60-minute cap and rename the control "Extra 60 min". Reason: the old name suggests the whole night is skipped. Not built on `main` (PR #286, open).
+The sections above keep the old name and behaviour as audited.
+
+- Skip tonight covers at most 60 minutes, so skipping a whole night takes repeated taps. **Decided:** keep the 60-minute cap and rename the control "Extra 60 min". Reason: the old name suggests the whole night is skipped. *Built.*
 - Granting Extra time before a window starts is refused (`schedule_not_active`). **Decided:** keep refusing. Reason: no window is active, so there is nothing to lift. No change needed.
-- "End extra time" on a time request is untimed today. **Decided:** it becomes a 15-minute pause. Reason: an untimed pause stays until someone resumes it, so a forgotten one still blocks the next morning. Not built on `main` (PR #286, open).
+- "End extra time" on a time request was untimed when audited. **Decided:** it becomes a 15-minute pause. Reason: an untimed pause stays until someone resumes it, so a forgotten one still blocks the next morning. *Built. It is not offered over a manual pause in the last status read, or while the service still owes a pause back after the grant, because the 15-minute pause would replace either. The card does not say whether that pause is blocking access, because the status and the requests are separate reads.*
 
 ### Not a problem
 
