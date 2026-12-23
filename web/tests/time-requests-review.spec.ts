@@ -131,7 +131,7 @@ test.describe('End extra time is honest about what was sent', () => {
 
 test.describe('End extra time never shortens a pause', () => {
   const home = (page: Page) => page.locator('article[data-person="alex"]');
-  const NOT_OFFERED = 'Alex (fictional) has a pause. A 15 minute pause would replace it and could shorten it, so End extra time is not offered. To end the extra time, pause until you resume on Home.';
+  const NOT_OFFERED = 'The last status read showed a pause for Alex (fictional). A 15 minute pause would replace it, even a longer one, so End extra time is not offered. Use Home to change the pause.';
   function pausePosts(page: Page) {
     const posts: unknown[] = [];
     page.on('request', (sent) => { if (new URL(sent.url()).pathname === '/people/alex/pause') posts.push(sent.postDataJSON()); });
@@ -157,7 +157,7 @@ test.describe('End extra time never shortens a pause', () => {
     });
   }
 
-  test('MOCK: a pause already blocking access is reported as such, without advising an untimed pause', async ({ page, demo }) => {
+  test('MOCK: a pause with no allowance reported gets the same text, with no claim about access and no advice to pause until resume', async ({ page, demo }) => {
     await mockList(page, () => [activeGrant()]);
     const until = NOW + 900;
     await page.route((url) => url.pathname === '/people', async (route) => {
@@ -167,7 +167,8 @@ test.describe('End extra time never shortens a pause', () => {
       await route.fulfill({ response, json: { ...body, people: body.people.map((person: Mock) => person.id === 'alex' ? { ...person, manualPause: pause, effectiveManualPause: pause } : person) } });
     });
     await enroll(page, demo, 'bryn');
-    await expect(card(page)).toContainText(/Alex \(fictional\) is paused until .+, and a pause blocks access even during extra time, so End extra time is not offered\./);
+    await expect(card(page)).toContainText(NOT_OFFERED);
+    await expect(card(page)).not.toContainText(/is paused|blocks access|\bblocked\b/);
     await expect(card(page)).not.toContainText('pause until you resume');
     await expect(endButton(page)).toHaveCount(0);
   });
