@@ -270,7 +270,7 @@ Needs an owner decision:
 - Before `guest.enabled` is turned on: that same-segment (br-lan to br-lan) traffic is not restricted and that the service key may restrict up to 16 unscoped devices (neither is recorded here as accepted).
 - The pass/fail limits in the item 8 live runbook.
 - From the schedule editor audit: Skip tonight beyond 60 minutes, Extra time before a window starts, and a timed or untimed End extra time on the request card.
-- A release for router changes: the two PR #249 follow-ups, the bypass counters (item 13, C3 and C5), an install watchdog, or a fix for a schedule change that meets a drifted shared file and leaves every managed child cut off with Pause and Resume failing ([drift runbook](runbooks/shared-file-drift.md#when-a-cfctl-change-hit-it); seen in the fixture only).
+- A release for router changes: the two PR #249 follow-ups, the bypass counters (item 13, C3 and C5), an install watchdog, or a fix for the shared-file refusal that leaves every managed child cut off with Pause and Resume failing. It starts when a shared file has drifted and Couvre-feu must rewrite its schedule sections: after a schedule, device, focus or extra-time change, but also with no parent change, when extra time runs out or something else edited those sections ([full list](runbooks/shared-file-drift.md#what-starts-it); seen in the fixture only).
 
 Buildable offline:
 
