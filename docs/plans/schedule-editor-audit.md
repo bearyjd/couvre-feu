@@ -2,7 +2,7 @@
 
 Naming: the control this audit calls Skip tonight is now labelled Extra 60 min.
 
-Status: completes section 5.9 of [roadmap-v2.md](roadmap-v2.md). The build-ready findings 1 to 6 are built in the web app (marked below), as are the owner decisions marked *Built* there; the contract changes and the other owner decisions are not. The sections above the findings describe the page as audited, before that work. Everything here sits behind `schedules.editable` (off by default) and is unverified on the live router.
+Status: completes section 5.9 of [roadmap-v2.md](roadmap-v2.md). The build-ready findings 1 to 6 are built in the web app (marked below), as are the owner decisions of 2026-12-22 marked *Built*; the contract changes are not. The sections above the findings describe the page as audited, before that work. Everything here sits behind `schedules.editable` (off by default) and is unverified on the live router.
 
 ## How it was checked
 
@@ -118,13 +118,13 @@ No new route, field, flag or router change. Best value first. All six are built;
 - Save school nights and weekend together: an HTTP route for a whole-set edit, with the same step-up on loosening.
 - End an allowance without pausing the child: a service route that removes only the allowance. The policy format already allows it, so no router change is expected, but none was tested.
 
-### Needs an owner decision
+### Decided by the owner on 2026-12-22
 
-All three were decided by the owner on 2026-12-22. The sections above keep the old name and behaviour as audited.
+The sections above keep the old name and behaviour as audited.
 
 - Skip tonight covers at most 60 minutes, so skipping a whole night takes repeated taps. **Decided: keep the 60-minute cap and rename the control to Extra 60 min.** *Built.*
 - Granting Extra time before a window starts. **Decided: keep refusing it** (`schedule_not_active`). No change.
-- Whether "End extra time" on a time request should become a timed pause as well. **Decided: yes, the 15-minute pause.** *Built. It is not offered over a manual pause, or while the service still owes a pause back after the grant, because the 15-minute pause would replace either.*
+- Whether "End extra time" on a time request should become a timed pause as well. **Decided: yes, the 15-minute pause.** *Built. It is not offered over a manual pause in the last status read, or while the service still owes a pause back after the grant, because the 15-minute pause would replace either. The card does not say whether that pause is blocking access, because the status and the requests are separate reads.*
 
 ### Not a problem
 
