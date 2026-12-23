@@ -12,6 +12,7 @@ import { inventoryRetentionDays } from './inventory-store.ts';
 import { ParentAlerts } from './parent-alerts.ts';
 import { auditFor } from './parent-audit.ts';
 import { InstallReadiness } from './install-readiness.ts';
+import { ownerCanDecide } from './owner-account.ts';
 import type { PushSettings } from './push-settings.ts';
 import { wireContentFilter } from './content-filter-wiring.ts';
 import { ContentFilterWatch, startContentFilterWatch } from './content-filter-watch.ts';
@@ -55,6 +56,6 @@ export function wireIntegration(config: IntegrationConfig, store: IntegrationSto
 export function checkOwnerAccount(config: IntegrationConfig, store: IntegrationStore, write: (line: string) => unknown = line => process.stderr.write(line)): void {
     if (config.timeRequests?.mode !== 'owner' || config.ownerAccountId === undefined) return;
     let available = false;
-    try { available = store.get<{n: number}>("SELECT count(*) n FROM accounts a JOIN credentials c ON c.account_id=a.id WHERE a.id=? AND a.active=1 AND c.state='active'", config.ownerAccountId)!.n > 0; } catch { /* unreadable counts as unavailable */ }
+    try { available = ownerCanDecide(store, config.ownerAccountId); } catch { /* unreadable counts as unavailable */ }
     if (!available) write('owner_account_unavailable\n');
 }
