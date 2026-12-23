@@ -25,7 +25,7 @@ These are not re-planned here, only placed. Source: ROADMAP.md.
 4. **Phase 4 router release**: items 3 (default-restrict, decide after a month) and 10 (guest). The guest profile (PR #241) was merged 2026-12-17, behind `guest.enabled` (off), and is unverified on this router; same-segment traffic is not blocked and the cap is 16 devices. The C3 per-MAC DNS counter, scoped conntrack read and reject rules for bypass detection (item 13) are unbuilt router changes that would ride this release.
 5. **Phase 5**: item 8 measurement spike (offline half done, #276; live half not run), item 9 DoH list.
 6. **Content filtering** (items 11 and 12): the C0 live probe awaits owner approval; the NextDNS CLI on the router needs exception E1 to AGENTS.md, Security & Configuration.
-7. **Open owner calls**: IPv6 rotation of a protected device counting as drift (PR #251 left it); the iOS restyle (#80) iPhone check; the two PR #249 router follow-ups (the #254 follow-ups are closed by #274).
+7. **Open owner calls**: IPv6 rotation of a protected device counting as drift (PR #251 left it); the two PR #249 router follow-ups (the #254 follow-ups are closed by #274).
 
 ## 3. Evidence summary
 

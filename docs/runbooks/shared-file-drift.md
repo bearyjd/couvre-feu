@@ -10,6 +10,9 @@ observed.
 **Every command run on the router needs the owner's approval of that exact invocation, reads included**
 ([AGENTS.md](../../AGENTS.md), Security & Configuration). This page is not an approval. Stop at the first surprise.
 
+**If a `cfctl` change hit the refusal, act now: managed children may be cut off from the internet, and Pause and Resume no
+longer work.** See [When a `cfctl` change hit it](#when-a-cfctl-change-hit-it).
+
 Never delete, edit, rename or add anything in the journal. Never delete a lock. Never force past the refusal. The journal
 holds the only exact copy of what the file was before install.
 
@@ -17,7 +20,8 @@ holds the only exact copy of what the file was before install.
 
 `journal_preflight` and `preflight` in `router/lib/install-common.sh` accept each of the three files only if its signature
 (sha256, mode, owner, group) equals the recorded `before` or `after`, or, for the firewall during a pending schedule write,
-one of the two lines in `firewall.transaction`. Anything else refuses before the step changes a shared file.
+one of the two lines in `firewall.transaction`. Anything else refuses before the step changes a shared file. That does not mean
+nothing changed: a `cfctl` change has already altered the running firewall by then (below).
 
 By code reading, these run that check:
 
@@ -27,6 +31,26 @@ By code reading, these run that check:
   happens even when the drifted file is the crontab or `sysupgrade.conf`.
 
 The check stops at the first file that differs, in the order firewall, `sysupgrade.conf`, crontab. Compare all three.
+
+## When a `cfctl` change hit it
+
+The policy is saved and the temporary transition guard is attached before the shared file is checked, and the refusal
+leaves both in place. Reproduced in the isolated router fixture (real installer and `cfctl`, mocked kernel), with a foreign
+line in the firewall file and then in the crontab, on a sync that added a schedule. The effect on real packets is unverified.
+
+- The guard drops forwarded traffic to and from the devices of **every** managed child, not only the child whose rules were
+  changing and not only paused ones. Protected devices are excluded.
+- `cfctl pause` and `cfctl resume` fail with `firewall_transition_incomplete`. Resume does not give the internet back.
+- The minute `cfctl expire` keeps failing with `native_journal_failed`.
+- `cfctl status --json` shows `drift` true and `desiredRevision` ahead of `confirmedRevision`. Its `observed.paused` can be
+  empty while the children are cut off.
+
+The drift alone does not start this: in the fixture Pause and Resume kept working after the file was changed. It starts at
+the first `cfctl` change that has to rewrite the schedule sections: a schedule edit, or extra time starting or ending. By
+code reading, pausing a child who has extra time ends that extra time and so is such a change.
+
+Restoring the file (section 3) ended it in the fixture: the next `cfctl expire` confirmed the pending revision and removed
+the guard, and Pause, Resume and uninstall then worked.
 
 ## Where things are
 
@@ -43,7 +67,8 @@ The journal is `/etc/couvrefeu/backup`, or `/etc/.couvrefeu-recovery` once an un
 
 ## 1. Preserve
 
-Make sure no install, uninstall or parent change is running, and that nobody is using the router's web interface. Then, each
+Make sure no install, uninstall or parent change is running, and that nobody is using the router's web interface. (The
+minute `cfctl expire` keeps running; leave it.) Then, each
 as its own approved invocation:
 
 1. `cfctl status --json`, and keep the reply.
@@ -71,15 +96,18 @@ everything.
 
 | Finding | Action |
 |---|---|
-| Couvre-feu's part is changed, missing or duplicated; a `firewall.transaction` exists; or you cannot tell | Stop. Keep the files and the journal. Get the difference reviewed before changing anything |
+| Couvre-feu's part is changed, missing or duplicated; a `firewall.transaction` exists; or you cannot tell | Stop. Keep the files and the journal. Get the difference reviewed before changing anything. If a `cfctl` change hit the refusal, the children stay cut off meanwhile: treat the review as urgent |
 | Only mode or owner differ | With approval, set exactly the recorded mode and owner (`chmod`, `chown`), then continue below |
-| Only other content changed, and the owner is not ready to lose it | Leave it. The refusal stays: schedule changes that rewrite the firewall file and uninstall do not work |
+| Only other content changed, the owner is not ready to lose it, and `cfctl status --json` shows no unfinished change (`desiredRevision` equals `confirmedRevision`, no `apply_incomplete` or `rule_drift`) | Leave it, knowingly. Uninstall does not work, and the next schedule or extra-time change will cut off every managed child and break Pause and Resume as [above](#when-a-cfctl-change-hit-it). Make no such change while the drift stays. Extra time that is already running ends by itself and counts as such a change |
+| Only other content changed, but a change is unfinished | Do not leave it: the children stay cut off and Pause and Resume stay broken. The only way out covered here is the next row. The preserved copy keeps the other content |
 | Only other content changed, and the owner accepts setting it aside | With approval, `cp -p <journal>/<key>.staged <file>` (copy from the journal, never move). This discards the change now; the preserved copy is the record of it |
 
 After putting a file back:
 
 1. Repeat step 2: the signature must equal `<key>.after`.
-2. Run the step that refused, once, under its own approval. If it refuses with a lock or ownership message, follow the
+2. Run the step that refused, once, under its own approval. If it was a `cfctl` change, run `cfctl expire` instead (the
+   minute job may already have done it), then `cfctl status --json`: `ok` must be true and `desiredRevision` must equal
+   `confirmedRevision`. If it refuses with a lock or ownership message, follow the
    stale install lock recovery in [vendor platform admission](vendor-platform-admission.md); do not improvise.
 3. For the crontab, whether the running cron daemon re-reads the table by itself is unverified on this router. A reload
    (`/etc/init.d/cron reload`) is its own approved invocation.

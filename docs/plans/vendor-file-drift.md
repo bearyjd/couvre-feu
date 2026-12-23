@@ -91,6 +91,11 @@ Do **A now**, and gate B on evidence. Concretely:
 Until then the current refusal is the safe behaviour: it can strand a parent in manual repair, but it cannot destroy a
 vendor edit or restore a half-merged file.
 
+It is not harmless when a `cfctl` schedule change meets it: the transition guard is already attached, so every managed
+child stays cut off and Pause and Resume fail until the file is restored
+([runbook](../runbooks/shared-file-drift.md#when-a-cfctl-change-hit-it); fixture only, unverified on a router). Checking
+the shared files before the guard is attached would be a router change.
+
 ## 5. Not done
 
 No fixture was added: the only reproducible behaviour today is the designed refusal. Not run: the BusyBox helper suite and

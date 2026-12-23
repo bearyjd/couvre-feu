@@ -243,7 +243,7 @@ Asked per phase, not all up front. Already decided (do not re-ask): ask-for-time
 ## Follow-ups
 
 - RPC job durations reached 1,227 s in run 45112488488 and 1,372 s in run 45105254648 with four partitions. With five RPC partitions the stored case weights predict a maximum of 688 s, down from 861 s. Measured on the first green run with five RPC partitions (run 45718109782, #206; one run, after a re-run, runners busy): RPC shards 874, 767, 854, 900 and 648 s (maximum 900 s, above the 688 s prediction), transition shards up to 1039 s (predicted 904 s). Compare more runs before adding partitions. Transition still uses four partitions.
-- The iOS restyle (#80) still needs the owner’s iPhone check. Check changed web paths before starting another browser slice.
+- The iOS restyle (#80) was closed unmerged by owner decision on 2026-12-22; its branch is kept.
 
 ### Open items
 
@@ -256,7 +256,7 @@ Needs live hardware (each exact router invocation needs approval):
 - Confirm that the installed release protects the real appliance: an earlier note said a reinstall for that was due, and whether the 2026-12-20 install covered it is not recorded here.
 - Time windows with flow offload off and on, across midnight and DST; the timezone strategy is decided from this.
 - The live half of the [item 8 spike](runbooks/live-online-minutes-spike.md).
-- Push receipt on a phone, whether the pending-requests link survives the ntfy iPhone relay, and the iPhone check of the iOS restyle (#80).
+- Push receipt on a phone, and whether the pending-requests link survives the ntfy iPhone relay.
 - Node 26.15.0 on the appliance before its next release deploy ([deploy runbook](runbooks/deploy.md)), unless already done.
 - Whether a vendor tool rewrites a shared file ([drift runbook](runbooks/shared-file-drift.md), [design note](plans/vendor-file-drift.md)).
 - The content-filter C0 probe (also needs approval as below).
@@ -270,7 +270,7 @@ Needs an owner decision:
 - Before `guest.enabled` is turned on: that same-segment (br-lan to br-lan) traffic is not restricted and that the service key may restrict up to 16 unscoped devices (neither is recorded here as accepted).
 - The pass/fail limits in the item 8 live runbook.
 - From the schedule editor audit: Skip tonight beyond 60 minutes, Extra time before a window starts, and a timed or untimed End extra time on the request card.
-- A release for router changes: the two PR #249 follow-ups, the bypass counters (item 13, C3 and C5) or an install watchdog.
+- A release for router changes: the two PR #249 follow-ups, the bypass counters (item 13, C3 and C5), an install watchdog, or a fix for a schedule change that meets a drifted shared file and leaves every managed child cut off with Pause and Resume failing ([drift runbook](runbooks/shared-file-drift.md#when-a-cfctl-change-hit-it); seen in the fixture only).
 
 Buildable offline:
 
