@@ -1,14 +1,14 @@
 # Couvre-feu parent app image. No build step: Node runs the TypeScript directly.
 # Build from the repository root:  docker build -f deploy/docker/Dockerfile -t couvrefeu:local .
-# The base is pinned by exact Node version AND the multi-arch index digest (verified 2026-12-14);
+# The base is pinned by exact Node version AND the multi-arch index digest (verified 2026-12-23);
 # refresh both together when package.json "engines.node" changes.
-FROM node:26.15.0-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS deps
+FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS deps
 WORKDIR /app
 RUN npm install -g npm@11.21.3 && test "$(npm --version)" = "11.21.3"
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts
 
-FROM node:26.15.0-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818
+FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
 # openssh-client is the router transport (the service runs `ssh`). uid/gid 10001 is fixed so that
 # host-owned private files (manifest, data directory, agent socket) can be owned by the same uid.
 RUN apt-get update \
