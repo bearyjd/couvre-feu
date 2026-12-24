@@ -221,6 +221,15 @@ parents see a generic message. The transition refusal also leaves the router's
 `runtime/error`, so status stays unhealthy (`router_runtime_unconfirmed`) until the router
 reconfirms.
 
+**Other refusals before the write.** `rpc_scope_overlap`, `protected_mac_overlap` and
+`shared_file_drift` are recorded as `failed` under the same conditions (`PRE_WRITE_REJECTIONS`).
+`shared_file_drift` comes only from router releases with #288: a shared router file has drifted and
+the change needs the schedule sections rewritten. Nothing was saved. A parent sees the general "was
+not delivered" text. Send the change again after the file is restored and the router reconfirms.
+Older router releases save the change first and then cut every managed child off, so there the
+operation ends as `unknown`, not `failed` (code reading). See the
+[drift runbook](runbooks/shared-file-drift.md#which-release-is-installed).
+
 In plain terms (a product limitation to accept before enrolling more devices): **while any
 one enrolled device is offline, the router refuses every policy change for every entry** —
 including "pause now" for a different child, resume, allowance changes and device add or
