@@ -3,11 +3,11 @@
 | File | Role |
 |---|---|
 | index.html, styles.css | parent shell: `#auth-view`, `#status-view`, `nav#tabbar` (home, kids, devices, alerts, more) |
-| app.js (~690 lines) | main UI; calls /auth/session, /people, ops; imports `createX` factories and hands each a mount `<section>` (hidden until a flag or `/people` capability shows it) |
+| app.js (~690 lines) | main UI; calls /auth/session, /people, ops; imports `createX` factories and hands each a mount `<section>` (hidden until a flag or `/people` capability shows it); a tap that changes access goes through `beginTap`/`settleTap`: it waits for a status read under way, does its own, and is sent only if the revision, session and pause still match what the parent saw (at most 10 s; one tap at a time), else the reason is shown; `pressed` puts a panel's redraw off while a control in it is held down |
 | auth-client.js | WebAuthn createPasskey/getPasskey |
 | status-cache.js | actor-scoped cache of status/alert evidence |
 | tabs.js | bottom tab bar (top bar from 900 px); hash routes #home #kids #devices #alerts #more; Home sub-routes #home/{requests,bulk}; More sub-routes #more/{schedules,activity,coverage,os-controls,online-time,audit,accounts,install,digest,push,about}; Home badge shows the waiting request count; wraps the panels, never re-creates them |
-| children.js | children, devices, Block all/Unblock all, bulk and inventory panels (changes behind step-up) |
+| children.js | children, devices, Block all/Unblock all, bulk and inventory panels (changes behind step-up); the bulk panel checks status before the passkey prompt and again before it sends |
 | kids-card.js, kids-model.js | Kids tab cards (PR #172); `replacedMacs` |
 | inventory-wizard.js, -wizard-model.js, inventory-triage.js | find-a-device wizard and triage for "Devices on the network" |
 | schedule-editor.js/.css | schedule CRUD UI (shared/src/schedule-edit.ts rules); per-card status line, reasons for unavailable controls (`changeInProgress` is the evidence rule, also used by app.js), "End extra time" (the existing 15-minute pause), End time in the router timezone; an open form survives the status refresh, and the next window can be drafted while one is pending; `schedules.editable` |

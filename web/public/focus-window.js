@@ -54,13 +54,13 @@ export function createFocusWindow({ session, people, send, refresh, render, esca
     return `<div class="focus-window" data-focus-window="${id}">${blocked ? '' : buttons(person, inFlight(entry, person))}<p class="reason-detail" data-focus-status="${id}" role="status" aria-live="polite">${escape(text)}</p>${blocked ? '' : '<p class="reason-detail">A focus window pauses internet access for the chosen time. It counts only once the router confirms it.</p>'}</div>`;
   }
 
-  async function tap(personId, minutes) {
+  async function tap(personId, minutes, seen) {
     const asked = sync();
     if (!MINUTES.includes(minutes) || !asked || hidden || entries.get(personId)?.starting) return;
     entries.set(personId, { minutes, starting: true });
     wantFocus = `focus-${minutes}-${personId}`;
     render();
-    const outcome = await send(personId, minutes);
+    const outcome = await send(personId, minutes, seen);
     if (asked !== sessionKey()) return; // the session changed in flight: show nothing for the old one
     if (outcome.sent) entries.set(personId, { minutes, opId: outcome.operationId });
     else if (outcome.status === 404 && outcome.code === 'route_not_found') { hidden = true; entries.clear(); wantFocus = ''; }

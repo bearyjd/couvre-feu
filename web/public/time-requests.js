@@ -30,8 +30,10 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-export function createTimeRequests({ session, people, observedAt = () => undefined, offline = () => false, end = async () => ({ sent: false, reason: 'Not available.' }) }) {
+export function createTimeRequests({ session, people, observedAt = () => undefined, offline = () => false, end = async () => ({ sent: false, reason: 'Not available.' }),
+  snapshot = () => null, beginTap = () => undefined, pressed = () => false }) {
   const root = document.querySelector('#time-requests');
+  let seen = null; // the status this card was last drawn with
   let loadedAt = 0, failed = false; // when the list on screen was last answered, and whether the last read failed
   let disabled = false, key = '', data = null, notice = '', readError = '', link = null, drawn = '', timer = null, wantFocus = '', homeOpen = false;
   const opened = new Set(); // request ids whose 'Other amounts' disclosure is open, so a poll redraw does not fold it
@@ -114,8 +116,9 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
     const owed = (data?.requests ?? []).some((item) => item.personId === personId && ['waiting', 'applying'].includes(item.repause));
     return owed ? `A pause is due to return for ${who} when this extra time ends. A 15 minute pause would cancel that, so End extra time is not offered. To end the extra time, pause until you resume on Home.` : '';
   }
-  async function endGrant(personId) {
+  async function endGrant({ id, personId, allowanceUntil }) {
     if (busy.has(personId)) return;
+    const tap = beginTap(seen);
     const asked = sessionKey(), who = nameOf(personId);
     busy.set(personId, 'end'); notice = ''; wantFocus = `end:${personId}`; draw(true);
     let result, refused = '', reread = false;
@@ -125,12 +128,14 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
       refused = !reread || failed ? `The latest time requests could not be read, so End extra time for ${who} was not checked. Nothing was sent.`
         : !data?.requests.some((item) => item.personId === personId && activeGrant(item))
         ? `Extra time for ${who} is no longer reported in force. Nothing was sent.`
+        : !data.requests.some((item) => item.id === id && activeGrant(item) && item.allowanceUntil === allowanceUntil)
+        ? `Extra time for ${who} changed after your tap. Nothing was sent. Review it and choose the action again.`
         : pauseHeld(personId) && `${pauseHeld(personId)} Nothing was sent.`;
       return refused || null;
     };
     reread = await load();
     if (asked !== sessionKey()) return;
-    try { result = await end(personId, refuse); } catch (error) { result = { sent: false, reason: error.message }; }
+    try { result = await end(personId, refuse, tap); } catch (error) { result = { sent: false, reason: error.message }; }
     if (asked !== sessionKey()) return;
     notice = result?.sent ? `Pause requested for ${who}. Extra time is over only once this card says it ended.`
       : result?.unknown ? 'Outcome unknown. The pause may have been accepted, so extra time may or may not end. Refresh status before another action.'
@@ -203,7 +208,7 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
     const help = `end-help-${item.id}`;
     return el('li', props, resolvedText(item), el('span', { class: 'reason-detail', id: help }, `End extra time pauses ${who} for 15 minutes. After that the schedule applies again.`),
       el('button', { class: 'button secondary', type: 'button', disabled: busy.has(item.personId), 'data-focus': `end:${item.personId}`, 'aria-label': `End extra time for ${who}`, 'aria-describedby': help,
-        onclick: () => void endGrant(item.personId) }, ending ? 'Ending…' : 'End extra time'));
+        onclick: () => void endGrant(item) }, ending ? 'Ending…' : 'End extra time'));
   }
   // The redraw below destroys the tapped button: keep focus on its replacement (the details open state is kept in homeOpen).
   async function copyLink(url, id) {
@@ -256,6 +261,8 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
     const overdue = data.requests.filter((item) => item.repauseOverdue);
     const said = notice && readError ? `${notice} The list could not be refreshed: ${readError}` : notice || readError;
     const next = JSON.stringify([data, said, link, [...busy], people().map((person) => [person.id, person.name, pauseHeld(person.id)])]);
+    if ((force || next !== drawn) && pressed(root)) return;
+    seen = snapshot();
     if (!force && next === drawn) return;
     drawn = next;
     root.replaceChildren(

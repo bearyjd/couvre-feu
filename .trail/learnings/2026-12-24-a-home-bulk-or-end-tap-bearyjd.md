@@ -1,0 +1,23 @@
+---
+title: "A Home, bulk or End tap waits for status and is compared with what the card showed"
+author: Bearyjd
+date: 2026-12-24
+branch: fix/home-control-missed-tap
+id: l-a12affea
+scope: repo
+status: active
+src: agent
+touches:
+  - web/public/app.js
+  - web/public/children.js
+  - web/public/time-requests.js
+  - web/public/schedule-editor.js
+---
+
+Cause: Pause, Resume, Reward, Focus, Block all and End extra time were disabled during each background status refresh, and a browser fires no click on a disabled button. A second cause was found on the way: the redraw after each refresh replaced the pressed button, so a press that overlapped it gave no click either.
+
+Decided: `settleTap` in web/public/app.js does the waiting and the checks for all of them, on top of `refreshNext`. The tap carries the status its card was drawn from (`beginTap`), because a panel that is held back by `pressed` shows older status than `state.people`; comparing with `state.people` at the click would accept a change the parent never saw.
+
+Watch out: a pause or extra time that runs out changes no revision token, so Resume also compares the pause itself. A later tap must get null from `readForTap` and not start its own read: the order in which two waiting taps continue is only microtask order, and the later one could go first.
+
+Ruled out: one page-wide lock inside `controlBlock`, because it would disable Save while a Home tap waits and lose that tap in silence again.

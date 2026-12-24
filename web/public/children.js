@@ -226,9 +226,10 @@ const BULK = {
   resume_all: { path: '/bulk/resume-all', button: 'Unblock all', confirm: 'Confirm unblock all', verb: 'Unblock all', intro: 'Lift manual blocks for these children (a schedule can still block):', params: (precondition) => ({ precondition }) },
 };
 
-export function createBulk({ gate = () => null, session, people, revisionToken, refresh, version }) {
+export function createBulk({ gate = () => null, snapshot, beginTap, settleTap, pressed, session, people, revisionToken, refresh, version }) {
   const root = document.querySelector('#bulk-panel');
   let key = '', confirming = null, busy = false, notice = '', operation = null, lastVersion = null, drawn = '', focus = '', retry = null;
+  let seen = null; // the status the panel was last drawn from
   const enabled = () => document.documentElement.dataset.source === 'real-router-integration' && Boolean(session()) && people().length > 0;
 
   async function call(path, body, idempotencyKey) {
@@ -253,22 +254,36 @@ export function createBulk({ gate = () => null, session, people, revisionToken, 
     return retry.key;
   }
   async function run(action) {
-    const precondition = revisionToken();
+    if (busy || confirming !== action) return;
+    const mine = key, tap = beginTap(seen), precondition = seen?.revisionToken;
     confirming = null;
-    if (busy) return;
     const blocked = gate();
     if (blocked || !precondition) { notice = `${blocked ?? 'The router status is not confirmed right now'}, so nothing was sent. Refresh the status and try again.`; draw(); return; }
-    busy = true; operation = null; notice = 'Confirm with your passkey to continue.'; draw();
+    // The panel is locked from here, so a second tap sends nothing. A status read already under way is waited for, not refused.
+    busy = true; operation = null; notice = 'Tap received. Checking the latest status, then your passkey is asked.'; draw();
+    const settled = async (from) => {
+      const reason = await settleTap(from);
+      if (mine !== key) return false; // signed out or another account: this panel no longer belongs to the tap
+      if (reason) { busy = false; notice = reason; draw(); }
+      return !reason;
+    };
+    if (!await settled(tap)) return;
+    notice = 'Confirm with your passkey to continue.'; draw();
     const params = BULK[action].params(precondition);
     let posted = false;
     try {
       const start = await call('/step-up/options', { action, params });
       const response = await getPasskey(start.options);
-      const key = keyFor(action, precondition);
+      if (mine !== key) return;
+      // The prompt can stay open for a while: the same checks again, right before the change goes out.
+      if (!await settled({ ...beginTap(seen), people: tap.people, session: tap.session, generation: tap.generation })) return;
+      const idempotencyKey = keyFor(action, precondition);
       posted = true; // from here the request may have left, whatever happens next
-      const result = await call(BULK[action].path, { ...params, stepUp: { challengeId: start.challengeId, response } }, key);
+      const result = await call(BULK[action].path, { ...params, stepUp: { challengeId: start.challengeId, response } }, idempotencyKey);
+      if (mine !== key) return;
       operation = result.operation; notice = ''; retry = null;
     } catch (error) {
+      if (mine !== key) return;
       if (!posted) notice = error.name === 'NotAllowedError' ? 'Passkey confirmation was cancelled. Nothing changed.' : `${error.message} Nothing was sent.`;
       else if (error.definitive) { retry = null; notice = `${error.message} The change was not made.`; }
       else notice = UNKNOWN_OUTCOME;
@@ -281,22 +296,24 @@ export function createBulk({ gate = () => null, session, people, revisionToken, 
     draw();
   }
   function confirmBox() {
-    const spec = BULK[confirming];
+    const action = confirming, spec = BULK[action];
     const names = [...people()].map((p) => p.name).sort((a, b) => a.localeCompare(b));
     return el('div', { class: 'bulk-confirm', role: 'group', 'aria-label': spec.confirm },
       el('p', {}, spec.intro), el('ul', {}, ...names.map((name) => el('li', {}, name))),
       el('p', { class: 'fine-print' }, 'Your passkey is asked next, then the change is sent to the router. It counts only once the router confirms it.'),
       el('div', { class: 'person-controls' },
-        el('button', { class: 'button primary', type: 'button', onclick: () => void run(confirming) }, 'Confirm with passkey'),
-        el('button', { class: 'button secondary', type: 'button', onclick: () => { const action = confirming; confirming = null; focus = `[data-action="${action}"]`; draw(); } }, 'Cancel')));
+        el('button', { class: 'button primary', type: 'button', onclick: () => void run(action) }, 'Confirm with passkey'),
+        el('button', { class: 'button secondary', type: 'button', onclick: () => { confirming = null; focus = `[data-action="${action}"]`; draw(); } }, 'Cancel')));
   }
-  function draw() {
+  function draw(force = false) {
     if (!enabled()) { drawn = ''; root.hidden = true; root.replaceChildren(); return; }
     const unsettled = busy || (operation && ['pending', 'unknown'].includes(operation.state));
     const reason = (unsettled ? 'A change is already in progress' : gate()) ?? (revisionToken() === null ? 'Status is out of date — refresh' : '');
     const locked = Boolean(reason);
     const text = operation ? effectText(operation, BULK[operation.action]?.verb ?? 'Change') ?? '' : notice;
     const signature = JSON.stringify([reason, confirming, text, people().map((p) => p.name)]);
+    if ((signature !== drawn || focus) && !force && pressed(root)) return;
+    seen = snapshot();
     if (signature === drawn && !focus) return; // never rebuild (and drop keyboard focus) when nothing changed
     drawn = signature;
     root.replaceChildren(
@@ -313,9 +330,9 @@ export function createBulk({ gate = () => null, session, people, revisionToken, 
   }
   function update() {
     const current = session(), next = current ? `${current.actor.id}:${current.actor.role}:${current.csrfToken}` : '';
-    if (next !== key) { key = next; confirming = null; busy = false; notice = ''; operation = null; lastVersion = null; retry = null; draw(); return; }
-    const seen = version();
-    if (next && seen !== lastVersion) { lastVersion = seen; void follow(); }
+    if (next !== key) { key = next; confirming = null; busy = false; notice = ''; operation = null; lastVersion = null; retry = null; draw(true); return; }
+    const latest = version();
+    if (next && latest !== lastVersion) { lastVersion = latest; void follow(); }
     draw();
   }
   return { update };

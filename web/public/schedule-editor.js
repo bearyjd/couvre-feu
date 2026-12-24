@@ -135,6 +135,7 @@ const ALLOWANCE_TEXT = {
   schedule_allowance_cap_exceeded: 'Extra time cannot exceed 60 minutes from the router’s current time. Try a shorter extension.',
   allowance_beyond_horizon: 'The router’s time limit prevented this allowance.',
 };
+const NOT_ENDABLE = 'Extra time is no longer reported over an active window. Nothing was sent.';
 const SCHEDULE_ACTION = { create: 'schedule_create', edit: 'schedule_update', delete: 'schedule_delete' };
 const windowSnapshot = (window) => window && JSON.stringify([orderedDays(window.weekdays), window.start, window.stop, window.kind ?? null]);
 const sessionKey = (session) => session && JSON.stringify([actorScope(session.actor), session.csrfToken, session.source, session.integrationScope]);
@@ -150,6 +151,7 @@ export function createScheduleEditor(deps) {
   let view = { open: null, confirm: null, submitted: false, serverErrors: {} };
   let skeleton = '';
   let active = null, ending = false;
+  let seen = null; // the status the cards were last drawn from
   // Where focus goes once the control that had it is gone or disabled: { person, keys, reveal, quiet }.
   let returnTo = null;
   let forms = 0;
@@ -367,7 +369,7 @@ export function createScheduleEditor(deps) {
 
   /** Draws a part only when its key changed; the key is the markup itself unless one is given. */
   function paint(node, markup, key = markup) {
-    if (painted.get(node) === key) return;
+    if (painted.get(node) === key || deps.pressed(node)) return; // a pressed button is not replaced before its click
     painted.set(node, key);
     const opened = [...node.querySelectorAll('details[data-windows][open]')].map((element) => element.dataset.windows);
     node.innerHTML = markup;
@@ -392,7 +394,7 @@ export function createScheduleEditor(deps) {
 
     const idle = enabled && !view.open && !view.confirm;
     // Opening and filling a form sends nothing, so only Save has to wait for a change in progress.
-    const allowed = { edit: enabled, delete: enabled, 'confirm-delete': enabled, extra: idle && status.available, skip: idle && status.skipAvailable, end: idle && deps.canControl(),
+    const allowed = { edit: enabled, delete: enabled, 'confirm-delete': enabled, extra: idle && status.available, skip: idle && status.skipAvailable, end: idle,
       add: !active && Boolean(state.session) && !state.offline && !(integration() && atLimit), cancel: !active?.posting, 'cancel-delete': !active?.posting };
     for (const button of card.querySelectorAll('[data-sched-action]')) button.disabled = !allowed[button.dataset.schedAction];
     for (const button of card.querySelectorAll('[data-sched-submit]')) button.disabled = !enabled;
@@ -458,7 +460,8 @@ export function createScheduleEditor(deps) {
       return;
     }
     if ((view.open && !person(view.open.person)) || (view.confirm && !person(view.confirm.person))) reset();
-    // The background refresh runs every few seconds and must not disable a button under a tap: submit() waits for it and checks again.
+    if (!deps.pressed(root)) seen = state.people;
+    // The background refresh runs every few seconds and must not disable a button under a tap: submit() and the pause behind End wait for it and check again.
     const enabled = !active && !ending && deps.canSubmit();
     // What held the last attempt back is over: Save works again, so its reason would be out of date.
     if (enabled && view.held) { view.held = false; view.serverErrors = {}; }
@@ -610,11 +613,11 @@ export function createScheduleEditor(deps) {
       return false;
     }
     async function refreshIntent() {
-      const refreshed = await deps.refresh({ quiet: true });
+      const refreshed = await deps.readForTap();
       if (!sameIntent()) return false;
       if (!refreshed) {
         // This editor holds no lock here, so a busy app means that another tap went first.
-        if (state.busy) notice(`Another change is being sent. Nothing was sent${draft ? ' and your draft is kept' : ''}.`, true);
+        if (refreshed === null || state.busy) notice(`Another change is being sent. Nothing was sent${draft ? ' and your draft is kept' : ''}.`, true);
         else notice('Could not refresh status. No schedule change was queued.');
         return false;
       }
@@ -767,6 +770,7 @@ export function createScheduleEditor(deps) {
 
   /** Ends extra time with the existing timed pause (a pause removes the allowance); the schedule applies again when that pause runs out. */
   async function endAllowance(entry) {
+    const tap = deps.beginTap(seen); // before the redraw below
     const personId = entry.id, generation = state.generation;
     ending = true;
     returnTo = { person: personId, keys: [`end-${personId}`], reveal: true };
@@ -777,8 +781,8 @@ export function createScheduleEditor(deps) {
       // Checked again on the status read just before sending: extra time or the window may have ended since the button was drawn.
       result = await deps.pause(personId, END_PAUSE_SECONDS, () => {
         const latest = person(personId);
-        return latest && endOffered(latest) ? null : 'Extra time is no longer reported over an active window. Nothing was sent.';
-      });
+        return latest && endOffered(latest) ? null : NOT_ENDABLE;
+      }, tap);
     } finally {
       ending = false;
       if (generation === state.generation) {
@@ -852,8 +856,10 @@ export function createScheduleEditor(deps) {
       const { person: personId, id } = view.confirm;
       if (deps.canSubmit()) void submit({ personId, mode: 'delete', scheduleId: id });
       else if (!active) refuseTap(personId);
-    } else if (action === 'end' && entry && !view.open && !view.confirm && !active && !ending && deps.canControl() && endOffered(entry)) {
-      void endAllowance(entry);
+    } else if (action === 'end' && entry && !view.open && !view.confirm && !active && !ending) {
+      if (!deps.canSubmit()) refuseTap(entry.id);
+      else if (!endOffered(entry)) refuseTap(entry.id, NOT_ENDABLE);
+      else void endAllowance(entry);
     } else if ((action === 'extra' || action === 'skip') && entry && !view.open && !view.confirm && !active && !ending) {
       const minutes = Number(button.dataset.minutes);
       if (!deps.canSubmit()) refuseTap(entry.id);

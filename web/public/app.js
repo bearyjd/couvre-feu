@@ -34,9 +34,9 @@ const alertJournal = createAlertJournal(alertStorage);
 const parentAlerts = createParentAlerts({ escape, time, csrfToken: () => state.session?.csrfToken, personName: (id) => state.people?.people.find((person) => person.id === id)?.name });
 const activityPanel = createActivityPanel({ container: $('#activity-panel'), api });
 const timeRequests = createTimeRequests({ session: () => state.session, people: () => state.people?.people ?? [], observedAt: () => state.people?.observedAt, offline: () => state.offline,
-  end: (personId, refuse) => mutate(personId, 'pause', '900', undefined, refuse) });
-const focusWindow = createFocusWindow({ session: () => state.session, people: () => state.people, send: (personId, minutes) => mutate(personId, 'focus', undefined, minutes), refresh: () => refresh({ quiet: true }), render: () => render(), escape });
-const rewardTime = createRewardTime({ session: () => state.session, people: () => state.people, send: (personId, minutes) => mutate(personId, 'reward', undefined, minutes), refresh: () => refresh({ quiet: true }), render: () => render(), escape });
+  end: (personId, refuse, tap) => mutate(personId, 'pause', '900', undefined, refuse, tap), snapshot: () => state.people, beginTap: (people) => beginTap(people), pressed: (root) => pressed(root) });
+const focusWindow = createFocusWindow({ session: () => state.session, people: () => state.people, send: (personId, minutes, tap) => mutate(personId, 'focus', undefined, minutes, undefined, tap), refresh: () => refresh({ quiet: true }), render: () => render(), escape });
+const rewardTime = createRewardTime({ session: () => state.session, people: () => state.people, send: (personId, minutes, tap) => mutate(personId, 'reward', undefined, minutes, undefined, tap), refresh: () => refresh({ quiet: true }), render: () => render(), escape });
 const contentFilter = createContentFilter({ session: () => state.session, people: () => state.people?.people ?? [] });
 const auditLog = createAuditLog({ session: () => state.session, people: () => state.people });
 const installReadiness = createInstallReadiness({ session: () => state.session, people: () => state.people, offline: () => state.offline });
@@ -49,7 +49,7 @@ const pushSettings = createPushSettings({ session: () => state.session, offline:
 const accounts = createAccounts({ session: () => state.session, people: () => state.people?.people ?? [] });
 const updatePrompt = createUpdatePrompt({ banner: $('#update-banner'), reloadButton: $('#update-reload') });
 const sessionGrace = createSessionGrace({ root: $('#session-grace'), text: $('#session-grace-text'), dismiss: $('#session-grace-dismiss') });
-const bulk = createBulk({ gate: () => controlBlock(), session: () => state.session, people: () => state.people?.people ?? [], revisionToken: () => state.people?.revisionToken ?? null, refresh: () => void refresh({ quiet: true }), version: () => state.people ? `${state.people.observedAt}:${state.people.serviceDesiredRevision}` : null });
+const bulk = createBulk({ gate: () => controlBlock({ duringRefresh: true }), snapshot: () => state.people, beginTap: (people) => beginTap(people), settleTap: (tap) => settleTap(tap), pressed: (root) => pressed(root), session: () => state.session, people: () => state.people?.people ?? [], revisionToken: () => state.people?.revisionToken ?? null, refresh: () => void refresh({ quiet: true }), version: () => state.people ? `${state.people.observedAt}:${state.people.serviceDesiredRevision}` : null });
 const tabs = createTabs();
 const children = createChildren({ session: () => state.session, revisionToken: () => state.people?.revisionToken ?? null, refresh: () => void refresh({ quiet: true }), version: () => state.people ? `${state.people.observedAt}:${state.people.serviceDesiredRevision}` : null,
   replaced: () => replacedMacs(inventory.devices()), wizard: { enabled: () => inventory.wizardEnabled(), open: (id, from) => inventory.openWizard(id, from) } }); // `inventory` is created just below; both are only called later
@@ -64,6 +64,7 @@ const state = {
   generation: 0, renderKey: '', logoutRequired: needsServerLogout(), durations: new Map(),
   authController: null,
   scheduleClockBasis: null,
+  drawnPeople: null, tap: null, tapNote: null, // the status the Home cards were drawn from; the tap that waits for its status read; what a card says about its last tap
 };
 
 // The service did not answer in its own protocol: dead service, proxy error page, or a reply that is not Couvre-feu JSON.
@@ -150,6 +151,7 @@ function resetView() {
   state.session = null; state.snapshotActor = null; state.snapshotExpiresAt = null; state.people = null; state.savedAt = null; state.scheduleClockBasis = null;
   state.operation = null; state.localUnknown = false; state.serviceDown = null; state.needsRefresh = true; state.renderKey = '';
   state.busy = false; state.refreshing = false; state.durations.clear();
+  state.drawnPeople = null; state.tap = null; state.tapNote = null; tapRead = null;
   clearStatusCache();
   alertJournal.clear();
   render();
@@ -257,6 +259,58 @@ async function refreshNext(options) {
   return refresh(options);
 }
 
+// A tap that changes access: it waits for fresh status and is sent only if that still matches what the parent saw.
+const TAP_SECONDS = 10; // after a longer wait the parent no longer expects the tap to act
+const TAP_NOTE_SECONDS = 60; // how long a Home card says why a tap was not sent
+let drops = 0; // how often the connection was lost
+let tapRead = null; // the status read of the tap that is waiting
+/**
+ * The status read of one tap, after any read already under way. One tap at a time: a later one waits for the earlier one's read and gets
+ * null, so it is not sent. False when the read failed, the session ended or the connection was lost meanwhile.
+ */
+async function readForTap() {
+  if (tapRead) { await tapRead; return null; }
+  const lost = drops, read = tapRead = refreshNext({ quiet: true });
+  try { return await read && lost === drops; } finally { if (tapRead === read) tapRead = null; }
+}
+const sessionKey = () => state.session && JSON.stringify([actorScope(state.session.actor), state.session.csrfToken]);
+/** `people` is the status the tapped control was drawn from, which can be older than the newest one while the control is held down. */
+function beginTap(people) {
+  return { people, session: sessionKey(), generation: state.generation, drops, wall: Date.now(), mono: performance.now() };
+}
+/** Resolves '' when the tap may be sent now, else why it is not, in words. */
+async function settleTap(tap) {
+  const ended = 'Your session changed. Nothing was sent.';
+  if (tap.generation !== state.generation) return ended;
+  const read = await readForTap();
+  if (tap.generation !== state.generation) return ended;
+  if (read === null) return 'Another change is being sent. Nothing was sent for this tap.';
+  const block = controlBlock();
+  if (block) return `${block}. Nothing was sent.`;
+  if (!read || tap.drops !== drops) return 'The connection was lost after your tap. Nothing was sent. Review the status and choose the action again.';
+  const ids = (people) => people.people.map((person) => person.id).sort().join();
+  if (tap.people?.revisionToken !== state.people.revisionToken || tap.session !== sessionKey() || ids(tap.people) !== ids(state.people)) {
+    return 'The revision or your permissions changed. Nothing was sent. Status has been refreshed; review it and choose the action again.';
+  }
+  // Both clocks: the wall clock can be set back, and the other one can stop while a phone sleeps.
+  if (Math.max(Date.now() - tap.wall, performance.now() - tap.mono) > TAP_SECONDS * 1000) return 'Checking the status took too long. Nothing was sent. Review the status and choose the action again.';
+  return '';
+}
+
+// A browser sends no click when the pressed button is replaced before the release, so a panel puts its redraw off while something in it is pressed.
+const PRESS_SECONDS = 5; // a longer hold is not a tap; the panel may then redraw
+let press = null;
+function pressed(root) {
+  if (!press || !root.contains(press.target) || Date.now() - press.at > PRESS_SECONDS * 1000) return false;
+  press.redraw = true;
+  return true;
+}
+function startPress(event) { press = { target: event.target, at: Date.now(), redraw: false }; }
+function endPress(ended = press) {
+  if (press === ended) press = null;
+  if (ended?.redraw) { ended.redraw = false; render(); }
+}
+
 async function authenticate(kind, token) {
   if (state.busy) return;
   clearStatusCache();
@@ -333,22 +387,32 @@ async function logout() {
 const UNSAVED_5XX = ['approved_router_observation_required', 'router_runtime_unconfirmed'];
 // Resolves {sent, reason}: sent is true only once the service accepted the request (never a confirmation of the outcome).
 // unknown is true when the request went out and no usable answer came back: the service may have accepted it, so never say it did not apply.
+// refused is true when nothing went out because of what the page itself checked.
 // refuse, when given, is asked after the status read of this click and answers why the action no longer applies (null = it does).
-async function mutate(personId, action, presetSeconds, minutes, refuse) {
-  if (!canControl()) return { sent: false, reason: controlBlock() };
-  const beforeRevision = state.people.revisionToken;
-  const beforeScope = actorScope(state.session.actor);
+// tap is what the parent saw (beginTap), taken before anything was redrawn.
+async function mutate(personId, action, presetSeconds, minutes, refuse, tap = beginTap(state.people)) {
+  const refused = (reason) => {
+    if (tap.generation === state.generation && !state.offline && !state.serviceDown) announce(reason, true); // those say so themselves
+    return { sent: false, refused: true, reason };
+  };
+  const block = controlBlock({ duringRefresh: true });
+  if (block) return refused(`${block}. Nothing was sent.`);
+  const beforeRevision = tap.people?.revisionToken;
   const requestedDuration = presetSeconds ?? state.durations.get(personId) ?? '0';
   const generation = state.generation;
   // Fresh reads are part of this click, never an automatic mutation retry.
-  const refreshed = await refresh({ quiet: true });
-  if (!refreshed || generation !== state.generation || !canControl()) return { sent: false, reason: controlBlock() ?? 'Status could not be refreshed.' };
-  if (beforeRevision !== state.people.revisionToken || beforeScope !== actorScope(state.session.actor)) {
-    announce('The revision or your permissions changed. Status has been refreshed; review it and choose the action again.', true);
-    return { sent: false, reason: 'The revision or your permissions changed. Review the status and try again.' };
-  }
-  const refusal = refuse?.();
-  if (refusal) { announce(refusal, true); return { sent: false, reason: refusal }; }
+  if (state.refreshing) announce('Tap received. The latest status is checked before anything is sent.');
+  state.tap ??= tap;
+  let refusal;
+  try {
+    const settled = settleTap(tap);
+    renderControlState();
+    refusal = await settled || refuse?.();
+  } finally { if (state.tap === tap) state.tap = null; }
+  // An expiry changes no revision: Resume is for the pause on the card, not for whatever holds now.
+  const pauseIn = (people) => people?.people.find((person) => person.id === personId)?.effectiveManualPause?.until ?? null;
+  if (!refusal && action === 'resume' && pauseIn(tap.people) !== pauseIn(state.people)) refusal = 'The pause on this card has ended or changed. Nothing was sent.';
+  if (refusal) { if (generation === state.generation) renderControlState(); return refused(refusal); }
   let outcome = { sent: false, reason: 'Your session changed.' };
   state.busy = true;
   renderControlState();
@@ -467,9 +531,15 @@ function renderAuthControls() {
 }
 
 function renderControlState() {
-  const enabled = canControl();
+  // A background status read does not disable these: a disabled button gets no click, and a tap waits for that read (settleTap).
+  const enabled = !state.tap && controlBlock({ duringRefresh: true }) === null;
   for (const button of document.querySelectorAll('[data-control], [data-quick-pause], [data-reward-minutes]:not([data-reward-busy]), [data-focus-minutes]:not([data-focus-busy])')) button.disabled = !enabled;
   for (const field of document.querySelectorAll('[data-duration]')) field.disabled = !enabled;
+  for (const line of document.querySelectorAll('[data-tap-note]')) {
+    const own = state.tapNote, text = own?.personId === line.dataset.tapNote && !(own.until < now()) ? own.text : '';
+    if (line.textContent !== text) line.textContent = text;
+    line.hidden = !text;
+  }
   bulk.update();
   for (const button of document.querySelectorAll('[data-refresh]')) button.disabled = state.busy || state.refreshing || state.offline;
   scheduleEditor.render();
@@ -486,6 +556,8 @@ function renderConnection() {
 
 function renderPeople() {
   const renderKey = JSON.stringify([state.people, state.offline, state.localUnknown, rewardTime.signature(), focusWindow.signature()]);
+  if (renderKey !== state.renderKey && pressed($('#people'))) return;
+  state.drawnPeople = state.people;
   if (renderKey === state.renderKey) return;
   const focused = document.activeElement?.dataset?.focusKey;
   const openDetails = new Set([...document.querySelectorAll('[data-details-key][open]')].map((element) => element.dataset.detailsKey));
@@ -507,6 +579,7 @@ function renderPeople() {
       ${timedPause ? `<p class="remaining" role="timer" aria-label="Time remaining on ${label} timed pause">Time left: <strong data-remaining="${effectiveManual.until}"></strong></p>` : ''}
       ${rewardTime.offered() ? '' : isReal() && person.schedulesEditable === true && person.schedules?.length ? `<p class="extra-time" data-extra-time="${id}"><span class="reason-detail">While a schedule window is active, extra time for ${label} is under <a href="#more/schedules">Schedules on the More tab</a>.</span></p>` : `<p class="extra-time" data-extra-time="${id}"><button class="button secondary" type="button" disabled aria-describedby="extra-note-${id}">Extra time 15 / 30 / 60 min</button><span class="reason-detail" id="extra-note-${id}">Unavailable: extra time is not turned on for your account in this installation. Pausing and ending a pause work as shown.</span></p>`}
       <div class="person-controls"><div class="duration-field"><label for="duration-${id}">Pause duration for ${label}</label><select id="duration-${id}" data-duration="${id}" data-focus-key="duration-${id}">${choices.map(([value, text]) => `<option value="${value}" ${value === (state.durations.get(person.id) ?? '0') ? 'selected' : ''}>${text}</option>`).join('')}</select></div><button class="button primary" type="button" data-control="pause" data-person-id="${id}" data-focus-key="pause-${id}" aria-label="Pause ${label}">Pause</button><button class="button secondary" type="button" data-control="resume" data-person-id="${id}" data-focus-key="resume-${id}" aria-label="${timedPause ? `End ${label} timed pause now` : `Resume ${label} manual pause`}">${timedPause ? 'End now' : 'Resume'}</button></div>
+      <p class="reason-detail" data-tap-note="${id}" hidden></p>
       ${rewardTime.markup(person)}
       ${focusWindow.markup(person)}
       ${operation ? `<div class="operation ${escape(operation.state)}" role="status"><strong>${escape(operationText(operation))}</strong><details class="diagnostics" data-details-key="${id}" ${openDetails.has(person.id) ? 'open' : ''}><summary>Operation details</summary><p>Operation ${escape(operation.id)} · revision ${escape(operation.revision)} · updated ${escape(time(operation.updatedAt))}${operation.error ? `<br>Detail: ${escape(operation.error)}` : ''}</p></details></div>` : ''}
@@ -648,8 +721,8 @@ function tick() {
 }
 
 const scheduleEditor = createScheduleEditor({
-  root: $('#schedule-editor'), state, api, announce, canControl, canSubmit: () => controlBlock({ duringRefresh: true }) === null, refresh: refreshNext, render, operationText, followOperation,
-  pause: (personId, seconds, refuse) => mutate(personId, 'pause', String(seconds), undefined, refuse),
+  root: $('#schedule-editor'), state, api, announce, canControl, canSubmit: () => controlBlock({ duringRefresh: true }) === null, refresh: refreshNext, readForTap, beginTap, pressed, render, operationText, followOperation,
+  pause: (personId, seconds, refuse, tap) => mutate(personId, 'pause', String(seconds), undefined, refuse, tap),
   setBusy: (value) => { state.busy = value; renderControlState(); },
   unauthorized: () => { resetView(); announce('This action is not authorized. Sign in again; local status has been cleared.', true); },
 });
@@ -667,15 +740,33 @@ $('#hide-recovery').addEventListener('change', event => { alertJournal.setHideRe
 $('#people').addEventListener('change', (event) => {
   if (event.target.matches('[data-duration]')) state.durations.set(event.target.dataset.duration, event.target.value);
 });
+/** Pause and Resume on a Home card. The card itself says what became of the tap: the page notice can be out of view. */
+async function tapHome(button) {
+  const { personId, focusKey, quickPause, control } = button.dataset, action = quickPause ? 'pause' : control, generation = state.generation;
+  const say = (text, until = Infinity) => { state.tapNote = text && { personId, text, until }; renderControlState(); };
+  const tap = beginTap(state.drawnPeople);
+  say(`Tap received. The latest status is checked first, then the ${action} request is sent.`);
+  const outcome = await mutate(personId, action, quickPause, undefined, undefined, tap);
+  if (generation !== state.generation) return;
+  say(outcome.refused ? outcome.reason : null, now() + TAP_NOTE_SECONDS);
+  if (outcome.refused && document.activeElement === document.body) document.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+}
+window.addEventListener('pointerdown', startPress, true);
+window.addEventListener('keydown', (event) => { if (event.key === ' ' && !event.repeat) startPress(event); }, true);
+window.addEventListener('pointercancel', () => endPress(), true);
+// The click follows the release. When none comes (released elsewhere), the redraw must not wait for the next press.
+for (const type of ['pointerup', 'keyup']) window.addEventListener(type, () => { const ended = press; if (ended) setTimeout(() => endPress(ended), 400); }, true);
+// The control's own handler draws at once; whatever was put off is drawn after it.
+window.addEventListener('click', () => { const ended = press; press = null; if (ended) window.addEventListener('click', () => endPress(ended), { once: true }); }, true);
 $('#people').addEventListener('click', (event) => {
   const focusButton = event.target.closest('[data-focus-minutes]');
-  if (focusButton && !focusButton.disabled) { void focusWindow.tap(focusButton.dataset.personId, Number(focusButton.dataset.focusMinutes)); return; }
+  if (focusButton && !focusButton.disabled) { void focusWindow.tap(focusButton.dataset.personId, Number(focusButton.dataset.focusMinutes), beginTap(state.drawnPeople)); return; }
   const reward = event.target.closest('[data-reward-minutes]');
-  if (reward && !reward.disabled) { void rewardTime.tap(reward.dataset.personId, Number(reward.dataset.rewardMinutes)); return; }
+  if (reward && !reward.disabled) { void rewardTime.tap(reward.dataset.personId, Number(reward.dataset.rewardMinutes), beginTap(state.drawnPeople)); return; }
   const button = event.target.closest('[data-control], [data-quick-pause]');
-  if (button && !button.disabled) void mutate(button.dataset.personId, button.dataset.quickPause ? 'pause' : button.dataset.control, button.dataset.quickPause);
+  if (button && !button.disabled) void tapHome(button);
 });
-window.addEventListener('offline', () => { state.offline = true; state.serviceDown = null; state.needsRefresh = true; render(); announce('Offline. Last observed status is read-only; no control requests will be queued.'); });
+window.addEventListener('offline', () => { drops++; state.offline = true; state.serviceDown = null; state.needsRefresh = true; render(); announce('Offline. Last observed status is read-only; no control requests will be queued.'); });
 window.addEventListener('online', async () => {
   state.offline = false; state.serviceDown = null; state.needsRefresh = true; render();
   if (state.logoutRequired || needsServerLogout()) {

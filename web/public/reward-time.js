@@ -65,7 +65,7 @@ export function createRewardTime({ session, people, send, refresh, render, escap
     return `<div class="reward" data-reward="${id}">${blocked ? '' : buttons(person, inFlight(entry, person))}<p class="reason-detail" data-reward-status="${id}" role="status" aria-live="polite">${escape(text)}</p>${blocked ? '' : `<p class="reason-detail">Extra time is ${UNVERIFIED}: it counts only once the router confirms it. Total extra time is capped at 60 minutes.</p>`}</div>`;
   }
 
-  async function tap(personId, minutes) {
+  async function tap(personId, minutes, seen) {
     const asked = sync();
     if (!MINUTES.includes(minutes) || !asked || hidden || entries.get(personId)?.starting) return;
     const before = people(), allowance = before?.people.find((entry) => entry.id === personId)?.allowance;
@@ -74,7 +74,7 @@ export function createRewardTime({ session, people, send, refresh, render, escap
     entries.set(personId, { minutes, starting: true, earliestEnd });
     wantFocus = `reward-${minutes}-${personId}`;
     render();
-    const outcome = await send(personId, minutes);
+    const outcome = await send(personId, minutes, seen);
     if (asked !== sessionKey()) return; // the session changed in flight: show nothing for the old one
     if (outcome.sent) entries.set(personId, { minutes, opId: outcome.operationId, earliestEnd });
     else if (outcome.status === 404 && outcome.code === 'route_not_found') { hidden = true; entries.clear(); wantFocus = ''; }
