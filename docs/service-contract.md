@@ -547,7 +547,7 @@ Then `error` holds the first reported code. A refusal with any other code (for e
 
 | `error` | Reason and next step |
 |---|---|
-| `shared_file_drift` | A settings file on the router was changed outside Couvre-feu, so the router refuses this until someone has checked that file. Ask the person who runs Couvre-feu to follow `docs/runbooks/shared-file-drift.md`; until then the same request can be refused again |
+| `shared_file_drift` | A settings file on the router was changed outside Couvre-feu, so the router refuses this until that file has been put right. Ask the person who runs Couvre-feu to follow `docs/runbooks/shared-file-drift.md`; until then the same request can be refused again |
 | `incomplete_address_coverage`, `incomplete_transition_address_coverage` | A managed device had no network address (it may be off or away); an admin can see which devices to check |
 
 - For a schedule change only `shared_file_drift` keeps its code and gets the shared text. Any other refusal that settlement step S3 ends as `failed`, the two address codes included, is stored as `router_refused_before_write`, and the schedule card shows the generic "was not delivered" text.

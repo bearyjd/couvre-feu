@@ -1,7 +1,7 @@
 // Why a change was refused, in words for a parent. One text per code the service already reports, shared by every card, so no card has its
 // own copy. A code that is not listed here gives null or a neutral line, never the raw code.
 const REASONS = {
-  shared_file_drift: 'A settings file on the router was changed outside Couvre-feu, so the router refuses this until someone has checked that file. Ask the person who runs Couvre-feu to follow docs/runbooks/shared-file-drift.md. Until that is done, the same request can be refused again.',
+  shared_file_drift: 'A settings file on the router was changed outside Couvre-feu, so the router refuses this until that file has been put right. Ask the person who runs Couvre-feu to follow docs/runbooks/shared-file-drift.md. Until that is done, the same request can be refused again.',
   incomplete_address_coverage: 'A managed device had no network address (it may be off or away). An admin can see which devices to check.',
 };
 REASONS.incomplete_transition_address_coverage = REASONS.incomplete_address_coverage;

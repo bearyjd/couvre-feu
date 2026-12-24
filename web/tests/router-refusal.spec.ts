@@ -8,7 +8,7 @@ import { DAYS, normalizePolicy } from '../../shared/src/router-schema.ts';
 
 test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: 'wait' }); });
 
-const REFUSED = 'The router refused this request. Nothing changed because of it. A settings file on the router was changed outside Couvre-feu, so the router refuses this until someone has checked that file. '
+const REFUSED = 'The router refused this request. Nothing changed because of it. A settings file on the router was changed outside Couvre-feu, so the router refuses this until that file has been put right. '
   + 'Ask the person who runs Couvre-feu to follow docs/runbooks/shared-file-drift.md. Until that is done, the same request can be refused again.';
 const RAW = /\b[a-z]+_[a-z_]+\b/;
 const bulkStatus = (page: Page) => page.locator('#bulk-panel [data-bulk-status]');
