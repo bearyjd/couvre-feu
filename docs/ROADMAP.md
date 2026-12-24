@@ -302,7 +302,7 @@ Buildable offline:
 - In progress, not built on `main`: a tap on Save schedule can be lost during a status refresh (PR #289, open).
 - Planned after #289, not built: the same fix for the Home, bulk and End extra time controls.
 - Known gaps of #288 while a shared file has drifted ([runbook](runbooks/shared-file-drift.md#releases-with-288)); changing the router ones needs another release:
-  - An emergency Pause of a child with a schedule and running extra time is refused, so that child stays online until the extra time ends. From code reading, not tested: Block all is then refused as a whole.
+  - An emergency Pause of a child with a schedule and running extra time is refused, so that child stays online until the extra time ends. Block all is then refused as a whole, so nobody is paused; the other children can still be paused one at a time. After that extra time ends, nobody can be paused, singly or with Block all, until the file is restored. Reproduced in the fixture on 2026-12-24; those tests are not on `main` yet.
   - After extra time ended during drift, changes that need the missing sections are refused, including pausing another child, and timed pauses are not lifted. From code reading, the parent app then refuses every change.
   - Extra time that ends while another change is running can still cut every managed child off (code reading).
   - Journal problems outside the three shared files still end in `native_journal_failed` with every managed child cut off (code reading).

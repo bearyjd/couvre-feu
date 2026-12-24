@@ -53,7 +53,7 @@ drifted file. "Fixture" below means `tests/test-shared-file-drift.py` (mocked ke
 | A change that must rewrite the `cf_sched_*` sections: schedule, device or child change, extra time starting or ending early | Refused with `shared_file_drift`. Nothing is saved, no guard, the installed rules stay in force | Fixture |
 | Plain Pause or Resume that needs no rewrite | Works | Fixture |
 | Pause of a child who has a schedule **and** running extra time, also as an emergency | **Refused. That child stays online until the extra time ends**, or until the file is restored and the Pause is sent again | Fixture (`cfctl pause`); that the parent app is refused the same way is code reading |
-| Block all, when one of the children has a schedule and running extra time | Refused as a whole, so no child is paused | From code reading, not tested |
+| Block all, when one of the children has a schedule and running extra time | Refused as a whole, so no child is paused. Until that extra time ends, pause the other children one at a time | Reproduced in the fixture on 2026-12-24; the test is not on `main` yet |
 | Extra time runs out for a child who has a schedule | That child is blocked again and nobody else is cut off. `cfctl expire` and `cfctl status --json` report `shared_file_drift`. This page calls it a **held expiry** | Fixture |
 
 A refused change leaves no trace in `cfctl status --json`: `ok` can stay true. In the parent app the change shows as failed, with
