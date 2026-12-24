@@ -92,13 +92,19 @@ Do **A now**, and gate B on evidence. Concretely:
 Until then the current refusal is the safe behaviour: it can strand a parent in manual repair, but it cannot destroy a
 vendor edit or restore a half-merged file.
 
-It is not harmless when a `cfctl` run that must rewrite the schedule sections meets it: the transition guard is already
-attached, so every managed child stays cut off and Pause and Resume fail until the file is restored
+**Router releases before #288.** The refusal is not harmless when a `cfctl` run that must rewrite the schedule sections meets it:
+the transition guard is already attached, so every managed child stays cut off and Pause and Resume fail until the file is restored
 ([runbook](../runbooks/shared-file-drift.md#when-the-children-are-cut-off); fixture only, unverified on a router). That run
 need not be a parent change. If the third party edited a `cf_sched_*` section, or extra time runs out for a child with a
 schedule, the minute `cfctl expire` is enough. Otherwise schedule, focus, extra-time, device and child changes start it
-([full list](../runbooks/shared-file-drift.md#what-starts-it)). Checking the shared files before the guard is attached would be
-a router change.
+([full list](../runbooks/shared-file-drift.md#what-starts-it)).
+
+**Router releases with #288** (merged 2026-12-23; merging installs nothing). `cfctl` checks the shared files before it saves the
+policy or attaches the guard. A change that needs a rewrite is refused with `shared_file_drift` and nothing changes. When extra time
+ends during drift, the child is blocked again without cutting others off. The full cut-off remains for a few cases, such as an edit
+to Couvre-feu's own sections ([list](../runbooks/shared-file-drift.md#releases-with-288); fixture only). This is still option A: the
+refusal stays, and B, C and D are not built. How to tell the releases apart:
+[which release is installed](../runbooks/shared-file-drift.md#which-release-is-installed).
 
 ## 5. Not done
 
