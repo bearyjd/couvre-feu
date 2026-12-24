@@ -133,7 +133,7 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
         : pauseHeld(personId) && `${pauseHeld(personId)} Nothing was sent.`;
       return refused || null;
     };
-    // The list is read inside end(), which locks the other controls first: a tap made during this read must not overtake this one.
+    // The list is read inside end(), which takes the page's one-tap turn first: a Home, bulk or schedule tap made during this read must not overtake this one. Grant and Decline do not take that turn.
     try { result = await end(personId, refuse, tap, async () => { reread = await load(); }); } catch (error) { result = { sent: false, reason: error.message }; }
     if (asked !== sessionKey()) return;
     notice = result?.sent ? `Pause requested for ${who}. Extra time is over only once this card says it ended.`
