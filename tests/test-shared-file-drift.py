@@ -32,7 +32,7 @@ FIREWALL, CRONTAB, SYSUPGRADE = 'etc/config/firewall', 'etc/crontabs/root', 'etc
 FOREIGN = {FIREWALL: b"\nconfig rule 'vendor_rule'\n\toption name 'Vendor'\n\toption src 'wan'\n",
            CRONTAB: b'0 4 * * * /usr/bin/vendor-job\n', SYSUPGRADE: b'/etc/vendor.conf\n'}
 NIGHT = {'person': 'alice', 'id': 'night', 'weekdays': ['Mon'], 'start': '22:00', 'stop': '06:30'}  # CF_NOW is Monday 23:00
-ADDRESSES = {KID: ('192.168.1.20', '2001:db8::20'), OTHER_KID: ('192.168.1.22', '2001:db8::22')}
+ADDRESSES = {KID: ('192.168.1.20', '2001:db8::20'), OTHER_KID: ('192.168.1.22', '2001:db8::22'), THIRD: ('192.168.1.23', '2001:db8::23')}
 
 
 class DriftCommon:
@@ -373,6 +373,92 @@ class ExpiryTests(DriftCommon, unittest.TestCase):
         self.restore()
         self.assertTrue(json.loads(self.tick(at=self.now).stdout)['ok'])
         self.assertFalse(self.guarded())
+
+
+class BlockAllTests(DriftCommon, unittest.TestCase):
+    """The parent app sends "Block all" as ONE rpc-sync that pauses every child and ends their extra time (bulkPolicy).
+
+    alice: a window in force and running extra time; bob: a window that is closed now; carol: no window.
+    """
+    KIDS = {'alice': KID, 'bob': OTHER_KID, 'carol': THIRD}
+    CLOSED = dict(NIGHT, person='bob', id='morning', start='08:00', stop='09:00')
+
+    def setUp(self):
+        super().setUp()
+        self.f.update_backend(neighbors=self.f.backend()['neighbors'] + [{'ip': '2001:db8::23', 'mac': THIRD}])
+        self.until = self.now + 600
+        self.accept(self.family())
+        self.assertEqual(self.offline(), [])
+
+    def family(self, paused=(), until=None):
+        """until: the end of alice's extra time (default: as accepted in setUp); 0: she has none."""
+        until = self.until if until is None else until
+        document = self.document(schedules=[NIGHT, self.CLOSED], pauses=[{'person': name, 'until': 0} for name in paused],
+                                 allowances=[{'person': 'alice', 'until': until}] if until else [])
+        document['people'].append({'id': 'carol', 'macs': [THIRD]})
+        return document
+
+    def offline(self, at=None):
+        return [name for name, mac in self.KIDS.items() if self.blocked(mac, at)]
+
+    def test_block_all_without_drift(self):
+        self.accept(self.family(self.KIDS, until=0))
+        self.assertEqual(self.offline(), list(self.KIDS))
+
+    def test_block_all_is_refused_as_a_whole_but_the_others_can_be_paused_one_by_one(self):
+        for rel in FOREIGN:
+            with self.subTest(file=rel):
+                self.drift(rel)
+                self.refuse(self.family(self.KIDS, until=0))
+                self.assertEqual(self.offline(), [], 'nobody was paused')
+                self.refuse(self.family(['alice'], until=0))
+                self.accept(self.family(['bob']))
+                self.assertEqual(self.offline(), ['bob'])
+                self.accept(self.family(['bob', 'carol']))
+                self.assertEqual(self.offline(), ['bob', 'carol'])
+                self.assertEqual(self.status()['errors'], [])
+                self.accept(self.family())
+                self.restore()
+
+    def test_after_the_extra_time_ended_nobody_can_be_paused(self):
+        self.drift(CRONTAB)
+        self.assertEqual(self.offline(self.until + 1), ['alice'], 'the kernel gate opens without any command')
+        self.f.env['CF_NOW'] = str(self.until + 30)
+        result = self.run_cf('expire')
+        self.assertEqual(json.loads(result.stdout)['errors'], ['shared_file_drift'], result.stdout + result.stderr)
+        self.assertFalse(self.guarded())
+        self.assertEqual(self.offline(self.until + 30), ['alice'])
+        for paused in (['bob'], ['carol'], self.KIDS):
+            before = self.in_force()
+            reply = json.loads(self.run_cf('rpc-sync', document=self.envelope(self.family(paused, until=0 if 'alice' in paused else None))).stdout)
+            self.assertEqual(reply['errors'], ['shared_file_drift'])
+            self.assertIsNone(reply['receipt'])
+            self.assertEqual(self.in_force(), before)
+        self.restore()
+        self.accept(self.family(self.KIDS, until=0))
+        self.assertEqual(self.offline(self.until + 30), list(self.KIDS))
+
+    def test_one_change_that_keeps_or_shortens_the_extra_time_passes(self):
+        """No section is rewritten while alice's extra time runs, so her own pause can wait behind its end."""
+        self.drift(FIREWALL)
+        self.accept(self.family(self.KIDS))
+        self.assertEqual(self.offline(), ['bob', 'carol'])
+        self.assertEqual(self.offline(self.until + 1), list(self.KIDS))
+        soon = self.now + 60
+        self.accept(self.family(self.KIDS, until=soon))
+        self.assertEqual(self.offline(), ['bob', 'carol'])
+        self.assertEqual(self.offline(soon + 1), list(self.KIDS), 'the kernel gate opens without any command')
+        self.f.env['CF_NOW'] = str(soon + 30)
+        result = self.run_cf('expire')
+        self.assertEqual(json.loads(result.stdout)['errors'], ['shared_file_drift'], result.stdout + result.stderr)
+        self.assertFalse(self.guarded())
+        self.assertEqual(self.offline(soon + 7200 * 6), list(self.KIDS), 'outside the window too')
+        # The price: with alice's sections missing nothing can be lifted until the file is back.
+        reply = json.loads(self.run_cf('rpc-sync', document=self.envelope(self.family(until=soon))).stdout)
+        self.assertEqual(reply['errors'], ['shared_file_drift'])
+        self.restore()
+        self.accept(self.family(until=0))
+        self.assertEqual(self.offline(soon + 30), ['alice'], 'only her window is left')
 
 
 class RaceTests(DriftCommon, unittest.TestCase):
