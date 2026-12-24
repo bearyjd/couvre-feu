@@ -325,6 +325,7 @@ test('while a tap for one child waits, a tap for another child sends nothing', a
   const release = await holdRefresh(page);
   try { await tap(page, pause('kid2')); await tap(page, pause('kid3')); } finally { release(); }
   await expect.poll(() => sent).toEqual(['/people/kid2/pause']);
+  await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull(); // the request is seen before the service has saved it
   await dispatchPending(f);
   expect(f.router.policy.pauses.map((entry) => entry.person)).toEqual(['kid2']);
   expect(sent).toHaveLength(1);
