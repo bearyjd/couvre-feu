@@ -262,7 +262,7 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
     const said = notice && readError ? `${notice} The list could not be refreshed: ${readError}` : notice || readError;
     const next = JSON.stringify([data, said, link, [...busy], people().map((person) => [person.id, person.name, pauseHeld(person.id)])]);
     const same = !force && next === drawn;
-    if (!same && pressed(root)) return;
+    if (!same && pressed()) return;
     if (!same || !held(root)) seen = snapshot();
     if (same) return;
     drawn = next;
@@ -289,5 +289,5 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
     if (next && !timer && !disabled) timer = setInterval(() => { publish(); if (!document.hidden && !root.contains(document.activeElement?.closest('input'))) void load(); }, POLL_MS);
     if (!next && timer) { clearInterval(timer); timer = null; }
   }
-  return { update };
+  return { update, say: (text) => { notice = text; draw(); } };
 }

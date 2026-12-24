@@ -1166,6 +1166,35 @@ for (const [name, button, message] of [
   });
 }
 
+for (const seconds of [0, 6]) {
+  test(`Extra time held down for ${seconds} s more while the card above it grows is ${seconds ? 'refused in words' : 'sent once'}`, async ({ page, integration: f }) => {
+    await openAllowanceEditor(page, f);
+    await expect(extraButton(page, 15)).toBeEnabled();
+    let taller = false;
+    await page.route((url) => url.pathname === '/people', async (route) => {
+      await page.clock.setSystemTime(new Date(f.now() * 1000)); // as openAllowanceEditor does on every status read
+      const response = await route.fetch(), body = await response.json() as PeopleDTO;
+      // The windows are listed above the Extra time buttons in the same card.
+      if (taller) for (const person of body.people) person.schedules = person.schedules!.flatMap((window) => [window, { ...window, id: 'window_1' }, { ...window, id: 'window_2' }]);
+      await route.fulfill({ response, json: body });
+    });
+    await page.evaluate(() => { for (const element of [document.documentElement, document.body]) element.style.setProperty('overflow-anchor', 'none'); });
+    const posts: string[] = [];
+    page.on('request', (request) => { if (request.method() === 'POST') posts.push(new URL(request.url()).pathname); });
+    await pressAcross(page, extraButton(page, 15), async () => {
+      taller = true;
+      await page.evaluate((ms) => { const real = Date.now; Date.now = () => real() + ms; }, seconds * 1000);
+      const release = await holdRefresh(page);
+      release();
+      await expect(page.locator('#refresh')).toBeEnabled();
+    });
+    if (seconds) await expect(statusLine(page)).toHaveText('The page changed while you were pressing. Nothing was sent. Choose the action again.');
+    else await expect.poll(() => posts).toEqual(['/people/pilot/schedule-extra-time']);
+    await expect(editor(page).locator('[data-schedule-id=window_2]')).toBeVisible(); // the redraw was only put off
+    expect(posts).toHaveLength(seconds ? 0 : 1);
+  });
+}
+
 test('a Home pause tapped while Save waits for status lets Save go first and says why', async ({ page, integration: f }) => {
   await openEditor(page, f);
   const calls = requests(page), pauses: string[] = [];

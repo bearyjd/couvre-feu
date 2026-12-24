@@ -313,7 +313,7 @@ export function createBulk({ gate = () => null, snapshot, beginTap, settleTap, h
     const text = operation ? effectText(operation, BULK[operation.action]?.verb ?? 'Change') ?? '' : notice;
     const signature = JSON.stringify([reason, confirming, text, people().map((p) => p.name)]);
     const same = signature === drawn && !focus;
-    if (!same && !force && pressed(root)) return;
+    if (!same && !force && pressed()) return;
     if (!same || !held(root)) seen = snapshot();
     if (same) return; // never rebuild (and drop keyboard focus) when nothing changed
     drawn = signature;
@@ -329,6 +329,11 @@ export function createBulk({ gate = () => null, snapshot, beginTap, settleTap, h
     root.hidden = false;
     if (focus) { root.querySelector(focus)?.focus(); focus = ''; }
   }
+  /** Says why a tap on this panel did not count. A change in progress keeps its own text. */
+  function say(text) {
+    if (busy || operation && ['pending', 'unknown'].includes(operation.state)) return;
+    operation = null; notice = text; draw();
+  }
   function update() {
     const current = session(), next = current ? `${current.actor.id}:${current.actor.role}:${current.csrfToken}` : '';
     if (next !== key) { key = next; confirming = null; busy = false; notice = ''; operation = null; lastVersion = null; retry = null; draw(true); return; }
@@ -336,7 +341,7 @@ export function createBulk({ gate = () => null, snapshot, beginTap, settleTap, h
     if (next && latest !== lastVersion) { lastVersion = latest; void follow(); }
     draw();
   }
-  return { update };
+  return { update, say };
 }
 
 // "Devices on the network" (admins only): what the router has seen on the home network, newest first. A device name is text the DEVICE

@@ -34,7 +34,7 @@ const alertJournal = createAlertJournal(alertStorage);
 const parentAlerts = createParentAlerts({ escape, time, csrfToken: () => state.session?.csrfToken, personName: (id) => state.people?.people.find((person) => person.id === id)?.name });
 const activityPanel = createActivityPanel({ container: $('#activity-panel'), api });
 const timeRequests = createTimeRequests({ session: () => state.session, people: () => state.people?.people ?? [], observedAt: () => state.people?.observedAt, offline: () => state.offline,
-  end: (personId, refuse, tap) => mutate(personId, 'pause', '900', undefined, refuse, tap), snapshot: () => state.people, beginTap: (people) => beginTap(people), held: (root) => held(root), pressed: (root) => pressed(root) });
+  end: (personId, refuse, tap) => mutate(personId, 'pause', '900', undefined, refuse, tap), snapshot: () => state.people, beginTap: (people) => beginTap(people), held: (root) => held(root), pressed: () => pressed() });
 const focusWindow = createFocusWindow({ session: () => state.session, people: () => state.people, send: (personId, minutes, tap) => mutate(personId, 'focus', undefined, minutes, undefined, tap), refresh: () => refresh({ quiet: true }), render: () => render(), escape });
 const rewardTime = createRewardTime({ session: () => state.session, people: () => state.people, send: (personId, minutes, tap) => mutate(personId, 'reward', undefined, minutes, undefined, tap), refresh: () => refresh({ quiet: true }), render: () => render(), escape });
 const contentFilter = createContentFilter({ session: () => state.session, people: () => state.people?.people ?? [] });
@@ -49,7 +49,7 @@ const pushSettings = createPushSettings({ session: () => state.session, offline:
 const accounts = createAccounts({ session: () => state.session, people: () => state.people?.people ?? [] });
 const updatePrompt = createUpdatePrompt({ banner: $('#update-banner'), reloadButton: $('#update-reload') });
 const sessionGrace = createSessionGrace({ root: $('#session-grace'), text: $('#session-grace-text'), dismiss: $('#session-grace-dismiss') });
-const bulk = createBulk({ gate: () => controlBlock({ duringRefresh: true }), snapshot: () => state.people, beginTap: (people) => beginTap(people), settleTap: (tap) => settleTap(tap), held: (root) => held(root), pressed: (root) => pressed(root), session: () => state.session, people: () => state.people?.people ?? [], revisionToken: () => state.people?.revisionToken ?? null, refresh: () => void refresh({ quiet: true }), version: () => state.people ? `${state.people.observedAt}:${state.people.serviceDesiredRevision}` : null });
+const bulk = createBulk({ gate: () => controlBlock({ duringRefresh: true }), snapshot: () => state.people, beginTap: (people) => beginTap(people), settleTap: (tap) => settleTap(tap), held: (root) => held(root), pressed: () => pressed(), session: () => state.session, people: () => state.people?.people ?? [], revisionToken: () => state.people?.revisionToken ?? null, refresh: () => void refresh({ quiet: true }), version: () => state.people ? `${state.people.observedAt}:${state.people.serviceDesiredRevision}` : null });
 const tabs = createTabs();
 const children = createChildren({ session: () => state.session, revisionToken: () => state.people?.revisionToken ?? null, refresh: () => void refresh({ quiet: true }), version: () => state.people ? `${state.people.observedAt}:${state.people.serviceDesiredRevision}` : null,
   replaced: () => replacedMacs(inventory.devices()), wizard: { enabled: () => inventory.wizardEnabled(), open: (id, from) => inventory.openWizard(id, from) } }); // `inventory` is created just below; both are only called later
@@ -297,8 +297,10 @@ async function settleTap(tap) {
   return '';
 }
 
-// A browser sends no click when the pressed button is replaced before the release, so a panel puts its redraw off while something in it is pressed.
-const PRESS_SECONDS = 5; // a longer hold is not a tap; the panel may then redraw
+// A browser sends no click when the pressed button is replaced or moves away before the release. A panel that grows moves every panel below
+// it, so all of them put their redraw off while anything is held down.
+const PRESS_SECONDS = 5; // a longer hold is not a tap; the panels may then redraw
+const MISSED = 'The page changed while you were pressing. Nothing was sent. Choose the action again.';
 let press = null;
 /**
  * True while something in `root` is held down, however long. Its click can still come as long as the button is on screen, so until then a
@@ -309,11 +311,38 @@ function held(root) {
   press.redraw = true;
   return true;
 }
-const pressed = (root) => held(root) && Date.now() - press.at <= PRESS_SECONDS * 1000;
-function startPress(event) { press = { target: event.target, at: Date.now(), redraw: false }; }
+/** True while a redraw of any panel has to wait for the release. */
+function pressed() {
+  if (!press || Date.now() - press.at > PRESS_SECONDS * 1000) return false;
+  press.redraw = true;
+  return true;
+}
+function startPress(event) {
+  const button = event.target.closest?.('#people button, #time-requests button, #bulk-panel button, #schedule-editor button');
+  press = { target: event.target, at: Date.now(), redraw: press?.redraw ?? false, pointerId: event.pointerId, generation: state.generation, missed: null,
+    button: button && !button.disabled && !event.button ? button : null, box: button?.getBoundingClientRect(),
+    panel: button?.closest('#people, #time-requests, #bulk-panel, #schedule-editor').id, personId: button?.dataset.personId ?? button?.closest('[data-schedule-person]')?.dataset.schedulePerson };
+}
+/** At the release: the parent let go where the button was, but it is no longer there (or no longer takes a click). Sliding off a button is a way to cancel and is not reported. */
+function noteMissed(event) {
+  const { button, box, pointerId } = press;
+  if (!button) return;
+  const gone = !button.isConnected || button.disabled, { clientX: x, clientY: y } = event;
+  if (pointerId === undefined) { press.missed = gone; return; } // the space bar
+  const kept = x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+  press.missed = kept && (gone || !button.contains(document.elementFromPoint(x, y)));
+}
+/** Says beside the control that its tap did not count; the page notice can be out of view. */
+function sayMissed({ panel, personId }) {
+  if (panel === 'bulk-panel') bulk.say(MISSED);
+  else if (panel === 'time-requests') timeRequests.say(MISSED);
+  else if (panel === 'schedule-editor') scheduleEditor.say(personId, MISSED);
+  else { state.tapNote = { personId, text: MISSED, until: now() + TAP_NOTE_SECONDS }; if (!state.offline && !state.serviceDown) announce(MISSED, true); renderControlState(); }
+}
 function endPress(ended = press) {
   if (press === ended) press = null;
   if (ended?.redraw) { ended.redraw = false; render(); }
+  if (ended?.missed) { ended.missed = null; if (ended.generation === state.generation) sayMissed(ended); }
 }
 
 async function authenticate(kind, token) {
@@ -561,7 +590,7 @@ function renderConnection() {
 
 function renderPeople() {
   const renderKey = JSON.stringify([state.people, state.offline, state.localUnknown, rewardTime.signature(), focusWindow.signature()]);
-  if (renderKey !== state.renderKey && pressed($('#people'))) return;
+  if (renderKey !== state.renderKey && pressed()) return;
   state.drawnPeople = state.people;
   if (renderKey === state.renderKey) return;
   const focused = document.activeElement?.dataset?.focusKey;
@@ -760,9 +789,14 @@ window.addEventListener('pointerdown', startPress, true);
 window.addEventListener('keydown', (event) => { if (event.key === ' ' && !event.repeat) startPress(event); }, true);
 window.addEventListener('pointercancel', () => endPress(), true);
 // The click follows the release. When none comes (released elsewhere), the redraw must not wait for the next press.
-for (const type of ['pointerup', 'keyup']) window.addEventListener(type, () => { const ended = press; if (ended) setTimeout(() => endPress(ended), 400); }, true);
+for (const type of ['pointerup', 'keyup']) window.addEventListener(type, (event) => { const ended = press; if (ended && ended.pointerId === event.pointerId) { noteMissed(event); setTimeout(() => endPress(ended), 400); } }, true);
 // The control's own handler draws at once; whatever was put off is drawn after it.
-window.addEventListener('click', () => { const ended = press; press = null; if (ended) window.addEventListener('click', () => endPress(ended), { once: true }); }, true);
+window.addEventListener('click', (event) => {
+  const ended = press;
+  press = null;
+  if (ended?.button?.contains(event.target)) ended.missed = null; // it counted after all
+  if (ended) window.addEventListener('click', () => endPress(ended), { once: true });
+}, true);
 $('#people').addEventListener('click', (event) => {
   const focusButton = event.target.closest('[data-focus-minutes]');
   if (focusButton && !focusButton.disabled) { void focusWindow.tap(focusButton.dataset.personId, Number(focusButton.dataset.focusMinutes), beginTap(state.drawnPeople)); return; }

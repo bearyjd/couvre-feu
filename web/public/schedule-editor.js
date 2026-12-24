@@ -152,6 +152,7 @@ export function createScheduleEditor(deps) {
   let skeleton = '';
   let active = null, ending = false;
   let seen = null; // the status the cards were last drawn from
+  let behind = false; // a part still shows older status, because something on the page is held down
   // Where focus goes once the control that had it is gone or disabled: { person, keys, reveal, quiet }.
   let returnTo = null;
   let forms = 0;
@@ -369,7 +370,8 @@ export function createScheduleEditor(deps) {
 
   /** Draws a part only when its key changed; the key is the markup itself unless one is given. */
   function paint(node, markup, key = markup) {
-    if (painted.get(node) === key || deps.pressed(node)) return; // a pressed button is not replaced before its click
+    if (painted.get(node) === key) return;
+    if (painted.has(node) && deps.pressed()) { behind = true; return; } // a held button is not replaced or moved before its click
     painted.set(node, key);
     const opened = [...node.querySelectorAll('details[data-windows][open]')].map((element) => element.dataset.windows);
     node.innerHTML = markup;
@@ -460,7 +462,7 @@ export function createScheduleEditor(deps) {
       return;
     }
     if ((view.open && !person(view.open.person)) || (view.confirm && !person(view.confirm.person))) reset();
-    if (!deps.held(root)) seen = state.people;
+    behind = false;
     // The background refresh runs every few seconds and must not disable a button under a tap: submit() and the pause behind End wait for it and check again.
     const enabled = !active && !ending && deps.canSubmit();
     // What held the last attempt back is over: Save works again, so its reason would be out of date.
@@ -478,6 +480,7 @@ export function createScheduleEditor(deps) {
     }
     for (const entry of people) { paintCard(entry, enabled); paintStatus(entry); }
     updateLive();
+    if (!seen || !behind && !deps.held(root)) seen = state.people;
     if (focused && (!focused.isConnected || focused.disabled) && !returnTo) {
       returnTo = { person: owner, keys: [focused.dataset.focusKey].filter(Boolean), quiet: true };
     }
@@ -868,5 +871,8 @@ export function createScheduleEditor(deps) {
     }
   });
 
-  return { render };
+  /** A tap on this child's card did not count, for a reason the page found. */
+  const sayFor = (personId, text) => { if (active || ending) return; say(personId, text, { error: true, quiet: true }); render(); };
+
+  return { render, say: sayFor };
 }

@@ -149,6 +149,8 @@ for (const seconds of [0, 6]) {
       await signIn(page, f, 'operator');
       const sent = changes(page);
       await bulk(page).getByRole('button', { name }).click();
+      // This test is about what the click carries, so the cards above keep their height; the tests below cover a page that moves.
+      await page.locator('#people').evaluate((people) => { Object.assign((people as HTMLElement).style, { height: `${people.clientHeight}px`, overflow: 'hidden' }); });
       await holdAcrossChange(page, bulk(page).getByRole('button', { name: 'Confirm with passkey' }), seconds, () => pausesNow(after));
       await expect(bulk(page).locator('[data-bulk-status]')).toContainText(CHANGED);
       expect(sent).toEqual([]);
@@ -160,6 +162,77 @@ for (const seconds of [0, 6]) {
     });
   }
 }
+
+const MOVED = 'The page changed while you were pressing. Nothing was sent. Choose the action again.';
+/** The next status makes every Home card taller, and the browser does not scroll along to hide that (not every browser does). */
+async function growCards(page: Page) {
+  let taller = false;
+  await page.route((url) => url.pathname === '/people', async (route) => {
+    const response = await route.fetch(), body = await response.json() as Body;
+    if (taller) for (const person of body.people) person.scheduleExplanation = 'Read again. '.repeat(40);
+    await route.fulfill({ response, json: body });
+  });
+  return async () => {
+    taller = true;
+    await page.evaluate(() => { for (const element of [document.documentElement, document.body]) element.style.setProperty('overflow-anchor', 'none'); });
+  };
+}
+const heightOf = async (control: Locator) => (await control.boundingBox())!.y;
+
+test('Confirm with passkey: a press during which the cards above grow is sent once', async ({ page, integration: f }) => {
+  const grow = await growCards(page);
+  await signIn(page, f, 'operator');
+  const sent = changes(page), confirm = bulk(page).getByRole('button', { name: 'Confirm with passkey' });
+  await bulk(page).getByRole('button', { name: 'Block all kids' }).click();
+  await holdAcrossChange(page, confirm, 0, grow);
+  await expect(bulk(page).locator('[data-bulk-status]')).toContainText('Sent to the router');
+  await expect(page.locator('#people')).toContainText('Read again.'); // the redraw was only put off
+  expect(sent).toEqual(['/step-up/options', '/bulk/pause-all']);
+});
+
+test('Confirm with passkey: a long hold during which the button moves away sends nothing and says why', async ({ page, integration: f }) => {
+  const grow = await growCards(page);
+  await signIn(page, f, 'operator');
+  const sent = changes(page), confirm = bulk(page).getByRole('button', { name: 'Confirm with passkey' });
+  await bulk(page).getByRole('button', { name: 'Block all kids' }).click();
+  await confirm.scrollIntoViewIfNeeded();
+  const before = await heightOf(confirm);
+  await holdAcrossChange(page, confirm, 6, grow);
+  await expect(bulk(page).locator('[data-bulk-status]')).toHaveText(MOVED);
+  expect(await heightOf(confirm)).toBeGreaterThan(before + 100);
+  expect(sent).toEqual([]);
+  // The confirmation is still open, so the same button works again.
+  await confirm.click();
+  await expect(bulk(page).locator('[data-bulk-status]')).toContainText('Sent to the router');
+  expect(sent).toEqual(['/step-up/options', '/bulk/pause-all']);
+});
+
+for (const [kind, name, action] of CONTROLS.filter(([kind]) => kind.startsWith('Pause') || kind.startsWith('End'))) {
+  demoTest(`${kind}: a long hold during which the button is moved or replaced sends nothing and says why`, async ({ page, demo }) => {
+    const world = await offerAll(page);
+    await enroll(page, demo);
+    const sent = changes(page), control = page.getByRole('button', { name, exact: true });
+    await expect(control).toBeVisible();
+    await page.evaluate(() => { for (const element of [document.documentElement, document.body]) element.style.setProperty('overflow-anchor', 'none'); });
+    await holdAcrossChange(page, control, 6, () => { world.patch = (body) => { body.people[0].scheduleExplanation = 'Read again. '.repeat(40); }; });
+    await expect(said(page, kind)).toHaveText(MOVED);
+    expect(sent).toEqual([]);
+    await control.click();
+    await expect.poll(() => sent).toEqual([`/people/alex/${action}`]);
+  });
+}
+
+demoTest('sliding off a button cancels the tap without a message', async ({ page, demo }) => {
+  await enroll(page, demo);
+  const sent = changes(page), box = (await pauseAlex(page).boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height + 60);
+  await page.mouse.up();
+  await page.waitForTimeout(600); // longer than the page waits for a click
+  await expect(note(page)).toBeHidden();
+  expect(sent).toEqual([]);
+});
 
 demoTest('End now on a pause that runs out during the wait sends nothing', async ({ page, demo }) => {
   const world = await offerAll(page);
