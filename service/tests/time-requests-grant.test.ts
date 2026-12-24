@@ -146,3 +146,22 @@ test('a refused grant releases the request for another try', async () => {
         assert.equal(w.f.store.get<{n: number}>('SELECT count(*) AS n FROM operations')!.n, 0);
     } finally { w.f.cleanup(); }
 });
+
+test('a grant the router refused names the recorded public code to the parent only; other failures and unknown codes name none', async () => {
+    const w = await world(bedtime);
+    try {
+        const id = w.ask(30), own = () => w.service.overview(actor).requests.find(r => r.id === id)!;
+        await w.service.approve(actor, id, 30);
+        assert.equal('refusal' in own(), false, 'nothing is refused while it is under way');
+        w.f.router.reject = 'shared_file_drift';
+        await w.dispatch(w.row(id).grant_operation_id!);
+        await w.service.advance();
+        assert.deepEqual([own().state, own().code, own().refusal], ['apply_failed', 'grant_not_applied', 'shared_file_drift']);
+        assert.doesNotMatch(JSON.stringify(w.service.status(w.link.token, 'client-a')), /shared_file_drift|refusal/, 'the child page is not told');
+        const op = w.row(id).grant_operation_id!;
+        for (const [state, error] of [['failed', 'free router text'], ['failed', null], ['conflict', 'shared_file_drift'], ['unknown', 'shared_file_drift']]) {
+            w.f.store.run('UPDATE operations SET state=?,error=? WHERE id=?', state, error, op);
+            assert.equal('refusal' in own(), false, `${state} ${error}`);
+        }
+    } finally { w.f.cleanup(); }
+});

@@ -20,6 +20,7 @@
 | coverage.js | per-child device coverage counts (`deviceCoverage`) |
 | online-time.js | per-child daily online-time estimate (`quota`) |
 | reward-time.js | Reward +15/+30 min (only when `/people` says `rewardTime`) |
+| router-refusals.js | the shared parent texts for a refused change: `routerRefusal` (why the router refused, what to do next; used by app.js, children.js, reward-time.js, focus-window.js, time-requests.js) and `plainReason` (what the service answered; never a raw code) |
 | focus-window.js | Focus 15-120 min and the Focus chip (only when `/people` says `focusWindow`) |
 | audit.js | "Activity log" (`GET /audit/limit/50`, older via `/before/:id`; only when `/people` says `auditLog`) |
 | os-controls.js | "OS controls (entered by hand)" panel in More (`#more/os-controls`; only when `/people` says `osControls`): per-child counts from `GET /coverage/os-controls` and a form for `PUT /coverage/os-controls/:deviceId`; the form never shows saved values; nothing persisted |
@@ -32,6 +33,6 @@
 | sw.js | network-first shell; offline cache fallback only for GETs of listed `ASSETS` (no query string); no API cache, no queued writes |
 | manifest.webmanifest, icon.svg | PWA metadata |
 
-Service worker cache: `SHELL='cf-shell-dev'` placeholder; at startup service/src/sw-shell.ts reads every `ASSETS` file (33 paths), hashes sw.js + served bytes and rewrites it to `cf-shell-<hash>[-<variant>]`. Every shipped file must be in `ASSETS` (startup throws otherwise); never hand-bump the name; restart the server after editing assets.
+Service worker cache: `SHELL='cf-shell-dev'` placeholder; at startup service/src/sw-shell.ts reads every `ASSETS` file (34 paths), hashes sw.js + served bytes and rewrites it to `cf-shell-<hash>[-<variant>]`. Every shipped file must be in `ASSETS` (startup throws otherwise); never hand-bump the name; restart the server after editing assets.
 Rules: dynamic text via textContent; nothing sensitive in browser storage.
-Tests: web/tests/*.spec.ts (39 Playwright specs, chromium; browser-fixture.ts, bulk-fixture.ts); `npm run test:web` (`CF_WEB_TEST_PORT`, `--workers=1`).
+Tests: web/tests/*.spec.ts (43 Playwright specs, chromium; browser-fixture.ts, bulk-fixture.ts); `npm run test:web` (`CF_WEB_TEST_PORT`, `--workers=1`).

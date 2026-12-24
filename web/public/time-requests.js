@@ -1,4 +1,6 @@
 // Parent-side time requests and child request links. All dynamic text is rendered with textContent.
+import { routerRefusal } from './router-refusals.js';
+
 const MESSAGES = {
   schedule_override_unsupported: 'Not supported yet: schedules cannot be overridden, so the schedule still blocks access.',
   grant_ended: 'approved, but access was paused, so the extra time has ended.',
@@ -193,6 +195,8 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
     if (activeGrant(item)) return `${who}: Granted until ${clock(item.allowanceUntil)}${by}.`;
     if (item.state === 'approved') return `${who}: extra time ended at ${clock(item.allowanceUntil)}${by}.`;
     if (item.state === 'approving') return `${who}: Applying… waiting for the router to confirm. Not granted yet.`;
+    const refusal = item.state === 'apply_failed' ? routerRefusal({ state: 'failed', error: item.refusal }) : null; // the router's own reason, when recorded
+    if (refusal) return `${who}: Couldn't apply. ${refusal} No extra time was confirmed.`;
     if (item.state === 'apply_failed') return `${who}: Couldn't apply (${failureText(item.code)}). No extra time was confirmed.`;
     if (item.state === 'declined') return `${who}: declined${by}.`;
     if (item.state === 'expired') return `${who}: expired unanswered.`;

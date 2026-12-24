@@ -4,6 +4,7 @@
 import { getPasskey } from './auth-client.js';
 import { createWizard } from './inventory-wizard.js';
 import { childCard } from './kids-card.js';
+import { plainReason, routerRefusal } from './router-refusals.js';
 import { triageOn, triageView, triageStatus, groupCounts, roleWord, quietGuest, UNDO_SECONDS } from './inventory-triage.js';
 
 const ASK_POLL_MS = 4000, ASK_POLL_MAX_MS = 30000;
@@ -15,6 +16,8 @@ const LEAD_TEXT = { pending: 'Sent to the router — not confirmed yet.', failed
 export function effectText(operation, verb) {
   const effect = EFFECT_TEXT[operation.effect];
   if (!effect) return null;
+  const refusal = routerRefusal(operation); // it already says that nothing changed
+  if (refusal) return `${verb}: ${operation.effect === 'unchanged' ? '' : `${effect} `}${refusal}`;
   const unhealthy = operation.state === 'confirmed' && ['not_blocking', 'may_still_be_blocked'].includes(operation.effect);
   const lead = unhealthy ? 'The router is not confirming it right now.' : LEAD_TEXT[operation.state];
   return `${verb}: ${lead ? `${lead} ` : ''}${effect}`;
@@ -242,6 +245,7 @@ export function createBulk({ gate = () => null, snapshot, beginTap, settleTap, h
     if (result === null || !response.ok && !result.operation) {
       // Only a readable answer below 500 is the service's own decision; anything else leaves the outcome open.
       const error = new Error(result?.error?.message ?? 'The request could not be completed.');
+      error.code = result?.error?.code;
       error.definitive = result !== null && response.status < 500;
       throw error;
     }
@@ -284,8 +288,8 @@ export function createBulk({ gate = () => null, snapshot, beginTap, settleTap, h
       operation = result.operation; notice = ''; retry = null;
     } catch (error) {
       if (mine !== key) return;
-      if (!posted) notice = error.name === 'NotAllowedError' ? 'Passkey confirmation was cancelled. Nothing changed.' : `${error.message} Nothing was sent.`;
-      else if (error.definitive) { retry = null; notice = `${error.message} The change was not made.`; }
+      if (!posted) notice = error.name === 'NotAllowedError' ? 'Passkey confirmation was cancelled. Nothing changed.' : `${plainReason(error)} Nothing was sent.`;
+      else if (error.definitive) { retry = null; notice = `${plainReason(error)} The change was not made.`; }
       else notice = UNKNOWN_OUTCOME;
     }
     busy = false; draw(); refresh();

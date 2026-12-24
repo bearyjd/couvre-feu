@@ -13,7 +13,7 @@ const REWARD_NAME_15 = 'Add 15 minutes of extra time for Alex (fictional)';
 const REWARD_NAME_30 = 'Add 30 minutes of extra time for Alex (fictional)';
 type Mock = {
   /** Operation the service reports for the last accepted reward; null before any. */
-  op: { state: 'pending' | 'confirmed' | 'failed' | 'unknown' } | null;
+  op: { state: 'pending' | 'confirmed' | 'failed' | 'unknown'; error?: string } | null;
   allowanceUntil: number | null;
   paused: boolean;
   /** Whether GET /people tells this viewer Reward Time is on (the per-viewer rewardTime boolean). */
@@ -25,9 +25,9 @@ type Mock = {
   polls: number;
   headers: Record<string, string>[];
 };
-const operation = (provenance: Record<string, unknown>, state: string) => ({
+const operation = (provenance: Record<string, unknown>, state: string, error = 'router_rejected') => ({
   source: provenance.source, integrationScope: provenance.integrationScope, id: 'op-reward-1', personId: 'alex', action: 'allow', revision: 5, state, createdAt: NOW, updatedAt: NOW,
-  error: state === 'failed' ? 'router_rejected' : null, confirmedAt: state === 'confirmed' ? NOW : null,
+  error: state === 'failed' ? error : null, confirmedAt: state === 'confirmed' ? NOW : null,
 });
 const refuse = (status: number, code: string) => (route: Route) => route.fulfill({ status, json: { error: { code, message: `raw message for ${code}` } } });
 
@@ -41,7 +41,7 @@ async function mockReward(page: Page, init: Partial<Mock> & { post: Mock['post']
     alex.allowance = mock.allowanceUntil === null ? null : { until: mock.allowanceUntil };
     alex.effectiveManualPause = mock.paused ? { until: 0 } : null;
     if (mock.feature) body.rewardTime = true; else delete body.rewardTime;
-    if (mock.op) { alex.latestOperation = operation(body, mock.op.state); alex.status = mock.op.state; }
+    if (mock.op) { alex.latestOperation = operation(body, mock.op.state, mock.op.error); alex.status = mock.op.state; }
     await route.fulfill({ json: body });
   });
   await page.route((url) => url.pathname === '/people/alex/reward', async (route) => {
@@ -50,7 +50,7 @@ async function mockReward(page: Page, init: Partial<Mock> & { post: Mock['post']
   });
   await page.route((url) => url.pathname === '/operations/op-reward-1', async (route) => {
     mock.polls += 1;
-    await route.fulfill({ json: operation({}, mock.op?.state ?? 'pending') });
+    await route.fulfill({ json: operation({}, mock.op?.state ?? 'pending', mock.op?.error) });
   });
   return mock;
 }
@@ -357,3 +357,18 @@ test('MOCK: a tap keeps the reward buttons busy (never re-enabled), and a second
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
   expect(ref.current.posts).toBe(1);
 });
+
+for (const [error, text] of [['shared_file_drift', /The router refused this request\. Nothing changed because of it\. A settings file.*shared-file-drift\.md/], ['zz_odd_code', /the router did not confirm it/]] as const) {
+  test(`MOCK: a reward change refused with ${error} is explained without the raw code`, async ({ page, demo }) => {
+    const ref: { current?: Mock } = {};
+    ref.current = await mockReward(page, { post: async (route) => {
+      ref.current!.op = { state: 'failed', error };
+      await route.fulfill({ status: 202, json: { operation: operation({}, 'failed', error), operationUrl: '/operations/op-reward-1' } });
+    } });
+    await enroll(page, demo, 'bryn');
+    await page.getByRole('button', { name: REWARD_NAME_15, exact: true }).click();
+    await expect(status(page)).toContainText(text);
+    await expect(status(page)).toContainText('Extra time was not applied');
+    await expect(status(page)).not.toContainText(RAW);
+  });
+}

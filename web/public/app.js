@@ -6,6 +6,7 @@ import { createActivityPanel } from './activity.js';
 import { createTimeRequests } from './time-requests.js';
 import { createRewardTime } from './reward-time.js';
 import { createFocusWindow } from './focus-window.js';
+import { plainReason, routerRefusal } from './router-refusals.js';
 import { createAuditLog } from './audit.js';
 import { createContentFilter } from './content-filter.js';
 import { createInstallReadiness } from './install-readiness.js';
@@ -516,8 +517,8 @@ async function mutate(personId, action, presetSeconds, minutes, refuse, tap = be
       resetView();
       announce('This action is not authorized. Sign in again; local status has been cleared.', true);
     } else if (error instanceof APIError) {
-      outcome = { sent: false, unknown: error.status >= 500 && !UNSAVED_5XX.includes(error.code), reason: error.message };
-      announce(`The request failed: ${error.message} Refresh status before another action.`, true);
+      outcome = { sent: false, unknown: error.status >= 500 && !UNSAVED_5XX.includes(error.code), reason: plainReason(error) };
+      announce(`The request failed: ${plainReason(error)} Refresh status before another action.`, true);
     } else {
       outcome = { sent: false, unknown: true, reason: 'The outcome is unknown; check the pause status before trying again.' };
       state.localUnknown = true;
@@ -533,16 +534,17 @@ async function mutate(personId, action, presetSeconds, minutes, refuse, tap = be
   return outcome;
 }
 
-const COVERAGE_REFUSALS = ['incomplete_address_coverage', 'incomplete_transition_address_coverage'];
 function operationText(operation) {
   const verb = actionVerb(operation.action);
   // A bulk change says what is in force right now (its `effect`), in every mode; the generic fake-router text below never describes it.
   const effect = effectText(operation, verb);
   if (effect) return effect;
+  const refusal = isReal() ? routerRefusal(operation) : null;
+  if (refusal) return `${verb}: ${refusal}`;
   if (isReal()) return ({
     pending: operation.dispatch === 'awaiting_automatic_dispatch' ? `${verb} pending. Waiting for automatic router confirmation.` : operation.dispatch === 'consumed' ? `${verb} pending. Waiting for the router receipt.` : `${verb} pending. Waiting for an exact operator-approved router invocation.`,
     confirmed: `${verb} confirmed by a fresh router receipt and current runtime observation. Packet behavior remains unmeasured.`,
-    failed: COVERAGE_REFUSALS.includes(operation.error) ? `${verb} refused by the router: a managed device had no network address (it may be off or away). Nothing changed. An admin can see which devices to check.` : `${verb} was not delivered. Review the operation details before another deliberate action.`,
+    failed: `${verb} was not delivered. Review the operation details before another deliberate action.`,
     unknown: `${verb} outcome unknown. A historical receipt or local timeout cannot establish current enforcement. No retry is authorized.`,
     conflict: `${verb} conflict. The accepted router policy changed; review a separately approved fresh observation.`,
   })[operation.state] ?? 'Operation status unavailable.';

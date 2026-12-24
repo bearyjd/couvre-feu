@@ -2,6 +2,8 @@
 // Nothing is optimistic: "Extra time until" appears only once the service reports the operation confirmed AND the child's allowance in force.
 // The controls are offered only while the service says the feature is on for this viewer (people.rewardTime === true). As a fallback, a
 // route_not_found answer to a tap hides every control for the session; a person_not_found answer only retires that one child's controls.
+import { routerRefusal } from './router-refusals.js';
+
 const MINUTES = [15, 30];
 // Parent-friendly text per service refusal. Unknown codes get the generic text; a raw code is never shown.
 const REFUSAL_TEXT = {
@@ -42,7 +44,10 @@ export function createRewardTime({ session, people, send, refresh, render, escap
     if (!operation) return 'A later change replaced this request. Check the current status before trying again.';
     if (operation.state === 'pending') return 'Applying… waiting for the router to confirm. No extra time yet.';
     if (operation.state === 'unknown') return 'The router did not say whether the extra time was applied. Refresh and check before trying again.';
-    if (operation.state !== 'confirmed') return 'Extra time was not applied: the router did not confirm it.';
+    if (operation.state !== 'confirmed') {
+      const refusal = routerRefusal(operation);
+      return refusal ? `Extra time was not applied. ${refusal}` : 'Extra time was not applied: the router did not confirm it.';
+    }
     return reflectsReward(entry, person)
       ? `Extra time until ${clock(person.allowance.until)} (${UNVERIFIED}).`
       : 'The router confirmed the change. Waiting for it to report the extra time.';

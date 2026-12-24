@@ -3,6 +3,8 @@
 // person card comes from person.pauseLabel === 'focus', which the service sets only while that very pause is in force.
 // The controls are offered only while the service says the feature is on for this viewer (people.focusWindow === true). As a fallback, a
 // route_not_found answer to a tap hides every control for the session; a person_not_found answer only retires that one child's controls.
+import { routerRefusal } from './router-refusals.js';
+
 const MINUTES = [15, 30, 45, 60, 90, 120];
 // Parent-friendly text per service refusal. Unknown codes get the generic text; a raw code is never shown.
 const REFUSAL_TEXT = {
@@ -33,7 +35,10 @@ export function createFocusWindow({ session, people, send, refresh, render, esca
     if (!operation) return 'A later change replaced this request. Check the current status before trying again.';
     if (operation.state === 'pending') return 'Starting… waiting for the router to confirm. No focus window yet.';
     if (operation.state === 'unknown') return 'The router did not say whether the focus window started. Refresh and check before trying again.';
-    if (operation.state !== 'confirmed') return 'The focus window was not started: the router did not confirm it.';
+    if (operation.state !== 'confirmed') {
+      const refusal = routerRefusal(operation);
+      return refusal ? `The focus window was not started. ${refusal}` : 'The focus window was not started: the router did not confirm it.';
+    }
     return person.pauseLabel === 'focus' ? '' : 'The router confirmed the change. Waiting for the status to show the focus window.';
   }
 

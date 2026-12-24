@@ -6,6 +6,7 @@ import type { Actor, OperationResult, PeopleDTO } from '../../shared/src/contrac
 import { applyGrant, followGrants } from './time-request-grants.ts';
 import { inQuietHours } from './digest.ts';
 import { audited } from './parent-audit.ts';
+import { KNOWN_ROUTER_CODES } from './integration-router-codes.ts';
 import { hasObligation } from './time-request-obligations.ts';
 import type { GrantContext } from './time-request-grants.ts';
 
@@ -66,6 +67,8 @@ export interface ParentRequestDTO {
     decidedBy: string | null; decidedAt: number | null; grantedMinutes: number | null; allowanceUntil: number | null; code: string | null; repause: string;
     /** The allowance ended but the pause is not restored yet. Retried without limit; the parent is alerted. */
     repauseOverdue: boolean; repauseError: string | null;
+    /** Why the router refused the grant: the known public code recorded on its failed operation. Absent otherwise; never sent to the child page. */
+    refusal?: string;
 }
 export interface ChildStatusDTO {
     state: RequestState | 'none'; minutes: number | null; grantedMinutes: number | null; allowanceUntil: number | null; createdAt: number | null;
@@ -128,11 +131,16 @@ export class TimeRequestService {
         const row = this.store.get<AccountRow>('SELECT * FROM accounts WHERE id=? AND active=1', id);
         return row ? {id: row.id, displayName: row.display_name, role: row.role, personIds: JSON.parse(row.person_ids), permissionVersion: String(row.permission_version)} : null;
     }
+    private refusal(row: RequestRow): Pick<ParentRequestDTO, 'refusal'> {
+        if (row.state !== 'apply_failed' || row.decision_code !== 'grant_not_applied' || !row.grant_operation_id) return {};
+        const code = this.store.get<{error: string | null}>("SELECT error FROM operations WHERE id=? AND state='failed'", row.grant_operation_id)?.error;
+        return code && KNOWN_ROUTER_CODES.has(code) ? {refusal: code} : {};
+    }
     private parentDTO(row: RequestRow): ParentRequestDTO {
         return {id: row.id, personId: row.person_id, minutes: row.minutes, reason: row.reason, state: row.state, createdAt: row.created_at, expiresAt: row.expires_at,
             decidedBy: row.decided_by, decidedAt: row.decided_at, grantedMinutes: row.granted_minutes, allowanceUntil: row.allowance_until,
             code: row.decision_code ?? CODES[row.state] ?? null, repause: row.repause_state,
-            repauseOverdue: ['waiting', 'applying'].includes(row.repause_state) && row.allowance_until !== null && row.allowance_until <= this.now(), repauseError: row.repause_error};
+            repauseOverdue: ['waiting', 'applying'].includes(row.repause_state) && row.allowance_until !== null && row.allowance_until <= this.now(), repauseError: row.repause_error, ...this.refusal(row)};
     }
     /** Unanswered requests lapse on their own; a request mid-decision is never expired underneath its approver. */
     expire(): void {
