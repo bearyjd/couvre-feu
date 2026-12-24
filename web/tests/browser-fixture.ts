@@ -1,5 +1,5 @@
 import { test as base, expect } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { mkdtempSync, unlinkSync, rmdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -100,4 +100,34 @@ export async function browserAPI(page: Page, path: string, body?: unknown, extra
 export async function openTab(page: Page, name: 'home' | 'kids' | 'devices' | 'alerts' | 'more') {
   await page.locator(`#tab-${name}`).click();
   await expect(page.locator(`#tab-${name}`)).toHaveAttribute('aria-selected', 'true');
+}
+
+/** Starts the page's own background refresh and holds its status read open until the returned function is called. */
+export async function holdRefresh(page: Page) {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/people', async (route) => { await held; await route.fallback(); });
+  const read = page.waitForRequest((request) => new URL(request.url()).pathname === '/people');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await read;
+  return release;
+}
+
+/** A real tap at the control's position: unlike click(), it does not wait for a disabled control to be enabled. Returns a second tap at the same place. */
+export async function tap(page: Page, control: Locator) {
+  await control.scrollIntoViewIfNeeded();
+  const box = (await control.boundingBox())!;
+  const again = () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await again();
+  return again;
+}
+
+/** Presses the control, lets `during` run while it is held down, then lets go at the same place: a slow tap. */
+export async function pressAcross(page: Page, control: Locator, during: () => Promise<void>) {
+  await control.scrollIntoViewIfNeeded();
+  const box = (await control.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await during();
+  await page.mouse.up();
 }

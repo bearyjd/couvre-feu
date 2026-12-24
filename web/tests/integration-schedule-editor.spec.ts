@@ -1,7 +1,7 @@
 import type { Locator, Page, Request, Route } from '@playwright/test';
 import { DAYS, normalizePolicy, type Schedule } from '../../shared/src/router-schema.ts';
 import type { PeopleDTO } from '../../shared/src/contracts.ts';
-import { enroll, openTab, test as demoTest } from './browser-fixture.ts';
+import { enroll, holdRefresh, pressAcross, openTab, tap, test as demoTest } from './browser-fixture.ts';
 import { dispatchPending, expect, signIn, test, type World } from './bulk-fixture.ts';
 
 const editor = (page: Page) => page.locator('#schedule-editor');
@@ -983,33 +983,19 @@ test('audit 1: a half-typed time, the caret and an open window list survive two 
   for (const node of nodes) expect(await node!.evaluate((element) => element.isConnected)).toBe(true);
 });
 
-test('audit 1: a focused control that a refresh disables gets its focus back', async ({ page, integration: f }) => {
+test('audit 1: a focused control stays enabled and focused through a refresh', async ({ page, integration: f }) => {
   f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
   await openAllowanceEditor(page, f);
   await endButton(page).focus();
   const release = await holdRefresh(page);
-  try { await expect(endButton(page)).toBeDisabled(); } finally { release(); }
-  await expect(endButton(page)).toBeEnabled();
+  try {
+    await expect(page.locator('#panel-more [data-refresh]')).toBeDisabled(); // the refresh is under way
+    await expect(endButton(page)).toBeEnabled();
+    await expect(endButton(page)).toBeFocused();
+  } finally { release(); }
+  await expect(page.locator('#panel-more [data-refresh]')).toBeEnabled();
   await expect(endButton(page)).toBeFocused();
 });
-
-/** Starts the page's own background refresh and holds its status read open until the returned function is called. */
-async function holdRefresh(page: Page) {
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  await page.route('**/people', async (route) => { await held; await route.fallback(); });
-  const read = page.waitForRequest((request) => new URL(request.url()).pathname === '/people');
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  await read;
-  return release;
-}
-
-/** A real tap at the control's position: unlike click(), it does not wait for a disabled control to be enabled. */
-async function tap(page: Page, control: Locator) {
-  await control.scrollIntoViewIfNeeded();
-  const box = (await control.boundingBox())!;
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-}
 
 test('a Save tapped during a background refresh is sent once, after that refresh', async ({ page, integration: f }) => {
   await openEditor(page, f);
@@ -1119,6 +1105,113 @@ test('Extra time tapped during a background refresh is sent once', async ({ page
   } finally { release(); }
   await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
   expect(sent).toHaveLength(1);
+});
+
+test('End extra time tapped during a background refresh sends one 15 minute pause', async ({ page, integration: f }) => {
+  f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+  await openAllowanceEditor(page, f);
+  await expect(endButton(page)).toBeEnabled();
+  const sent: Request[] = [];
+  page.on('request', (request) => { if (request.method() === 'POST') sent.push(request); });
+  const release = await holdRefresh(page);
+  try {
+    await tap(page, endButton(page));
+    await expect(statusLine(page)).toContainText('Tap received.');
+    await expect(endButton(page)).toBeDisabled();
+    await tap(page, endButton(page));
+    expect(sent).toHaveLength(0);
+  } finally { release(); }
+  await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
+  expect(sent.map((request) => new URL(request.url()).pathname)).toEqual([pausePath]);
+});
+
+test('End extra time sends nothing and says why when someone else changed the policy during the wait', async ({ page, integration: f }) => {
+  f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1800 }] });
+  await openAllowanceEditor(page, f);
+  await expect(endButton(page)).toBeEnabled();
+  const posts: string[] = [];
+  page.on('request', (request) => { if (request.method() === 'POST') posts.push(request.url()); });
+  const release = await holdRefresh(page);
+  try {
+    await tap(page, endButton(page));
+    f.router.policy = normalizePolicy({ ...f.router.policy, revision: f.router.policy.revision + 1, allowances: [{ person: 'pilot', until: f.now() + 2400 }] });
+    f.advance(1);
+    await f.observe();
+  } finally { release(); }
+  await expect(statusLine(page)).toContainText('Extra time was not ended. The revision or your permissions changed. Nothing was sent.');
+  expect(posts).toHaveLength(0);
+});
+
+for (const [name, button, message] of [
+  ['End extra time', (page: Page) => endButton(page), 'Nothing was sent.'],
+  ['Extra time', (page: Page) => extraButton(page, 15), 'Schedules changed elsewhere or permissions changed.'],
+] as const) {
+  test(`${name}: a change by someone else while the button is held down is not taken as seen`, async ({ page, integration: f }) => {
+    f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1200 }] });
+    await openAllowanceEditor(page, f);
+    await expect(button(page)).toBeEnabled();
+    const posts: string[] = [];
+    page.on('request', (request) => { if (request.method() === 'POST') posts.push(request.url()); });
+    await pressAcross(page, button(page), async () => {
+      // Only the revision moves, so the card looks the same and its button is not replaced.
+      f.router.policy = normalizePolicy({ ...f.router.policy, revision: f.router.policy.revision + 1 });
+      f.advance(1);
+      await f.observe();
+      const release = await holdRefresh(page);
+      release();
+      await expect(page.locator('#refresh')).toBeEnabled();
+    });
+    await expect(statusLine(page)).toContainText(message);
+    expect(posts).toHaveLength(0);
+  });
+}
+
+for (const seconds of [0, 6]) {
+  test(`Extra time held down for ${seconds} s more while the card above it grows is ${seconds ? 'refused in words' : 'sent once'}`, async ({ page, integration: f }) => {
+    await openAllowanceEditor(page, f);
+    await expect(extraButton(page, 15)).toBeEnabled();
+    let taller = false;
+    await page.route((url) => url.pathname === '/people', async (route) => {
+      await page.clock.setSystemTime(new Date(f.now() * 1000)); // as openAllowanceEditor does on every status read
+      const response = await route.fetch(), body = await response.json() as PeopleDTO;
+      // The windows are listed above the Extra time buttons in the same card.
+      if (taller) for (const person of body.people) person.schedules = person.schedules!.flatMap((window) => [window, { ...window, id: 'window_1' }, { ...window, id: 'window_2' }]);
+      await route.fulfill({ response, json: body });
+    });
+    await page.evaluate(() => { for (const element of [document.documentElement, document.body]) element.style.setProperty('overflow-anchor', 'none'); });
+    const posts: string[] = [];
+    page.on('request', (request) => { if (request.method() === 'POST') posts.push(new URL(request.url()).pathname); });
+    await pressAcross(page, extraButton(page, 15), async () => {
+      taller = true;
+      await page.evaluate((ms) => { const real = Date.now; Date.now = () => real() + ms; }, seconds * 1000);
+      const release = await holdRefresh(page);
+      release();
+      await expect(page.locator('#refresh')).toBeEnabled();
+    });
+    if (seconds) await expect(statusLine(page)).toHaveText('The page changed while you were pressing. Nothing was sent. Choose the action again.');
+    else await expect.poll(() => posts).toEqual(['/people/pilot/schedule-extra-time']);
+    await expect(editor(page).locator('[data-schedule-id=window_2]')).toBeVisible(); // the redraw was only put off
+    expect(posts).toHaveLength(seconds ? 0 : 1);
+  });
+}
+
+test('a Home pause tapped while Save waits for status lets Save go first and says why', async ({ page, integration: f }) => {
+  await openEditor(page, f);
+  const calls = requests(page), pauses: string[] = [];
+  page.on('request', (request) => { if (request.method() === 'POST' && request.url().endsWith('/pause')) pauses.push(request.url()); });
+  await addButton(page).click();
+  await fillDraft(page);
+  const release = await holdRefresh(page);
+  try {
+    await tap(page, editor(page).getByRole('button', { name: 'Save schedule' }));
+    await expect(editor(page).getByLabel('Start')).toBeDisabled();
+    await openTab(page, 'home');
+    await tap(page, page.locator('[data-quick-pause="900"][data-person-id="pilot"]'));
+  } finally { release(); }
+  await expect(page.locator('[data-tap-note="pilot"]')).toContainText('Another change is being sent. Nothing was sent for this tap.');
+  await expect.poll(() => calls.attempts.length).toBe(1);
+  await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
+  expect(pauses).toHaveLength(0);
 });
 
 test('taps in the moment status goes out of date send nothing and say why', async ({ page, integration: f }) => {
