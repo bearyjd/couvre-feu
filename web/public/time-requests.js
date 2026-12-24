@@ -31,7 +31,7 @@ function el(tag, props = {}, ...children) {
 }
 
 export function createTimeRequests({ session, people, observedAt = () => undefined, offline = () => false, end = async () => ({ sent: false, reason: 'Not available.' }),
-  snapshot = () => null, beginTap = () => undefined, pressed = () => false }) {
+  snapshot = () => null, beginTap = () => undefined, held = () => false, pressed = () => false }) {
   const root = document.querySelector('#time-requests');
   let seen = null; // the status this card was last drawn with
   let loadedAt = 0, failed = false; // when the list on screen was last answered, and whether the last read failed
@@ -261,9 +261,10 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
     const overdue = data.requests.filter((item) => item.repauseOverdue);
     const said = notice && readError ? `${notice} The list could not be refreshed: ${readError}` : notice || readError;
     const next = JSON.stringify([data, said, link, [...busy], people().map((person) => [person.id, person.name, pauseHeld(person.id)])]);
-    if ((force || next !== drawn) && pressed(root)) return;
-    seen = snapshot();
-    if (!force && next === drawn) return;
+    const same = !force && next === drawn;
+    if (!same && pressed(root)) return;
+    if (!same || !held(root)) seen = snapshot();
+    if (same) return;
     drawn = next;
     root.replaceChildren(
       el('h2', { id: 'time-requests-title', tabIndex: -1 }, 'Time requests'),

@@ -34,7 +34,7 @@ const alertJournal = createAlertJournal(alertStorage);
 const parentAlerts = createParentAlerts({ escape, time, csrfToken: () => state.session?.csrfToken, personName: (id) => state.people?.people.find((person) => person.id === id)?.name });
 const activityPanel = createActivityPanel({ container: $('#activity-panel'), api });
 const timeRequests = createTimeRequests({ session: () => state.session, people: () => state.people?.people ?? [], observedAt: () => state.people?.observedAt, offline: () => state.offline,
-  end: (personId, refuse, tap) => mutate(personId, 'pause', '900', undefined, refuse, tap), snapshot: () => state.people, beginTap: (people) => beginTap(people), pressed: (root) => pressed(root) });
+  end: (personId, refuse, tap) => mutate(personId, 'pause', '900', undefined, refuse, tap), snapshot: () => state.people, beginTap: (people) => beginTap(people), held: (root) => held(root), pressed: (root) => pressed(root) });
 const focusWindow = createFocusWindow({ session: () => state.session, people: () => state.people, send: (personId, minutes, tap) => mutate(personId, 'focus', undefined, minutes, undefined, tap), refresh: () => refresh({ quiet: true }), render: () => render(), escape });
 const rewardTime = createRewardTime({ session: () => state.session, people: () => state.people, send: (personId, minutes, tap) => mutate(personId, 'reward', undefined, minutes, undefined, tap), refresh: () => refresh({ quiet: true }), render: () => render(), escape });
 const contentFilter = createContentFilter({ session: () => state.session, people: () => state.people?.people ?? [] });
@@ -49,7 +49,7 @@ const pushSettings = createPushSettings({ session: () => state.session, offline:
 const accounts = createAccounts({ session: () => state.session, people: () => state.people?.people ?? [] });
 const updatePrompt = createUpdatePrompt({ banner: $('#update-banner'), reloadButton: $('#update-reload') });
 const sessionGrace = createSessionGrace({ root: $('#session-grace'), text: $('#session-grace-text'), dismiss: $('#session-grace-dismiss') });
-const bulk = createBulk({ gate: () => controlBlock({ duringRefresh: true }), snapshot: () => state.people, beginTap: (people) => beginTap(people), settleTap: (tap) => settleTap(tap), pressed: (root) => pressed(root), session: () => state.session, people: () => state.people?.people ?? [], revisionToken: () => state.people?.revisionToken ?? null, refresh: () => void refresh({ quiet: true }), version: () => state.people ? `${state.people.observedAt}:${state.people.serviceDesiredRevision}` : null });
+const bulk = createBulk({ gate: () => controlBlock({ duringRefresh: true }), snapshot: () => state.people, beginTap: (people) => beginTap(people), settleTap: (tap) => settleTap(tap), held: (root) => held(root), pressed: (root) => pressed(root), session: () => state.session, people: () => state.people?.people ?? [], revisionToken: () => state.people?.revisionToken ?? null, refresh: () => void refresh({ quiet: true }), version: () => state.people ? `${state.people.observedAt}:${state.people.serviceDesiredRevision}` : null });
 const tabs = createTabs();
 const children = createChildren({ session: () => state.session, revisionToken: () => state.people?.revisionToken ?? null, refresh: () => void refresh({ quiet: true }), version: () => state.people ? `${state.people.observedAt}:${state.people.serviceDesiredRevision}` : null,
   replaced: () => replacedMacs(inventory.devices()), wizard: { enabled: () => inventory.wizardEnabled(), open: (id, from) => inventory.openWizard(id, from) } }); // `inventory` is created just below; both are only called later
@@ -300,11 +300,16 @@ async function settleTap(tap) {
 // A browser sends no click when the pressed button is replaced before the release, so a panel puts its redraw off while something in it is pressed.
 const PRESS_SECONDS = 5; // a longer hold is not a tap; the panel may then redraw
 let press = null;
-function pressed(root) {
-  if (!press || !root.contains(press.target) || Date.now() - press.at > PRESS_SECONDS * 1000) return false;
+/**
+ * True while something in `root` is held down, however long. Its click can still come as long as the button is on screen, so until then a
+ * panel keeps the status it was drawn from: a newer one that changes nothing visible has not been seen by the parent.
+ */
+function held(root) {
+  if (!press || !root.contains(press.target)) return false;
   press.redraw = true;
   return true;
 }
+const pressed = (root) => held(root) && Date.now() - press.at <= PRESS_SECONDS * 1000;
 function startPress(event) { press = { target: event.target, at: Date.now(), redraw: false }; }
 function endPress(ended = press) {
   if (press === ended) press = null;
@@ -721,7 +726,7 @@ function tick() {
 }
 
 const scheduleEditor = createScheduleEditor({
-  root: $('#schedule-editor'), state, api, announce, canControl, canSubmit: () => controlBlock({ duringRefresh: true }) === null, refresh: refreshNext, readForTap, beginTap, pressed, render, operationText, followOperation,
+  root: $('#schedule-editor'), state, api, announce, canControl, canSubmit: () => controlBlock({ duringRefresh: true }) === null, refresh: refreshNext, readForTap, beginTap, held, pressed, render, operationText, followOperation,
   pause: (personId, seconds, refuse, tap) => mutate(personId, 'pause', String(seconds), undefined, refuse, tap),
   setBusy: (value) => { state.busy = value; renderControlState(); },
   unauthorized: () => { resetView(); announce('This action is not authorized. Sign in again; local status has been cleared.', true); },

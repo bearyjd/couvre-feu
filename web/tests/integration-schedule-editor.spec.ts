@@ -1,7 +1,7 @@
 import type { Locator, Page, Request, Route } from '@playwright/test';
 import { DAYS, normalizePolicy, type Schedule } from '../../shared/src/router-schema.ts';
 import type { PeopleDTO } from '../../shared/src/contracts.ts';
-import { enroll, holdRefresh, openTab, tap, test as demoTest } from './browser-fixture.ts';
+import { enroll, holdRefresh, pressAcross, openTab, tap, test as demoTest } from './browser-fixture.ts';
 import { dispatchPending, expect, signIn, test, type World } from './bulk-fixture.ts';
 
 const editor = (page: Page) => page.locator('#schedule-editor');
@@ -1141,6 +1141,30 @@ test('End extra time sends nothing and says why when someone else changed the po
   await expect(statusLine(page)).toContainText('Extra time was not ended. The revision or your permissions changed. Nothing was sent.');
   expect(posts).toHaveLength(0);
 });
+
+for (const [name, button, message] of [
+  ['End extra time', (page: Page) => endButton(page), 'Nothing was sent.'],
+  ['Extra time', (page: Page) => extraButton(page, 15), 'Schedules changed elsewhere or permissions changed.'],
+] as const) {
+  test(`${name}: a change by someone else while the button is held down is not taken as seen`, async ({ page, integration: f }) => {
+    f.router.policy = normalizePolicy({ ...f.router.policy, allowances: [{ person: 'pilot', until: f.now() + 1200 }] });
+    await openAllowanceEditor(page, f);
+    await expect(button(page)).toBeEnabled();
+    const posts: string[] = [];
+    page.on('request', (request) => { if (request.method() === 'POST') posts.push(request.url()); });
+    await pressAcross(page, button(page), async () => {
+      // Only the revision moves, so the card looks the same and its button is not replaced.
+      f.router.policy = normalizePolicy({ ...f.router.policy, revision: f.router.policy.revision + 1 });
+      f.advance(1);
+      await f.observe();
+      const release = await holdRefresh(page);
+      release();
+      await expect(page.locator('#refresh')).toBeEnabled();
+    });
+    await expect(statusLine(page)).toContainText(message);
+    expect(posts).toHaveLength(0);
+  });
+}
 
 test('a Home pause tapped while Save waits for status lets Save go first and says why', async ({ page, integration: f }) => {
   await openEditor(page, f);

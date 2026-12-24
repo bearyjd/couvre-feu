@@ -226,7 +226,7 @@ const BULK = {
   resume_all: { path: '/bulk/resume-all', button: 'Unblock all', confirm: 'Confirm unblock all', verb: 'Unblock all', intro: 'Lift manual blocks for these children (a schedule can still block):', params: (precondition) => ({ precondition }) },
 };
 
-export function createBulk({ gate = () => null, snapshot, beginTap, settleTap, pressed, session, people, revisionToken, refresh, version }) {
+export function createBulk({ gate = () => null, snapshot, beginTap, settleTap, held, pressed, session, people, revisionToken, refresh, version }) {
   const root = document.querySelector('#bulk-panel');
   let key = '', confirming = null, busy = false, notice = '', operation = null, lastVersion = null, drawn = '', focus = '', retry = null;
   let seen = null; // the status the panel was last drawn from
@@ -312,9 +312,10 @@ export function createBulk({ gate = () => null, snapshot, beginTap, settleTap, p
     const locked = Boolean(reason);
     const text = operation ? effectText(operation, BULK[operation.action]?.verb ?? 'Change') ?? '' : notice;
     const signature = JSON.stringify([reason, confirming, text, people().map((p) => p.name)]);
-    if ((signature !== drawn || focus) && !force && pressed(root)) return;
-    seen = snapshot();
-    if (signature === drawn && !focus) return; // never rebuild (and drop keyboard focus) when nothing changed
+    const same = signature === drawn && !focus;
+    if (!same && !force && pressed(root)) return;
+    if (!same || !held(root)) seen = snapshot();
+    if (same) return; // never rebuild (and drop keyboard focus) when nothing changed
     drawn = signature;
     root.replaceChildren(
       el('h2', { id: 'bulk-title' }, 'Block or unblock everything'),

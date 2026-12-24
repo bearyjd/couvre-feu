@@ -18,6 +18,8 @@ Cause: Pause, Resume, Reward, Focus, Block all and End extra time were disabled 
 
 Decided: `settleTap` in web/public/app.js does the waiting and the checks for all of them, on top of `refreshNext`. The tap carries the status its card was drawn from (`beginTap`), because a panel that is held back by `pressed` shows older status than `state.people`; comparing with `state.people` at the click would accept a change the parent never saw.
 
+Watch out: a panel's draw key does not hold the revision, so "nothing to redraw" does not mean "nothing changed". A panel must not advance the status it remembers while a button in it is held (`held`, without the 5 second limit of `pressed`), or the click carries a revision the parent never saw. That sent an Unblock all over another parent's new pause.
+
 Watch out: a pause or extra time that runs out changes no revision token, so Resume also compares the pause itself. A later tap must get null from `readForTap` and not start its own read: the order in which two waiting taps continue is only microtask order, and the later one could go first.
 
 Ruled out: one page-wide lock inside `controlBlock`, because it would disable Save while a Home tap waits and lose that tap in silence again.

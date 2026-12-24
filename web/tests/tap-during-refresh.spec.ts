@@ -1,4 +1,4 @@
-import type { Page, Route } from '@playwright/test';
+import type { Locator, Page, Route } from '@playwright/test';
 import { enroll, holdRefresh, pressAcross, tap, test as demoTest } from './browser-fixture.ts';
 import { dispatchPending, expect, signIn, test, type World } from './bulk-fixture.ts';
 import { normalizePolicy } from '../../shared/src/router-schema.ts';
@@ -110,18 +110,56 @@ for (const [kind, name] of CONTROLS) {
   });
 }
 
-demoTest('a change that arrives while the button is held down is not taken as seen', async ({ page, demo }) => {
-  await enroll(page, demo);
-  const sent = changes(page);
-  await pressAcross(page, pauseAlex(page), async () => {
-    demo.router.localAdvance();
+/** Holds the control down while someone else makes a change and one refresh brings it to the page; `seconds` is how long the page thinks the hold lasts. */
+async function holdAcrossChange(page: Page, control: Locator, seconds: number, change: () => unknown) {
+  await pressAcross(page, control, async () => {
+    await change();
+    await page.evaluate((ms) => { const real = Date.now; Date.now = () => real() + ms; }, seconds * 1000);
     const release = await holdRefresh(page);
     release();
     await expect(page.locator('#refresh')).toBeEnabled();
   });
+}
+
+demoTest('a change that arrives while the button is held down is not taken as seen', async ({ page, demo }) => {
+  await enroll(page, demo);
+  const sent = changes(page);
+  await holdAcrossChange(page, pauseAlex(page), 0, () => demo.router.localAdvance());
   await expect(note(page)).toContainText(CHANGED);
   expect(sent).toEqual([]);
 });
+
+// After 5 seconds a held panel may redraw, but these panels look the same, so the button stays and its click still comes.
+for (const seconds of [0, 6]) {
+  demoTest(`End extra time on the request card: a change while it is held down for ${seconds} s more is not taken as seen`, async ({ page, demo }) => {
+    await offerAll(page);
+    await enroll(page, demo);
+    const sent = changes(page), control = page.getByRole('button', { name: `End extra time for ${ALEX}`, exact: true });
+    await expect(control).toBeVisible();
+    await holdAcrossChange(page, control, seconds, () => demo.router.localAdvance());
+    await expect(page.locator('#time-requests .notice')).toContainText(CHANGED);
+    await expect(control).toBeEnabled();
+    expect(sent).toEqual([]);
+  });
+
+  for (const [name, before, after] of [['Block all kids', ['kid2', 'kid3'], []], ['Unblock all', [], ['kid2', 'kid3']]] as const) {
+    test(`${name}: a change while Confirm is held down for ${seconds} s more is not taken as seen`, async ({ page, integration: f }) => {
+      const pausesNow = (ids: readonly string[]) => changeElsewhere(f, { pauses: ids.map((person) => ({ person, until: 0 })) });
+      await pausesNow(before);
+      await signIn(page, f, 'operator');
+      const sent = changes(page);
+      await bulk(page).getByRole('button', { name }).click();
+      await holdAcrossChange(page, bulk(page).getByRole('button', { name: 'Confirm with passkey' }), seconds, () => pausesNow(after));
+      await expect(bulk(page).locator('[data-bulk-status]')).toContainText(CHANGED);
+      expect(sent).toEqual([]);
+      expect(f.store.integrationState().active_operation_id).toBeNull();
+      // The panel now shows the new status, so the same choice made again goes through.
+      await bulk(page).getByRole('button', { name }).click();
+      await bulk(page).getByRole('button', { name: 'Confirm with passkey' }).click();
+      await expect(bulk(page).locator('[data-bulk-status]')).toContainText('Sent to the router');
+    });
+  }
+}
 
 demoTest('End now on a pause that runs out during the wait sends nothing', async ({ page, demo }) => {
   const world = await offerAll(page);
@@ -234,8 +272,8 @@ test('Confirm with passkey: a press that starts before a refresh and ends during
 });
 
 /** The policy changes and the service has seen it, as after another parent's change. */
-async function changeElsewhere(f: World) {
-  f.router.policy = normalizePolicy({ ...f.router.policy, revision: f.router.policy.revision + 1 }, f.config.protectedMacs);
+async function changeElsewhere(f: World, change: { pauses?: Array<{ person: string; until: number }> } = {}) {
+  f.router.policy = normalizePolicy({ ...f.router.policy, ...change, revision: f.router.policy.revision + 1 }, f.config.protectedMacs);
   f.advance(1);
   await f.observe();
 }

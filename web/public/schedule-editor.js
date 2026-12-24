@@ -460,7 +460,7 @@ export function createScheduleEditor(deps) {
       return;
     }
     if ((view.open && !person(view.open.person)) || (view.confirm && !person(view.confirm.person))) reset();
-    if (!deps.pressed(root)) seen = state.people;
+    if (!deps.held(root)) seen = state.people;
     // The background refresh runs every few seconds and must not disable a button under a tap: submit() and the pause behind End wait for it and check again.
     const enabled = !active && !ending && deps.canSubmit();
     // What held the last attempt back is over: Save works again, so its reason would be out of date.
@@ -566,7 +566,7 @@ export function createScheduleEditor(deps) {
   async function submit({ personId, mode, scheduleId, draft, minutes }) {
     if (active) return;
     const allowance = mode === 'extra' || mode === 'skip';
-    const generation = state.generation, beforeRevision = state.people.revisionToken, beforeSession = sessionKey(state.session);
+    const generation = state.generation, beforeRevision = seen.revisionToken, beforeSession = sessionKey(state.session);
     const attempt = { generation, controller: new AbortController(), posting: false }, intentView = view;
     const opened = mode === 'delete' ? view.confirm : view.open;
     const originalWindow = opened?.snapshot, beforeKindEditable = opened?.kindEditable;
