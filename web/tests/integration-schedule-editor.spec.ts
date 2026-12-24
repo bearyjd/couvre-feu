@@ -1116,7 +1116,7 @@ test('End extra time tapped during a background refresh sends one 15 minute paus
   const release = await holdRefresh(page);
   try {
     await tap(page, endButton(page));
-    await expect(statusLine(page)).toContainText('15 minute pause to end extra time');
+    await expect(statusLine(page)).toContainText('Tap received.');
     await expect(endButton(page)).toBeDisabled();
     await tap(page, endButton(page));
     expect(sent).toHaveLength(0);

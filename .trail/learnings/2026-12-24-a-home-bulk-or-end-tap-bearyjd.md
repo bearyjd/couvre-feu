@@ -25,3 +25,7 @@ Watch out: a pause or extra time that runs out changes no revision token, so Res
 Ruled out: one page-wide lock inside `controlBlock`, because it would disable Save while a Home tap waits and lose that tap in silence again.
 
 Watch out: holding back only the panel that is pressed is not enough. A card above it that grows moves the button from under the pointer, and only the browser's scroll anchoring hid that, not reliably (one CI run lost a press on Confirm with passkey, most likely this way). So `pressed` holds every panel back, and `noteMissed` reports a release where the button no longer is. Tests turn anchoring off with `overflow-anchor: none` to force it.
+
+Watch out: on a touch screen the browser picks the click target when the finger lifts, so a banner that appears during the press turned Resume into Pause 30 min, and Grant into a Grant for another request. A mouse never does this, so only real touch input (CDP `Input.dispatchTouchEvent`, web/tests/touch-tap.spec.ts) shows it. `checkClick` drops every pointer click that is not on the pressed button. It holds as long as no code changes the action, child or value of a button that stays on screen: redraw it instead.
+
+Ruled out: also holding back the banners, because every new thing above the cards would need the same special case.

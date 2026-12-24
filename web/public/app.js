@@ -301,48 +301,75 @@ async function settleTap(tap) {
 // it, so all of them put their redraw off while anything is held down.
 const PRESS_SECONDS = 5; // a longer hold is not a tap; the panels may then redraw
 const MISSED = 'The page changed while you were pressing. Nothing was sent. Choose the action again.';
-let press = null;
+const NOT_PRESSED = 'The tap did not start on this button. Nothing was sent. Choose the action again.';
+let press = null; // the last press, kept after its release until its click comes, however late
 /**
- * True while something in `root` is held down, however long. Its click can still come as long as the button is on screen, so until then a
+ * True while a button in `root` is held down, however long. Its click can still come as long as the button is on screen, so until then a
  * panel keeps the status it was drawn from: a newer one that changes nothing visible has not been seen by the parent.
  */
 function held(root) {
-  if (!press || !root.contains(press.target)) return false;
+  if (!press || press.over || !root.contains(press.button)) return false;
   press.redraw = true;
   return true;
 }
 /** True while a redraw of any panel has to wait for the release. */
 function pressed() {
-  if (!press || Date.now() - press.at > PRESS_SECONDS * 1000) return false;
+  if (!press || press.over || Date.now() - press.at > PRESS_SECONDS * 1000) return false;
   press.redraw = true;
   return true;
 }
+/** Where the page says something about a button: its panel and child. */
+function placeOf(button) {
+  return { panel: button?.closest('#people, #time-requests, #bulk-panel, #schedule-editor')?.id, personId: button?.dataset.personId ?? button?.closest('[data-schedule-person]')?.dataset.schedulePerson };
+}
 function startPress(event) {
-  const button = event.target.closest?.('#people button, #time-requests button, #bulk-panel button, #schedule-editor button');
-  press = { target: event.target, at: Date.now(), redraw: press?.redraw ?? false, pointerId: event.pointerId, generation: state.generation, missed: null,
-    button: button && !button.disabled && !event.button ? button : null, box: button?.getBoundingClientRect(),
-    panel: button?.closest('#people, #time-requests, #bulk-panel, #schedule-editor').id, personId: button?.dataset.personId ?? button?.closest('[data-schedule-person]')?.dataset.schedulePerson };
+  const button = event.target.closest?.('button') ?? null;
+  press = { button, ...placeOf(button), live: Boolean(button) && !button.disabled && !event.button, box: button?.getBoundingClientRect(), pointerId: event.pointerId,
+    at: Date.now(), redraw: press?.redraw ?? false, over: false, missed: '', generation: state.generation };
 }
 /** At the release: the parent let go where the button was, but it is no longer there (or no longer takes a click). Sliding off a button is a way to cancel and is not reported. */
 function noteMissed(event) {
   const { button, box, pointerId } = press;
-  if (!button) return;
+  if (!press.live || !press.panel) return;
   const gone = !button.isConnected || button.disabled, { clientX: x, clientY: y } = event;
-  if (pointerId === undefined) { press.missed = gone; return; } // the space bar
   const kept = x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
-  press.missed = kept && (gone || !button.contains(document.elementFromPoint(x, y)));
+  if (pointerId === undefined ? gone : kept && (gone || !button.contains(document.elementFromPoint(x, y)))) press.missed = MISSED; // no pointer: the space bar
 }
 /** Says beside the control that its tap did not count; the page notice can be out of view. */
-function sayMissed({ panel, personId }) {
-  if (panel === 'bulk-panel') bulk.say(MISSED);
-  else if (panel === 'time-requests') timeRequests.say(MISSED);
-  else if (panel === 'schedule-editor') scheduleEditor.say(personId, MISSED);
-  else { state.tapNote = { personId, text: MISSED, until: now() + TAP_NOTE_SECONDS }; if (!state.offline && !state.serviceDown) announce(MISSED, true); renderControlState(); }
+function sayMissed({ panel, personId, missed }) {
+  if (panel === 'bulk-panel') bulk.say(missed);
+  else if (panel === 'time-requests') timeRequests.say(missed);
+  else if (panel === 'schedule-editor' && personId) scheduleEditor.say(personId, missed);
+  else {
+    if (panel === 'people') state.tapNote = { personId, text: missed, until: now() + TAP_NOTE_SECONDS };
+    if (!state.offline && !state.serviceDown) announce(missed, true); // those say so themselves
+    renderControlState();
+  }
 }
-function endPress(ended = press) {
-  if (press === ended) press = null;
-  if (ended?.redraw) { ended.redraw = false; render(); }
-  if (ended?.missed) { ended.missed = null; if (ended.generation === state.generation) sayMissed(ended); }
+function endPress(ended) {
+  ended.over = true;
+  if (ended.redraw) { ended.redraw = false; render(); }
+  if (ended.missed) { if (ended.generation === state.generation) sayMissed(ended); ended.missed = ''; }
+}
+/**
+ * The one rule for every button on the page: a click counts only on the very button that was pressed. On a touch screen the browser picks
+ * the target when the finger lifts, so after the page moved a tap on Resume can arrive as a click on Pause. No code gives a button on
+ * screen another action, child or value, so the same element is the same control. A click without a press (keyboard, assistive
+ * technology, script) has no pointer type and no click count, and is not checked.
+ */
+function checkClick(event) {
+  const ended = press, button = event.target.closest?.('button'), byPointer = Boolean(event.pointerType || event.detail);
+  if (!ended || !byPointer && ended.pointerId !== undefined) return;
+  press = null;
+  if (button) ended.missed = button === ended.button ? '' : ended.button ? MISSED : NOT_PRESSED;
+  if (button && ended.missed) {
+    event.preventDefault(); event.stopImmediatePropagation();
+    if (!ended.panel) Object.assign(ended, placeOf(button));
+    endPress(ended);
+    return;
+  }
+  // The control's own handler draws at once; whatever was put off is drawn after it.
+  window.addEventListener('click', () => endPress(ended), { once: true });
 }
 
 async function authenticate(kind, token) {
@@ -787,16 +814,12 @@ async function tapHome(button) {
 }
 window.addEventListener('pointerdown', startPress, true);
 window.addEventListener('keydown', (event) => { if (event.key === ' ' && !event.repeat) startPress(event); }, true);
-window.addEventListener('pointercancel', () => endPress(), true);
+window.addEventListener('pointercancel', (event) => { const ended = press; if (ended && ended.pointerId === event.pointerId) { press = null; endPress(ended); } }, true);
 // The click follows the release. When none comes (released elsewhere), the redraw must not wait for the next press.
-for (const type of ['pointerup', 'keyup']) window.addEventListener(type, (event) => { const ended = press; if (ended && ended.pointerId === event.pointerId) { noteMissed(event); setTimeout(() => endPress(ended), 400); } }, true);
-// The control's own handler draws at once; whatever was put off is drawn after it.
-window.addEventListener('click', (event) => {
-  const ended = press;
-  press = null;
-  if (ended?.button?.contains(event.target)) ended.missed = null; // it counted after all
-  if (ended) window.addEventListener('click', () => endPress(ended), { once: true });
-}, true);
+function release(event) { const ended = press; if (ended && ended.pointerId === event.pointerId) { noteMissed(event); setTimeout(() => endPress(ended), 400); } }
+window.addEventListener('pointerup', release, true);
+window.addEventListener('keyup', (event) => { if (event.key === ' ') release(event); }, true);
+window.addEventListener('click', checkClick, true);
 $('#people').addEventListener('click', (event) => {
   const focusButton = event.target.closest('[data-focus-minutes]');
   if (focusButton && !focusButton.disabled) { void focusWindow.tap(focusButton.dataset.personId, Number(focusButton.dataset.focusMinutes), beginTap(state.drawnPeople)); return; }

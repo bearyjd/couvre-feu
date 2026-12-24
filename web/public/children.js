@@ -275,8 +275,8 @@ export function createBulk({ gate = () => null, snapshot, beginTap, settleTap, h
       const start = await call('/step-up/options', { action, params });
       const response = await getPasskey(start.options);
       if (mine !== key) return;
-      // The prompt can stay open for a while: the same checks again, right before the change goes out.
-      if (!await settled({ ...beginTap(seen), people: tap.people, session: tap.session, generation: tap.generation })) return;
+      // The prompt can stay open for a while: the same checks again, right before the change goes out. Only the 10 seconds start anew.
+      if (!await settled({ ...beginTap(seen), people: tap.people, session: tap.session, generation: tap.generation, drops: tap.drops })) return;
       const idempotencyKey = keyFor(action, precondition);
       posted = true; // from here the request may have left, whatever happens next
       const result = await call(BULK[action].path, { ...params, stepUp: { challengeId: start.challengeId, response } }, idempotencyKey);

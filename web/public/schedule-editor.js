@@ -777,7 +777,7 @@ export function createScheduleEditor(deps) {
     const personId = entry.id, generation = state.generation;
     ending = true;
     returnTo = { person: personId, keys: [`end-${personId}`], reveal: true };
-    say(personId, 'Sending a 15 minute pause to end extra time. A request is not confirmation.', { quiet: true });
+    say(personId, 'Tap received. The latest status is checked first, then a 15 minute pause is sent to end extra time.', { quiet: true });
     render();
     let result;
     try {

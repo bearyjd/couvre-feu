@@ -121,11 +121,43 @@ async function holdAcrossChange(page: Page, control: Locator, seconds: number, c
   });
 }
 
-demoTest('a change that arrives while the button is held down is not taken as seen', async ({ page, demo }) => {
+for (const [kind, name] of CONTROLS.filter(([kind]) => ['Pause', 'Reward', 'Focus'].includes(kind))) {
+  demoTest(`${kind}: a change that arrives while the button is held down is not taken as seen`, async ({ page, demo }) => {
+    await offerAll(page);
+    await enroll(page, demo);
+    const sent = changes(page), control = page.getByRole('button', { name, exact: true });
+    await expect(control).toBeVisible();
+    await holdAcrossChange(page, control, 0, () => demo.router.localAdvance());
+    await expect(said(page, kind)).toContainText(CHANGED);
+    expect(sent).toEqual([]);
+  });
+}
+
+demoTest('Pause pressed with the space bar across a refresh is sent once, also when another key is released meanwhile', async ({ page, demo }) => {
+  const world = await offerAll(page);
   await enroll(page, demo);
   const sent = changes(page);
-  await holdAcrossChange(page, pauseAlex(page), 0, () => demo.router.localAdvance());
-  await expect(note(page)).toContainText(CHANGED);
+  await pauseAlex(page).focus();
+  await page.keyboard.down('Shift');
+  await page.keyboard.down('Space');
+  await page.keyboard.up('Shift');
+  await page.waitForTimeout(500); // longer than the page waits for a click after a release
+  world.patch = (body) => { body.people[0].scheduleExplanation = 'Read again.'; };
+  (await holdRefresh(page))();
+  await expect(page.locator('#refresh')).toBeEnabled();
+  await page.keyboard.up('Space');
+  await expect.poll(() => sent).toEqual(['/people/alex/pause']);
+  await expect(page.locator('#people')).toContainText('Read again.');
+});
+
+demoTest('End extra time on the request card: a grant that changes during the wait is not ended', async ({ page, demo }) => {
+  const world = await offerAll(page);
+  await enroll(page, demo);
+  const sent = changes(page), control = page.getByRole('button', { name: `End extra time for ${ALEX}`, exact: true });
+  await expect(control).toBeVisible();
+  const release = await holdRefresh(page);
+  try { world.grant = { allowanceUntil: Math.floor(Date.now() / 1000) + 3000 }; await tap(page, control); } finally { release(); }
+  await expect(page.locator('#time-requests .notice')).toContainText(`Extra time for ${ALEX} changed after your tap. Nothing was sent.`);
   expect(sent).toEqual([]);
 });
 
@@ -362,8 +394,9 @@ test('Block all: a change by someone else during the wait asks for no passkey an
   expect(sent).toEqual([]);
 });
 
-for (const [name, text] of [['a change by someone else', CHANGED], ['a sign-out', null]] as const) {
-  test(`Block all: ${name} during the passkey prompt sends no change`, async ({ page, integration: f }) => {
+const DROPPED = 'The connection was lost after your tap. Nothing was sent.', LONG = 'Sent to the router';
+for (const [name, text] of [['a change by someone else', CHANGED], ['a sign-out', null], ['a connection that drops and comes back', DROPPED], ['more than ten seconds', LONG]] as const) {
+  test(`Block all: ${name} during the passkey prompt sends ${text === LONG ? 'the change' : 'no change'}`, async ({ page, integration: f }) => {
     await signIn(page, f, 'operator');
     const sent = changes(page);
     await page.evaluate(() => {
@@ -376,11 +409,14 @@ for (const [name, text] of [['a change by someone else', CHANGED], ['a sign-out'
     await bulk(page).getByRole('button', { name: 'Block all kids' }).click();
     await bulk(page).getByRole('button', { name: 'Confirm with passkey' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-prompt', 'open');
-    if (text) await changeElsewhere(f);
+    if (text === CHANGED) await changeElsewhere(f);
+    else if (text === DROPPED) await page.evaluate(() => { window.dispatchEvent(new Event('offline')); window.dispatchEvent(new Event('online')); });
+    else if (text === LONG) await page.evaluate(() => { const real = Date.now; Date.now = () => real() + 12_000; }); // the 10 seconds do not run while the prompt is open
     else { await page.locator('#logout').click(); await expect(page.locator('#auth-view')).toBeVisible(); }
     await page.evaluate(() => document.dispatchEvent(new Event('release-prompt')));
     if (text) await expect(bulk(page).locator('[data-bulk-status]')).toContainText(text);
     await page.waitForTimeout(500);
+    if (text === LONG) { expect(sent).toEqual(['/step-up/options', '/bulk/pause-all']); return; }
     expect(sent).toEqual(['/step-up/options']);
     expect(f.store.integrationState().active_operation_id).toBeNull();
   });
