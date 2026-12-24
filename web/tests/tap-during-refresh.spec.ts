@@ -545,7 +545,7 @@ demoTest('MOCK: a press on Grant that a new list overlaps is sent once', async (
   await page.waitForTimeout(3500);
   reason = 'more homework';
   await pressAcross(page, grant, async () => { await nextList(page); await page.waitForTimeout(100); });
-  await expect(page.locator('#time-requests .notice')).toContainText('Already answered.');
+  await expect(page.locator('#time-requests .notice')).toContainText('already decided');
   await expect(page.locator('#time-requests')).toContainText('more homework');
   expect(posts).toBe(1);
 });

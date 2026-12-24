@@ -103,7 +103,7 @@ test('MOCK: buttons are disabled while a decision is in flight and a second tap 
   await page.waitForTimeout(300); // negative check (no second POST): there is no event for a request that must not happen
   expect(posts).toBe(1);
   release();
-  await expect(page.locator('#time-requests')).toContainText('Already decided');
+  await expect(page.locator('#time-requests')).toContainText('already decided');
 });
 
 test('MOCK: a hostile reason is shown as plain text only in the parent DOM', async ({ page, demo }) => {

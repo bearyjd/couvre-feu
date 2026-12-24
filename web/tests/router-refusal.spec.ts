@@ -98,6 +98,39 @@ test.describe('request card', () => {
     await expect(row).toHaveText(`Explicit test person: Couldn't apply. ${REFUSED} No extra time was confirmed.`, { timeout: 20000 });
     await expect(row).toHaveAttribute('data-code', 'grant_not_applied');
   });
+  test('Grant while the router status itself reports the drift gives a reason in plain words, and the request stays open', async ({ page, integration: f }) => {
+    const parent = { id: 'parent', displayName: 'Test parent', role: 'parent' as const, personIds: ['pilot', 'kid2'], permissionVersion: '1' };
+    const own = new TimeRequestService(f.store, f.policy, f.now, undefined, new IntegrationGrants(f.policy));
+    const link = await own.issueLink(parent, 'pilot');
+    await signIn(page, f, 'parent');
+    own.submit(link.token, 30, 'homework', 'client-a');
+    const grant = page.locator('#time-requests').getByRole('button', { name: /^Grant 30 minutes/ });
+    await expect(grant).toBeEnabled({ timeout: 20000 });
+    f.router.transform = (seen) => ({ ...seen, status: { ...seen.status, ok: false, errors: ['shared_file_drift'] }, errors: ['shared_file_drift'] }); // extra time ran out during the drift
+    f.advance(1); await f.observe();
+    await grant.click();
+    await expect(page.locator('#time-requests .notice')).toHaveText('The request failed: The router is not confirming its current state, or another change is still in progress.');
+    await expect(grant).toBeEnabled();
+    expect(f.store.integrationState().active_operation_id).toBeNull();
+  });
+  for (const [name, path, button] of [['Grant', '**/time-requests/*/approve', /^Grant 30 minutes/], ['Decline', '**/time-requests/*/decline', /^Decline request/]] as const) {
+    test(`an unknown code answered to ${name} is never shown raw on the request card`, async ({ page, integration: f }) => {
+      const parent = { id: 'parent', displayName: 'Test parent', role: 'parent' as const, personIds: ['pilot', 'kid2'], permissionVersion: '1' };
+      const own = new TimeRequestService(f.store, f.policy, f.now, undefined, new IntegrationGrants(f.policy));
+      const link = await own.issueLink(parent, 'pilot');
+      await page.route(path, (route) => route.fulfill({ status: 409, json: { error: { code: 'zz_odd_code', message: 'zz_odd_code' } } }));
+      await signIn(page, f, 'parent');
+      own.submit(link.token, 30, 'homework', 'client-a');
+      await page.locator('#time-requests').getByRole('button', { name: button }).click({ timeout: 20000 });
+      await expect(page.locator('#time-requests .notice')).toHaveText('The request failed: The service gave no reason.');
+    });
+  }
+  test('a list read that fails with a bare code is not shown raw', async ({ page, integration: f }) => {
+    await signIn(page, f, 'parent');
+    await expect(page.locator('#time-requests')).toContainText('No pending requests');
+    await page.route('**/time-requests', (route) => route.fulfill({ status: 503, json: { error: { code: 'zz_odd_code', message: 'zz_odd_code' } } }));
+    await expect(page.locator('#time-requests .notice')).toHaveText('The list could not be refreshed: The service gave no reason.', { timeout: 20000 });
+  });
 });
 
 test('Block all refused by the service because the status moved on is said in plain words, not as a code', async ({ page, integration: f }) => {

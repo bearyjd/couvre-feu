@@ -1,5 +1,5 @@
 // Parent-side time requests and child request links. All dynamic text is rendered with textContent.
-import { routerRefusal } from './router-refusals.js';
+import { plainReason, routerRefusal } from './router-refusals.js';
 
 const MESSAGES = {
   schedule_override_unsupported: 'Not supported yet: schedules cannot be overridden, so the schedule still blocks access.',
@@ -54,7 +54,7 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
       body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(12000),
     });
     const result = await response.json();
-    if (!response.ok) { const error = new Error(result.error?.message ?? 'The request could not be completed.'); error.status = response.status; throw error; }
+    if (!response.ok) { const error = new Error(result.error?.message ?? 'The request could not be completed.'); error.status = response.status; error.code = result.error?.code; throw error; }
     return result;
   }
   // "N waiting" counts only what GET /time-requests just answered: that route is a 404 for anyone who may not decide (the same rule that hides
@@ -78,7 +78,7 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
       if (asked !== sessionKey()) return;
       // 404: this installation has time requests switched off. Stop polling and stay hidden.
       if (error.status === 404) { disabled = true; clearInterval(timer); timer = null; clearAll(); return; }
-      readError = error.message;
+      readError = `The list could not be refreshed: ${plainReason(error)}`;
     }
     if (asked !== sessionKey()) return;
     failed = !result;
@@ -96,7 +96,7 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
     busy.set(busyKey, kind); draw(true);
     let result = null, failure = '';
     try { result = await call(path, body); }
-    catch (error) { failure = error.message; }
+    catch (error) { failure = error.status ? `The request failed: ${plainReason(error)}` : error.message; } // no status: no answer came, so nothing says that it failed
     if (asked !== sessionKey()) return; // the session changed in flight: touch neither the notice nor the one-time link
     if (failure) notice = failure; else then(result);
     await load(); // still busy: an app render meanwhile redraws the old list, which must not offer the decided action again
@@ -262,7 +262,7 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
     const pinned = settled.filter(activeGrant), others = settled.filter((item) => !activeGrant(item));
     const resolved = [...pinned, ...others.slice(0, Math.max(0, HISTORY_CAP - pinned.length))];
     const overdue = data.requests.filter((item) => item.repauseOverdue);
-    const said = notice && readError ? `${notice} The list could not be refreshed: ${readError}` : notice || readError;
+    const said = notice && readError ? `${notice} ${readError}` : notice || readError;
     const next = JSON.stringify([data, said, link, [...busy], people().map((person) => [person.id, person.name, pauseHeld(person.id)])]);
     const same = !force && next === drawn;
     if (!same && pressed()) return;

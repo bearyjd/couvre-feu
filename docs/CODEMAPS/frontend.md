@@ -20,7 +20,7 @@
 | coverage.js | per-child device coverage counts (`deviceCoverage`) |
 | online-time.js | per-child daily online-time estimate (`quota`) |
 | reward-time.js | Reward +15/+30 min (only when `/people` says `rewardTime`) |
-| router-refusals.js | the shared parent texts for a refused change: `routerRefusal` (why the router refused, what to do next; used by app.js, children.js, reward-time.js, focus-window.js, time-requests.js) and `plainReason` (what the service answered; never a raw code) |
+| router-refusals.js | the shared parent texts for a refused change: `routerRefusal` (why the router refused, what to do next; used by app.js, children.js, reward-time.js, focus-window.js, time-requests.js) and `plainReason` (what the service answered; never a raw code; used by app.js, children.js, time-requests.js) |
 | focus-window.js | Focus 15-120 min and the Focus chip (only when `/people` says `focusWindow`) |
 | audit.js | "Activity log" (`GET /audit/limit/50`, older via `/before/:id`; only when `/people` says `auditLog`) |
 | os-controls.js | "OS controls (entered by hand)" panel in More (`#more/os-controls`; only when `/people` says `osControls`): per-child counts from `GET /coverage/os-controls` and a form for `PUT /coverage/os-controls/:deviceId`; the form never shows saved values; nothing persisted |

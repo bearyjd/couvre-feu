@@ -21,6 +21,9 @@ const ANSWERS = {
   bulk_children_changed: 'The children you manage changed in the meantime. Check the list, then choose again.',
   router_runtime_unconfirmed: 'The router is not confirming its current state.',
   approved_router_observation_required: 'There is no fresh router status.',
+  // The service sends no revision token in either case, so the code alone cannot say which one it was.
+  router_status_unavailable: 'The router is not confirming its current state, or another change is still in progress.',
+  request_not_pending: 'This request was already decided, or a decision is still being applied.',
 };
 /** What the service answered to a request, in plain words. It often sends the bare code as its message; that is never shown. */
 export function plainReason(error) {
