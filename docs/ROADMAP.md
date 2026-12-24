@@ -270,6 +270,8 @@ The reasons are those written in the plan and audit analysis behind each choice,
 
 As of 2026-12-24. From the 2026-12-14 reviews: the two item 8 follow-ups from #254 are closed (#274); the missing PR #249 tests are added (#278), but its two router behaviour follow-ups need router bytes and are open; the scope dispatch prune, guest guard, partition and `demo:all` test gaps are closed. Open pull requests are not counted as built.
 
+Merged on 2026-12-24, in the parent web app: a tap made while the page refreshes its status in the background is no longer lost on Save schedule, Confirm delete, Edit, Delete, Extra time and Extra 60 min (#289), or on the Home controls, Block all / Unblock all and End extra time (#290). The tap waits for fresh status and is then sent once or not at all; a refusal is shown on screen, apart from one case below. Browser tests only: not checked on a phone, in Safari or with a screen reader, and no appliance deploy of either change is recorded here.
+
 **Next step: the live pilot, not more features** ([Live proof](#live-proof), [one-device MVP](#one-device-mvp-acceptance)). The live hardware list below holds the checks. The offline list records what is left; it is not a queue to start before the pilot.
 
 Needs live hardware (each exact router invocation needs approval):
@@ -299,14 +301,14 @@ Needs an owner decision (RD1 to RD5 and the three schedule editor audit question
 
 Buildable offline:
 
-- In progress, not built on `main`: a tap on Save schedule can be lost during a status refresh (PR #289, open).
-- Planned after #289, not built: the same fix for the Home, bulk and End extra time controls.
+- In progress, not built on `main`: clearer parent app messages when the router refuses a change because a shared file has drifted, and tests of Block all during such drift.
+- Web, known gaps left by #289 and #290 (from the #290 description): the Devices tab buttons are still disabled during a status refresh; a Pause tapped while a confirmed Block all / Unblock all is on its way is still sent, the service accepts only one of the two, and a refused bulk change shows the raw code `revision_conflict`; if the session is replaced while Block all / Unblock all or End extra time on a request card waits, nothing is sent and that panel does not say why.
 - Known gaps of #288 while a shared file has drifted ([runbook](runbooks/shared-file-drift.md#releases-with-288)); changing the router ones needs another release:
   - An emergency Pause of a child with a schedule and running extra time is refused, so that child stays online until the extra time ends. Block all is then refused as a whole, so nobody is paused; the other children can still be paused one at a time. After that extra time ends, nobody can be paused, singly or with Block all, until the file is restored. Reproduced in the fixture on 2026-12-24; those tests are not on `main` yet.
   - After extra time ended during drift, changes that need the missing sections are refused, including pausing another child, and timed pauses are not lifted. From code reading, the parent app then refuses every change.
   - Extra time that ends while another change is running can still cut every managed child off (code reading).
   - Journal problems outside the three shared files still end in `native_journal_failed` with every managed child cut off (code reading).
-  - The parent app shows only its general "was not delivered" text for this refusal.
+  - The parent app shows only its general "was not delivered" text for this refusal (clearer messages are in progress, above).
 - Router, offline with fixtures but shipping only in a new release (owner call above): with the owned chains absent and an away child's old address held by another device, `apply-fw` reports `stale_selector_repair_failed` instead of `incomplete_transition_address_coverage` (it still refuses); the inbound reject is kept when another child holds the old address.
 - Parked with the guest profile: with `guest.enabled` on, give the web page a way to mark a guest, with wording that says the router restricts it.
 - Web: the Time requests intro text describes the older resume path ("if the service is down when time runs out, the child stays unblocked"), not the router allowance; the Home card shows a manual pause without looking at an allowance that is lifting it (both read from the code, not reproduced).

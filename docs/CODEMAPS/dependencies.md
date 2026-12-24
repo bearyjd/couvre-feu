@@ -21,4 +21,4 @@ CI (.github/workflows/ci.yml, "isolated-project-checks"; actions checkout@v7, se
 3. `fixture_shards`: 47 partitions (11 suites x 4, plus a fifth each for test-core.py, test-penn-pilot.py and test-rpc.py; `PARTITION_COUNTS` in tests/run-fixtures.py); receipts per shard.
 4. `fixtures`: gate requiring 1-3 and all 47 unique partitions.
 5. `local-demo`: `npm ci`, typecheck, `npm run test:service`, Playwright chromium, `npm run test:web`.
-Tests: tests/test-*.py (router fixtures; test-timeout-audit.py fails unjustified tight timeouts), service/tests (119 files) + shared/tests (17) via node --test, web/tests (40 specs).
+Tests: tests/test-*.py (router fixtures; test-timeout-audit.py fails unjustified tight timeouts), service/tests (119 files) + shared/tests (17) via node --test, web/tests (42 specs).
