@@ -15,12 +15,12 @@
 | activity.js | per-child estimated activity (DOM + textContent only) |
 | parent-alerts.js | server-persisted alerts + badge |
 | operational-alerts.js | browser-local journal of operational alerts |
-| accounts.js | passkeys and parent accounts |
+| accounts.js | passkeys and parent accounts; the Add a parent form is built once per session and changed in place when the list of children arrives or changes (a child that joins later is added unticked) |
 | time-requests.js | parent: request links (copy, share, home-screen steps), approve/decline, Grant defaulting to the child's last granted minutes, "N waiting" count |
 | coverage.js | per-child device coverage counts (`deviceCoverage`) |
 | online-time.js | per-child daily online-time estimate (`quota`) |
 | reward-time.js | Reward +15/+30 min (only when `/people` says `rewardTime`) |
-| router-refusals.js | the shared parent texts for a refused change: `routerRefusal` (why the router refused, what to do next; used by app.js, children.js, reward-time.js, focus-window.js, time-requests.js) and `plainReason` (what the service answered; never a raw code; used by app.js, children.js, time-requests.js) |
+| router-refusals.js | the shared parent texts for a refused change: `routerRefusal` (why the router refused, what to do next; used by app.js, children.js, reward-time.js, focus-window.js, time-requests.js) and `plainReason` (what the service answered; never a raw code; used by accounts.js, app.js, children.js, time-requests.js) |
 | focus-window.js | Focus 15-120 min and the Focus chip (only when `/people` says `focusWindow`) |
 | audit.js | "Activity log" (`GET /audit/limit/50`, older via `/before/:id`; only when `/people` says `auditLog`) |
 | os-controls.js | "OS controls (entered by hand)" panel in More (`#more/os-controls`; only when `/people` says `osControls`): per-child counts from `GET /coverage/os-controls` and a form for `PUT /coverage/os-controls/:deviceId`; the form never shows saved values; nothing persisted |

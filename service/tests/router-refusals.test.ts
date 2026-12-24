@@ -6,6 +6,10 @@ const page = (name: string) => import(`../../web/public/${name}.js`);
 const {routerRefusal, plainReason} = await page('router-refusals'), {effectText} = await page('children');
 
 const failed = (error: string | null, extra = {}) => ({state: 'failed', error, ...extra});
+// Codes that service/src/admin-accounts.ts and the step-up in service/src/auth.ts send without a sentence of their own.
+const ACCOUNT_CODES = ['invalid_person_scope', 'invalid_display_name', 'step_up_rate_limited', 'step_up_unavailable', 'step_up_required', 'step_up_mismatch', 'invalid_challenge', 'passkey_verification_failed',
+    'credential_not_bound', 'credential_account_mismatch', 'credential_changed', 'credential_revoked', 'authentication_required', 'session_expired', 'permissions_changed', 'account_disabled', 'account_not_found',
+    'passkey_not_found', 'passkey_not_pending', 'admin_required', 'outside_scope', 'scope_all_required', 'owner_account_protected', 'owner_self_lockout'];
 const RAW = /\b[a-z]+_[a-z_]+\b/;
 
 test('a shared-file drift refusal says what happened, why, and who can check it, without a raw code', () => {

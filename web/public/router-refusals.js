@@ -24,6 +24,31 @@ const ANSWERS = {
   // The service sends no revision token in either case, so the code alone cannot say which one it was.
   router_status_unavailable: 'The router is not confirming its current state, or another change is still in progress.',
   request_not_pending: 'This request was already decided, or a decision is still being applied.',
+  // Passkeys and parent accounts.
+  invalid_person_scope: 'The children chosen for this account were not accepted. Check the list of children, then choose again.',
+  invalid_display_name: 'This name cannot be used. Enter a name of 1 to 64 characters.',
+  step_up_rate_limited: 'Too many passkey confirmations at once. Wait a minute, then try again.',
+  step_up_unavailable: 'This account has no passkey that can confirm the change.',
+  step_up_required: 'The change needs a passkey confirmation.',
+  step_up_mismatch: 'The passkey confirmation was for something else. Choose the action again.',
+  invalid_challenge: 'The passkey confirmation expired or was already used. Choose the action again.',
+  passkey_verification_failed: 'The passkey could not be verified.',
+  credential_not_bound: 'This passkey cannot be used here. It may be removed or still waiting for approval.',
+  credential_account_mismatch: 'This passkey belongs to another account.',
+  credential_changed: 'This passkey changed in the meantime. Choose the action again.',
+  credential_revoked: 'The passkey you signed in with was removed.',
+  authentication_required: 'You are signed out. Sign in again.',
+  session_expired: 'Your session expired. Sign in again.',
+  permissions_changed: 'Your permissions changed. Sign in again.',
+  account_disabled: 'The account is disabled.',
+  account_not_found: 'This account no longer exists.',
+  passkey_not_found: 'This passkey no longer exists.',
+  passkey_not_pending: 'This passkey is no longer waiting for approval.',
+  admin_required: 'Only an admin can do this.',
+  outside_scope: 'This account can see children that you do not manage, so you cannot change it.',
+  scope_all_required: 'Only an admin who manages every child can do this.',
+  owner_account_protected: 'Only the owner can change the owner account.',
+  owner_self_lockout: 'The owner account must stay an active admin with a working passkey.',
 };
 /** What the service answered to a request, in plain words. It often sends the bare code as its message; that is never shown. */
 export function plainReason(error) {

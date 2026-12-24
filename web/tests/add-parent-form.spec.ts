@@ -94,8 +94,13 @@ test('while the list is loading or cannot be loaded the form says so and sends n
   await expect(create(page)).toBeDisabled();
   await nameField(page).press('Enter');
   expect(sent.steps).toEqual([]);
-  people.fail = null; people.hold = null;
+  // A press that starts before the list is here does not count, even when the list arrives before the release.
+  const third = gate();
+  people.fail = null; people.hold = third.wait;
+  const answer = page.waitForResponse((r) => new URL(r.url()).pathname === '/people');
   await page.locator('[data-refresh]:visible').click();
+  await expect(note(page)).toHaveText('Loading the list of children. An account can be created once it is here.');
+  await pressAcross(page, create(page), async () => { third.open(); await answer; await expect(page.locator('#connection')).toContainText('Connected'); await expect(create(page)).toBeDisabled(); });
   await expect(box(page, ALEX)).toBeChecked();
   await expect(box(page, BLAIR)).toBeChecked();
   await expect(note(page)).toHaveText('');
