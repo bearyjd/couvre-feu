@@ -30,6 +30,9 @@ test('bulk text: the reported effect stays, a lost answer stays unknown, and no 
     assert.equal(effectText({state: 'unknown', error: 'shared_file_drift', effect: 'not_blocking'}, 'Block all'), 'Block all: Outcome unknown. Not in force.');
     for (const code of KNOWN_ROUTER_CODES) assert.doesNotMatch(effectText(failed(code, {effect: 'not_blocking'}), 'Block all'), RAW, code);
 });
+test('every refusal of a passkey or account change that the service sends as a bare code has its own sentence', () => {
+    for (const code of ACCOUNT_CODES) { const text = plainReason({code, message: code}); assert.notEqual(text, 'The service gave no reason.', code); assert.match(text, /^[A-Z].*\.$/, code); assert.doesNotMatch(text, RAW, code); }
+});
 test('a service answer is shown in plain words: a known code, its own sentence, or a neutral line, never a bare code', () => {
     assert.match(plainReason({code: 'revision_conflict', message: 'revision_conflict'}), /^The status changed/);
     assert.equal(plainReason({code: 'step_up_refused', message: 'Step-up is not available.'}), 'Step-up is not available.');
