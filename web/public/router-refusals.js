@@ -15,6 +15,8 @@ export function routerRefusal(operation) {
   return `The router refused this request. Nothing changed because of it. ${REASONS[operation.error]}`;
 }
 
+// This page's own controls cannot send such a request, unless the page and the service are different versions.
+const MALFORMED = 'The service did not understand what this page sent. Reload the page, then try again.';
 const ANSWERS = {
   revision_conflict: 'The status changed in the meantime. Check the current status, then choose again.',
   operation_in_progress: 'Another change is still in progress.',
@@ -27,6 +29,15 @@ const ANSWERS = {
   // Passkeys and parent accounts.
   invalid_person_scope: 'The children chosen for this account were not accepted. Check the list of children, then choose again.',
   invalid_display_name: 'This name cannot be used. Enter a name of 1 to 64 characters.',
+  invalid_label: 'This name or label cannot be used. Enter a shorter one without special characters.',
+  invalid_role: MALFORMED,
+  invalid_action: MALFORMED,
+  invalid_target: MALFORMED,
+  invalid_active: MALFORMED,
+  invalid_object: MALFORMED,
+  invalid_fields: MALFORMED,
+  invalid_token: MALFORMED,
+  csrf_rejected: 'This page no longer matches your sign-in. Reload the page, then try again.',
   step_up_rate_limited: 'Too many passkey confirmations at once. Wait a minute, then try again.',
   step_up_unavailable: 'This account has no passkey that can confirm the change.',
   step_up_required: 'The change needs a passkey confirmation.',
@@ -39,6 +50,7 @@ const ANSWERS = {
   credential_revoked: 'The passkey you signed in with was removed.',
   authentication_required: 'You are signed out. Sign in again.',
   session_expired: 'Your session expired. Sign in again.',
+  session_browser_mismatch: 'You are signed out. Sign in again.',
   permissions_changed: 'Your permissions changed. Sign in again.',
   account_disabled: 'The account is disabled.',
   account_not_found: 'This account no longer exists.',
