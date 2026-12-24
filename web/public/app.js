@@ -194,14 +194,17 @@ async function completePendingLogout() {
   setServerLogoutNeeded(false);
 }
 
-let refreshDone = Promise.resolve();
-async function refresh({ quiet = false } = {}) {
-  if (state.refreshing || state.busy || state.logoutRequired && state.offline) return false;
+let refreshRead = Promise.resolve(false);
+function refresh(options) {
+  if (state.refreshing) return Promise.resolve(false);
+  refreshRead = readServerStatus(options);
+  return refreshRead;
+}
+async function readServerStatus({ quiet = false } = {}) {
+  if (state.busy || state.logoutRequired && state.offline) return false;
   if (!navigator.onLine || state.offline && !state.serviceDown) { state.offline = true; state.serviceDown = null; state.needsRefresh = true; render(); return false; }
   const generation = state.generation;
   state.refreshing = true;
-  let done;
-  refreshDone = new Promise((resolve) => { done = resolve; });
   renderConnection(); renderControlState(); renderAuthControls();
   try {
     await completePendingLogout();
@@ -240,13 +243,17 @@ async function refresh({ quiet = false } = {}) {
     return false;
   } finally {
     if (generation === state.generation) { state.refreshing = false; render(); }
-    done();
   }
 }
 
-/** A status read that starts after any read already under way, for a tap made during that one. */
+/** A status read that starts after any read already under way, for a tap made during that one. False when that one failed or the session ended. */
 async function refreshNext(options) {
-  while (state.refreshing) await refreshDone;
+  const generation = state.generation;
+  while (state.refreshing) {
+    // The read may belong to an earlier tap, such as Pause on Home. That action awaited this same promise first, so it continues first and takes the lock.
+    await refreshRead;
+    if (generation !== state.generation || state.needsRefresh) return false;
+  }
   return refresh(options);
 }
 

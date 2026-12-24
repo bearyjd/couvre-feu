@@ -1048,6 +1048,98 @@ test('a Save tapped during a refresh that brings a newer revision sends nothing 
   expect(calls.attempts).toHaveLength(0);
 });
 
+for (const [outcome, reason] of [['fails', 'Could not refresh status'], ['ends the session', 'Sign in again']] as const) {
+  test(`a Save tapped during a refresh that ${outcome} sends nothing and says why`, async ({ page, integration: f }) => {
+    await openEditor(page, f);
+    const calls = requests(page), save = editor(page).getByRole('button', { name: 'Save schedule' });
+    await addButton(page).click();
+    await fillDraft(page);
+    let release!: () => void, reads = 0;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/people', async (route) => {
+      reads++;
+      await held;
+      if (outcome === 'fails') await route.abort();
+      else await route.fulfill({ status: 401, json: { error: { code: 'session_expired', message: 'Session expired.' } } });
+    });
+    const read = page.waitForRequest((request) => new URL(request.url()).pathname === '/people');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await read;
+    try {
+      await tap(page, save);
+      await expect(editor(page).getByLabel('Start')).toBeDisabled();
+    } finally { release(); }
+    await expect(page.locator('#notice')).toContainText(reason);
+    if (outcome === 'fails') {
+      await expect(statusLine(page)).toContainText(reason);
+      await expect(editor(page).getByLabel('Start')).toHaveValue('19:00');
+    } else await expect(editor(page)).toBeHidden();
+    expect(calls.attempts).toHaveLength(0);
+    expect(reads).toBe(1); // a failed read is not repeated behind the parent's back
+  });
+}
+
+test('a Save tapped while an earlier Home pause reads status lets the pause go first and says why', async ({ page, integration: f }) => {
+  await openEditor(page, f);
+  const calls = requests(page), save = editor(page).getByRole('button', { name: 'Save schedule' }), pauses: Request[] = [];
+  page.on('request', (request) => { if (request.method() === 'POST' && new URL(request.url()).pathname === '/people/pilot/pause') pauses.push(request); });
+  await addButton(page).click();
+  await fillDraft(page);
+  let release!: () => void, answer!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; }), posted = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route('**/people', async (route) => { await held; await route.fallback(); });
+  await page.route('**/people/pilot/pause', async (route) => { await posted; await route.fallback(); });
+  await editor(page).getByLabel('Stop').blur(); // the tab bar is hidden while a text field has focus
+  await openTab(page, 'home');
+  const read = page.waitForRequest((request) => new URL(request.url()).pathname === '/people');
+  await page.locator('[data-quick-pause="900"][data-person-id="pilot"]').click();
+  await read;
+  await openTab(page, 'more');
+  try {
+    await tap(page, save);
+    await expect(editor(page).getByLabel('Start')).toBeDisabled();
+    release();
+    await expect(statusLine(page)).toContainText('Another change is being sent. Nothing was sent and your draft is kept.');
+  } finally { release(); answer(); }
+  await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
+  await expect(editor(page).getByLabel('Start')).toHaveValue('19:00');
+  expect(pauses).toHaveLength(1);
+  expect(calls.attempts).toHaveLength(0);
+});
+
+test('Extra time tapped during a background refresh is sent once', async ({ page, integration: f }) => {
+  await openAllowanceEditor(page, f);
+  const sent: Request[] = [];
+  page.on('request', (request) => { if (new URL(request.url()).pathname === extraPath) sent.push(request); });
+  const release = await holdRefresh(page);
+  try {
+    await tap(page, extraButton(page, 15));
+    await expect(extraButton(page, 15)).toBeDisabled();
+    expect(sent).toHaveLength(0);
+  } finally { release(); }
+  await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
+  expect(sent).toHaveLength(1);
+});
+
+test('taps in the moment status goes out of date send nothing and say why', async ({ page, integration: f }) => {
+  await openAllowanceEditor(page, f);
+  const posts: string[] = [];
+  page.on('request', (request) => { if (request.method() === 'POST') posts.push(request.url()); });
+  // The clock jumps and the control is tapped in one turn, before the page's own tick can disable it.
+  const tapLate = (control: Locator) => control.evaluate((element) => {
+    const real = Date.now;
+    Date.now = () => real() + 31_000;
+    try { (element as HTMLButtonElement).click(); } finally { Date.now = real; }
+  });
+  await tapLate(extraButton(page, 15));
+  await expect(statusLine(page)).toContainText('Nothing was sent.');
+  await refreshTwice(page);
+  await editor(page).getByRole('button', { name: /Delete schedule bedtime/ }).click();
+  await tapLate(editor(page).getByRole('button', { name: 'Confirm delete bedtime' }));
+  await expect(statusLine(page)).toContainText('Nothing was sent.');
+  expect(posts).toHaveLength(0);
+});
+
 test('a late answer about a superseded change does not hold Save or replace the current change', async ({ page, integration: f }) => {
   await openEditor(page, f);
   const calls = requests(page), save = editor(page).getByRole('button', { name: 'Save schedule' });

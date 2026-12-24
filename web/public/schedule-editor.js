@@ -613,7 +613,9 @@ export function createScheduleEditor(deps) {
       const refreshed = await deps.refresh({ quiet: true });
       if (!sameIntent()) return false;
       if (!refreshed) {
-        notice('Could not refresh status. No schedule change was queued.');
+        // This editor holds no lock here, so a busy app means that another tap went first.
+        if (state.busy) notice(`Another change is being sent. Nothing was sent${draft ? ' and your draft is kept' : ''}.`, true);
+        else notice('Could not refresh status. No schedule change was queued.');
         return false;
       }
       const hold = sameSession() && state.people?.revisionToken === null ? holdReason(person(personId)) : '';
@@ -788,6 +790,13 @@ export function createScheduleEditor(deps) {
     }
   }
 
+  /** Status can go out of date just before a tap, while the button still looks enabled: say so instead of dropping the tap. */
+  function refuseTap(personId, reason) {
+    const hold = holdReason(person(personId));
+    say(personId, reason ?? (hold && hold !== NOT_CONFIRMED ? `${hold} Nothing was sent.` : 'Controls are unavailable until status is refreshed. Nothing was sent.'), { error: true, live: true });
+    render();
+  }
+
   async function save() {
     if (!view.open || active) return;
     view.submitted = true; view.serverErrors = {};
@@ -842,11 +851,14 @@ export function createScheduleEditor(deps) {
     else if (action === 'confirm-delete' && view.confirm) {
       const { person: personId, id } = view.confirm;
       if (deps.canSubmit()) void submit({ personId, mode: 'delete', scheduleId: id });
+      else if (!active) refuseTap(personId);
     } else if (action === 'end' && entry && !view.open && !view.confirm && !active && !ending && deps.canControl() && endOffered(entry)) {
       void endAllowance(entry);
-    } else if ((action === 'extra' || action === 'skip') && entry && !view.open && !view.confirm && deps.canSubmit() && allowanceAvailable(entry, action)) {
+    } else if ((action === 'extra' || action === 'skip') && entry && !view.open && !view.confirm && !active && !ending) {
       const minutes = Number(button.dataset.minutes);
-      if (action === 'skip' || EXTRA_MINUTES.includes(minutes)) void submit({ personId: entry.id, mode: action, minutes });
+      if (!deps.canSubmit()) refuseTap(entry.id);
+      else if (!allowanceAvailable(entry, action)) refuseTap(entry.id, `${action === 'skip' ? 'Extra 60 min' : 'Schedule extra time'} is no longer available. Nothing was sent.`);
+      else if (action === 'skip' || EXTRA_MINUTES.includes(minutes)) void submit({ personId: entry.id, mode: action, minutes });
     }
   });
 
