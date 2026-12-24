@@ -536,13 +536,14 @@ Everything below ships **OFF** and is **unverified on this router** until the Ph
 
 ### Refused changes in plain words
 
-When the router refuses a change before it writes anything, the operation is `failed` and `error` holds the recorded code. `web/public/router-refusals.js` turns the codes below into one shared text for every place that shows an operation: the child's card, the Block all panel, the schedule card, Reward Time, Focus and the request card. The text starts "The router refused this request. Nothing changed because of it."
+When the router refuses a change before it writes anything, the operation is `failed` and `error` holds the recorded code. Schedule changes (add, edit, delete) are the exception: see the first point below the table. `web/public/router-refusals.js` turns the codes below into one shared text for every place that shows an operation: the child's card, the Block all panel, the schedule card, Reward Time, Focus and the request card. The text starts "The router refused this request. Nothing changed because of it."
 
 | `error` | Reason and next step |
 |---|---|
 | `shared_file_drift` | A settings file on the router was changed outside Couvre-feu, so the router refuses this until someone has checked that file. Ask the person who runs Couvre-feu to follow `docs/runbooks/shared-file-drift.md`; until then the same request can be refused again |
 | `incomplete_address_coverage`, `incomplete_transition_address_coverage` | A managed device had no network address (it may be off or away); an admin can see which devices to check |
 
+- For a schedule change only `shared_file_drift` keeps its code and gets the shared text. Any other refusal that settlement step S3 ends as `failed`, the two address codes included, is stored as `router_refused_before_write`, and the schedule card shows the generic "was not delivered" text.
 - For Block all and Unblock all the text keeps the service's `effect`: a refused Block all is "Not in force."; a refused Unblock all adds nothing, because the text already says that nothing changed.
 - The text never says whether a child is blocked. Only a `failed` operation gets it: `unknown` stays "Outcome unknown", whatever code it carries.
 - Any other code keeps the generic text. The code itself appears only under "Operation details" on the child's card, for support.
