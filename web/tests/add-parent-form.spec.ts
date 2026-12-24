@@ -1,6 +1,6 @@
 // The Add a parent form against a list of children (GET /people) that is late, fails, is empty or changes while the form is open.
 import type { Page } from '@playwright/test';
-import { enroll, expect, openTab, pressAcross, test, virtualAuthenticator } from './browser-fixture.ts';
+import { enroll, expect, holdRefresh, openTab, pressAcross, test, virtualAuthenticator } from './browser-fixture.ts';
 
 test.use({ serviceWorkers: 'block' });
 test.setTimeout(60000);
@@ -161,6 +161,62 @@ test('a child the parent unticked stays unticked, and one that left the list and
   people.change = (list) => list;
   await reread(page);
   await expect(box(page, BLAIR)).not.toBeChecked();
+});
+
+/**
+ * A child really joins or leaves the list only with the admin's own children (`person_ids`). The page then takes the old status off the screen
+ * until the new list is here, so a focused field is hidden for a moment. The answer is held until the browser has dropped the focus.
+ */
+async function rescope(page: Page, demo: { store: { run: (sql: string, ...args: string[]) => unknown } }, ids: string[], during = async () => {}) {
+  demo.store.run("UPDATE accounts SET person_ids=? WHERE id='jd'", JSON.stringify(ids));
+  const release = await holdRefresh(page);
+  await expect(page.locator('#status-view')).toBeHidden();
+  await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await during();
+  release();
+  await expect(page.locator('#status-view')).toBeVisible();
+}
+
+test('a child added to the admin’s own children is shown unticked, and the field, box or button that had the focus gets it back', async ({ page, demo }) => {
+  demo.store.run("UPDATE accounts SET person_ids=? WHERE id='jd'", JSON.stringify(['alex']));
+  await enroll(page, demo, 'jd');
+  await openTab(page, 'more');
+  await nameField(page).pressSequentially('Casey ional)');
+  for (let i = 0; i < 'ional)'.length; i += 1) await page.keyboard.press('ArrowLeft');
+  await rescope(page, demo, ['alex', 'blair']);
+  await expect(box(page, BLAIR)).not.toBeChecked();
+  await expect(box(page, ALEX)).toBeChecked();
+  await expect(note(page)).toHaveText(`New in this list and not ticked: ${BLAIR}. Tick a name if this account may see it.`);
+  await expect(nameField(page)).toBeFocused();
+  await expect(nameField(page)).toBeInViewport();
+  await page.keyboard.type('(fict'); // the caret is where it was
+  await expect(nameField(page)).toHaveValue(CASEY);
+  // A box whose child left the list: the next choice gets the focus.
+  await box(page, BLAIR).focus();
+  await rescope(page, demo, ['alex']);
+  await expect(box(page, BLAIR)).toHaveCount(0);
+  await expect(box(page, ALEX)).toBeFocused();
+  await rescope(page, demo, ['alex', 'blair']);
+  await expect(box(page, ALEX)).toBeFocused();
+  await create(page).focus();
+  await rescope(page, demo, ['alex']);
+  await expect(create(page)).toBeFocused();
+});
+
+test('the form does not take the focus back when the parent has moved on', async ({ page, demo }) => {
+  await enroll(page, demo, 'jd');
+  await openTab(page, 'more');
+  await nameField(page).focus();
+  // To another control while the list was away.
+  await rescope(page, demo, ['alex'], () => page.locator('#logout').focus());
+  await expect(box(page, BLAIR)).toHaveCount(0);
+  await expect(page.locator('#logout')).toBeFocused();
+  // To nowhere, before the list went away.
+  await nameField(page).focus();
+  await nameField(page).blur();
+  await rescope(page, demo, ['alex', 'blair']);
+  await expect(box(page, BLAIR)).toBeVisible();
+  await expect(nameField(page)).not.toBeFocused();
 });
 
 test('with no children at all the form says so and asks for no passkey', async ({ page, demo }) => {

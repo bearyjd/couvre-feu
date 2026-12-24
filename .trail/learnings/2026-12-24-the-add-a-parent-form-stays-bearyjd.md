@@ -21,3 +21,5 @@ Decided: the first list is ticked, a child that joins later is added unticked an
 Watch out: the browser sends `submit` only after the click has gone through the whole page, and `endPress` draws what waited for the release in that click. A submit handler that reads the form then sees the new list, not the one the parent pressed on. So the choices are read in the button's click listener.
 
 Ruled out: disabling the button with `disabled` while the list loads, because that drops the keyboard focus.
+
+Watch out: a child is only new in `GET /people` when the signed-in admin's own `person_ids` changed. `acceptSession` in web/public/app.js treats that as a scope change, clears `state.people` and hides `#status-view` until the new list is here, so the focused field loses the focus. The form remembers it (`keepFocus`) and gives it back. A test that only fakes the `/people` body never hides the page and misses this: change `person_ids` in the demo store instead.

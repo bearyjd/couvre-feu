@@ -540,6 +540,7 @@ Everything below ships **OFF** and is **unverified on this router** until the Ph
 
 - Create account is unavailable until the page has read `GET /people` from the service in this session. Until then, after a failed first read, and when there are no children, the form says so in words. The saved status snapshot is never used as the list.
 - The first list a form gets is shown ticked. A child that joins the list later is added unticked and named ("New in this list and not ticked"), whether or not the parent has typed anything. A child that leaves the list is removed; if it comes back it counts as new.
+- What was typed and chosen stays when the list changes. When the admin's own children change, the page hides every panel until the new list is here; the form then gives the keyboard focus back to the field, box or button that had it, unless the parent has moved on. Keys pressed while the panels are hidden are lost.
 - With no child ticked, the form says so and starts no passkey step.
 - The step-up and the change carry exactly the children that were ticked on screen at the tap.
 - A refused or cancelled change keeps what was entered. When no usable answer to the change itself comes back, the panel says that it may have been made.

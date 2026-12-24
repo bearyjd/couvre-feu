@@ -25,13 +25,16 @@ const NOTES = {
 };
 
 /**
- * The Add a parent form. It stays in the page for the whole session and is changed in place, so a status read never drops what was typed,
- * chosen or focused. `show` takes the list of children as last read: {list: [{id, name}] | null, failed}. Rule for the ticks: the first list
- * a form gets is ticked; a child that joins later is added unticked and named, so nobody is granted a child the parent has not ticked.
+ * The Add a parent form. It stays in the page for the whole session and is changed in place, so a status read never drops what was typed or
+ * chosen. When the viewer's own children change, app.js hides every panel until the new list is here, and the browser drops the focus: the
+ * form gives it back with the list, unless it has gone elsewhere. Keys pressed while the form is hidden are lost.
+ * `show` takes the list of children as last read: {list: [{id, name}] | null, failed}. Rule for the ticks: the first list a form gets is
+ * ticked; a child that joins later is added unticked and named, so nobody is granted a child the parent has not ticked.
  */
 function createParentForm(submit) {
   const rows = new Map(); // child id -> {label, input, text, added}
   let state = 'loading', first = true, refused = false, sending = false;
+  let hiddenFocus = null; // the field, box or button that had the focus when the form was hidden
   const note = el('p', { id: 'new-account-scope-note', class: 'fine-print', 'data-scope-note': '', 'aria-live': 'polite' });
   const choices = el('div');
   const button = el('button', { class: 'button primary', type: 'submit', 'aria-describedby': note.id }, 'Create account');
@@ -58,7 +61,16 @@ function createParentForm(submit) {
   function drop(id) {
     const { label, input } = rows.get(id), focused = input === document.activeElement;
     rows.delete(id); label.remove();
-    if (focused) (choices.querySelector('input') ?? name).focus({ preventScroll: true });
+    const next = choices.querySelector('input') ?? name;
+    if (input === hiddenFocus) hiddenFocus = next;
+    if (focused) next.focus({ preventScroll: true });
+  }
+  /** Called in the same step in which app.js hides or shows the panels: the browser drops the focus of a hidden field only a moment later. */
+  function keepFocus(known) {
+    const active = document.activeElement, visible = form.getClientRects().length > 0;
+    if (!known) { if (!visible && form.contains(active)) hiddenFocus = active; return; }
+    if (hiddenFocus && visible && active === document.body) hiddenFocus.focus(); // scrolls to it: the page went back to its top meanwhile
+    hiddenFocus = null;
   }
   function show({ list, failed }) {
     // No list: the choices already there stay on screen but cannot be sent.
@@ -74,6 +86,7 @@ function createParentForm(submit) {
       first = false;
     }
     say();
+    keepFocus(Boolean(list));
   }
   /** After an account was created: an empty form with every child ticked again, as a new one starts. */
   function clear() {
