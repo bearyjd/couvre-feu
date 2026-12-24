@@ -133,9 +133,8 @@ export function createTimeRequests({ session, people, observedAt = () => undefin
         : pauseHeld(personId) && `${pauseHeld(personId)} Nothing was sent.`;
       return refused || null;
     };
-    reread = await load();
-    if (asked !== sessionKey()) return;
-    try { result = await end(personId, refuse, tap); } catch (error) { result = { sent: false, reason: error.message }; }
+    // The list is read inside end(), which locks the other controls first: a tap made during this read must not overtake this one.
+    try { result = await end(personId, refuse, tap, async () => { reread = await load(); }); } catch (error) { result = { sent: false, reason: error.message }; }
     if (asked !== sessionKey()) return;
     notice = result?.sent ? `Pause requested for ${who}. Extra time is over only once this card says it ended.`
       : result?.unknown ? 'Outcome unknown. The pause may have been accepted, so extra time may or may not end. Refresh status before another action.'

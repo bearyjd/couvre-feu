@@ -34,7 +34,7 @@ const alertJournal = createAlertJournal(alertStorage);
 const parentAlerts = createParentAlerts({ escape, time, csrfToken: () => state.session?.csrfToken, personName: (id) => state.people?.people.find((person) => person.id === id)?.name });
 const activityPanel = createActivityPanel({ container: $('#activity-panel'), api });
 const timeRequests = createTimeRequests({ session: () => state.session, people: () => state.people?.people ?? [], observedAt: () => state.people?.observedAt, offline: () => state.offline,
-  end: (personId, refuse, tap) => mutate(personId, 'pause', '900', undefined, refuse, tap), snapshot: () => state.people, beginTap: (people) => beginTap(people), held: (root) => held(root), pressed: () => pressed() });
+  end: (personId, refuse, tap, first) => mutate(personId, 'pause', '900', undefined, refuse, tap, first), snapshot: () => state.people, beginTap: (people) => beginTap(people), held: (root) => held(root), pressed: () => pressed() });
 const focusWindow = createFocusWindow({ session: () => state.session, people: () => state.people, send: (personId, minutes, tap) => mutate(personId, 'focus', undefined, minutes, undefined, tap), refresh: () => refresh({ quiet: true }), render: () => render(), escape });
 const rewardTime = createRewardTime({ session: () => state.session, people: () => state.people, send: (personId, minutes, tap) => mutate(personId, 'reward', undefined, minutes, undefined, tap), refresh: () => refresh({ quiet: true }), render: () => render(), escape });
 const contentFilter = createContentFilter({ session: () => state.session, people: () => state.people?.people ?? [] });
@@ -267,10 +267,13 @@ let tapRead = null; // the status read of the tap that is waiting
 /**
  * The status read of one tap, after any read already under way. One tap at a time: a later one waits for the earlier one's read and gets
  * null, so it is not sent. False when the read failed, the session ended or the connection was lost meanwhile.
+ * `first`, when given, is something else this tap has to read before the status: it runs only for the tap that goes first, and is part of its turn.
  */
-async function readForTap() {
+async function readForTap(first) {
   if (tapRead) { await tapRead; return null; }
-  const lost = drops, read = tapRead = refreshNext({ quiet: true });
+  const lost = drops, generation = state.generation;
+  const readBoth = async () => { await first(); return generation === state.generation && refreshNext({ quiet: true }); };
+  const read = tapRead = first ? readBoth() : refreshNext({ quiet: true });
   try { return await read && lost === drops; } finally { if (tapRead === read) tapRead = null; }
 }
 const sessionKey = () => state.session && JSON.stringify([actorScope(state.session.actor), state.session.csrfToken]);
@@ -279,10 +282,10 @@ function beginTap(people) {
   return { people, session: sessionKey(), generation: state.generation, drops, wall: Date.now(), mono: performance.now() };
 }
 /** Resolves '' when the tap may be sent now, else why it is not, in words. */
-async function settleTap(tap) {
+async function settleTap(tap, first) {
   const ended = 'Your session changed. Nothing was sent.';
   if (tap.generation !== state.generation) return ended;
-  const read = await readForTap();
+  const read = await readForTap(first);
   if (tap.generation !== state.generation) return ended;
   if (read === null) return 'Another change is being sent. Nothing was sent for this tap.';
   const block = controlBlock();
@@ -452,7 +455,8 @@ const UNSAVED_5XX = ['approved_router_observation_required', 'router_runtime_unc
 // refused is true when nothing went out because of what the page itself checked.
 // refuse, when given, is asked after the status read of this click and answers why the action no longer applies (null = it does).
 // tap is what the parent saw (beginTap), taken before anything was redrawn.
-async function mutate(personId, action, presetSeconds, minutes, refuse, tap = beginTap(state.people)) {
+// first, when given, is read before the status, with the controls already locked (readForTap).
+async function mutate(personId, action, presetSeconds, minutes, refuse, tap = beginTap(state.people), first) {
   const refused = (reason) => {
     if (tap.generation === state.generation && !state.offline && !state.serviceDown) announce(reason, true); // those say so themselves
     return { sent: false, refused: true, reason };
@@ -467,7 +471,7 @@ async function mutate(personId, action, presetSeconds, minutes, refuse, tap = be
   state.tap ??= tap;
   let refusal;
   try {
-    const settled = settleTap(tap);
+    const settled = settleTap(tap, first);
     renderControlState();
     refusal = await settled || refuse?.();
   } finally { if (state.tap === tap) state.tap = null; }

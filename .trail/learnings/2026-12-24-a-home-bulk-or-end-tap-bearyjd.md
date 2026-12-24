@@ -22,6 +22,8 @@ Watch out: a panel's draw key does not hold the revision, so "nothing to redraw"
 
 Watch out: a pause or extra time that runs out changes no revision token, so Resume also compares the pause itself. A later tap must get null from `readForTap` and not start its own read: the order in which two waiting taps continue is only microtask order, and the later one could go first.
 
+Watch out: anything else a tap has to read goes in through `first` of `readForTap`, not before `mutate`. End on the request card read its list before taking the lock, and a Resume or a Block all tapped meanwhile was sent in its place.
+
 Ruled out: one page-wide lock inside `controlBlock`, because it would disable Save while a Home tap waits and lose that tap in silence again.
 
 Watch out: holding back only the panel that is pressed is not enough. A card above it that grows moves the button from under the pointer, and only the browser's scroll anchoring hid that, not reliably (one CI run lost a press on Confirm with passkey, most likely this way). So `pressed` holds every panel back, and `noteMissed` reports a release where the button no longer is. Tests turn anchoring off with `overflow-anchor: none` to force it.

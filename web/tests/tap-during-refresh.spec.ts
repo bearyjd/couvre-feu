@@ -1,5 +1,5 @@
 import type { Locator, Page, Route } from '@playwright/test';
-import { enroll, holdRefresh, pressAcross, tap, test as demoTest } from './browser-fixture.ts';
+import { enroll, holdRefresh, openTab, pressAcross, tap, test as demoTest } from './browser-fixture.ts';
 import { dispatchPending, expect, signIn, test, type World } from './bulk-fixture.ts';
 import { normalizePolicy } from '../../shared/src/router-schema.ts';
 
@@ -194,6 +194,114 @@ for (const seconds of [0, 6]) {
     });
   }
 }
+
+/** Holds the page's own read of the time request list open until the returned function is called. */
+async function holdList(page: Page) {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route((url) => url.pathname === '/time-requests', async (route) => { await held; await route.fallback(); });
+  return release;
+}
+const endAlex = (page: Page) => page.getByRole('button', { name: `End extra time for ${ALEX}`, exact: true });
+/** End was taken: its first wait, the list read, is under way. */
+async function endWaits(page: Page, control: Locator) {
+  const read = page.waitForRequest((request) => new URL(request.url()).pathname === '/time-requests');
+  await tap(page, control);
+  await read;
+  await expect(control).toHaveText('Ending…');
+}
+
+for (const [kind, name] of CONTROLS.filter(([kind]) => !kind.startsWith('End'))) {
+  demoTest(`End extra time on the request card: ${kind} tapped while the list is read sends nothing, and End is sent once`, async ({ page, demo }) => {
+    await offerAll(page);
+    await enroll(page, demo);
+    const sent = changes(page), other = page.getByRole('button', { name, exact: true });
+    await expect(endAlex(page)).toBeVisible();
+    const release = await holdList(page);
+    try {
+      await endWaits(page, endAlex(page));
+      await tap(page, other);
+      await expect(other).toBeDisabled();
+    } finally { release(); }
+    await expect.poll(() => sent).toEqual(['/people/alex/pause']);
+    await expect(page.locator('#time-requests .notice')).toContainText(`Pause requested for ${ALEX}.`);
+    expect(sent).toHaveLength(1);
+  });
+}
+
+demoTest('End extra time on the request card: Save schedule tapped while the list is read sends nothing and keeps the draft', async ({ page, demo }) => {
+  await offerAll(page);
+  await enroll(page, demo);
+  const editor = page.locator('#schedule-editor');
+  await openTab(page, 'more');
+  await editor.getByRole('button', { name: `Add a schedule for ${ALEX}` }).click();
+  await editor.getByLabel('Name', { exact: true }).fill('late');
+  await editor.getByLabel('Mon', { exact: true }).check();
+  await editor.getByLabel('Start').fill('22:00');
+  await editor.getByLabel('Stop').fill('23:00');
+  await editor.getByLabel('Stop').blur(); // the tab bar is hidden while a field has the focus
+  await openTab(page, 'home');
+  const sent = changes(page);
+  const release = await holdList(page);
+  try {
+    await endWaits(page, endAlex(page));
+    await openTab(page, 'more');
+    await tap(page, editor.getByRole('button', { name: 'Save schedule' }));
+  } finally { release(); }
+  await expect(editor.locator('[data-error="form"]')).toContainText('Another change is being sent. Nothing was sent and your draft is kept.');
+  await expect.poll(() => sent).toEqual(['/people/alex/pause']);
+  await expect(editor.getByLabel('Name', { exact: true })).toHaveValue('late');
+  expect(sent).toHaveLength(1);
+});
+
+demoTest('End extra time on the request card: tapped while a Pause waits, it sends nothing and says why', async ({ page, demo }) => {
+  await offerAll(page);
+  await enroll(page, demo);
+  const sent = changes(page), release = await holdRefresh(page);
+  try { await tap(page, pauseAlex(page)); await tap(page, endAlex(page)); } finally { release(); }
+  await expect(page.locator('#time-requests .notice')).toContainText('Another change is being sent. Nothing was sent for this tap.');
+  await expect.poll(() => sent).toEqual(['/people/alex/pause']);
+  expect(sent).toHaveLength(1);
+});
+
+demoTest('End extra time on the request card: a sign-out while the list is read sends nothing', async ({ page, demo }) => {
+  await offerAll(page);
+  await enroll(page, demo);
+  const sent = changes(page);
+  await expect(endAlex(page)).toBeVisible();
+  const release = await holdList(page);
+  try {
+    await endWaits(page, endAlex(page));
+    await page.locator('#logout').click();
+    await expect(page.locator('#notice')).toContainText('Signed out.');
+  } finally { release(); }
+  await page.waitForTimeout(500);
+  await expect(page.locator('#auth-view')).toBeVisible();
+  await expect(page.locator('#notice')).toContainText('Signed out.');
+  expect(sent).toEqual([]);
+});
+
+test('End extra time on the request card: Confirm with passkey and End for another child, tapped while the list is read, send nothing', async ({ page, integration: f }) => {
+  const now = Math.floor(Date.now() / 1000);
+  const grant = (personId: string, digit: string) => ({ id: `${digit.repeat(8)}-1111-4111-8111-111111111111`, personId, minutes: 30, reason: null, state: 'approved', createdAt: now - 60, expiresAt: now + 800, decidedBy: 'operator',
+    decidedAt: now - 10, grantedMinutes: 30, allowanceUntil: now + 1800, code: null, repause: 'none', repauseOverdue: false, repauseError: null });
+  await page.route((url) => url.pathname === '/time-requests', (route) => route.fulfill({ json: { links: [], requests: [grant('kid2', '1'), grant('kid3', '2')] } }));
+  await signIn(page, f, 'operator');
+  const sent = changes(page), end = (id: string) => page.locator(`#time-requests [data-focus="end:${id}"]`);
+  await bulk(page).getByRole('button', { name: 'Block all kids' }).click();
+  const release = await holdList(page);
+  try {
+    await endWaits(page, end('kid2'));
+    await tap(page, end('kid3'));
+    await tap(page, bulk(page).getByRole('button', { name: 'Confirm with passkey' }));
+  } finally { release(); }
+  await expect(bulk(page).locator('[data-bulk-status]')).toContainText('Another change is being sent. Nothing was sent for this tap.');
+  await expect.poll(() => sent).toEqual(['/people/kid2/pause']);
+  await expect.poll(() => f.store.integrationState().active_operation_id).not.toBeNull();
+  await dispatchPending(f);
+  expect(f.router.policy.pauses.map((entry) => entry.person)).toEqual(['kid2']);
+  expect(sent).toHaveLength(1);
+});
 
 const MOVED = 'The page changed while you were pressing. Nothing was sent. Choose the action again.';
 /** The next status makes every Home card taller, and the browser does not scroll along to hide that (not every browser does). */
