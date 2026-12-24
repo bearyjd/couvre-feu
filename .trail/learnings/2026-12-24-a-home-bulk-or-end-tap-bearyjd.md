@@ -29,3 +29,5 @@ Watch out: holding back only the panel that is pressed is not enough. A card abo
 Watch out: on a touch screen the browser picks the click target when the finger lifts, so a banner that appears during the press turned Resume into Pause 30 min, and Grant into a Grant for another request. A mouse never does this, so only real touch input (CDP `Input.dispatchTouchEvent`, web/tests/touch-tap.spec.ts) shows it. `checkClick` drops every pointer click that is not on the pressed button. It holds as long as no code changes the action, child or value of a button that stays on screen: redraw it instead.
 
 Ruled out: also holding back the banners, because every new thing above the cards would need the same special case.
+
+Watch out: a space that is typed or scrolls the page also gives a keydown but never a click. Recording it as a press made `checkClick` drop the next Enter on any button, much later and with a false reason. So only a space on a button is recorded, that press ends shortly after its keyup, and a click without pointer type and click count is never dropped.

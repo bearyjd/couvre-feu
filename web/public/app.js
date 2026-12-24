@@ -354,15 +354,16 @@ function endPress(ended) {
 /**
  * The one rule for every button on the page: a click counts only on the very button that was pressed. On a touch screen the browser picks
  * the target when the finger lifts, so after the page moved a tap on Resume can arrive as a click on Pause. No code gives a button on
- * screen another action, child or value, so the same element is the same control. A click without a press (keyboard, assistive
- * technology, script) has no pointer type and no click count, and is not checked.
+ * screen another action, child or value, so the same element is the same control. A click from the keyboard, assistive technology or a
+ * script has no pointer type and no click count, and is never dropped: the browser sends it to the control that has the focus or was named.
  */
 function checkClick(event) {
   const ended = press, button = event.target.closest?.('button'), byPointer = Boolean(event.pointerType || event.detail);
   if (!ended || !byPointer && ended.pointerId !== undefined) return;
   press = null;
-  if (button) ended.missed = button === ended.button ? '' : ended.button ? MISSED : NOT_PRESSED;
-  if (button && ended.missed) {
+  if (button && button === ended.button) ended.missed = '';
+  else if (button && byPointer) {
+    ended.missed = ended.button ? MISSED : NOT_PRESSED;
     event.preventDefault(); event.stopImmediatePropagation();
     if (!ended.panel) Object.assign(ended, placeOf(button));
     endPress(ended);
@@ -813,10 +814,17 @@ async function tapHome(button) {
   if (outcome.refused && document.activeElement === document.body) document.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
 }
 window.addEventListener('pointerdown', startPress, true);
-window.addEventListener('keydown', (event) => { if (event.key === ' ' && !event.repeat) startPress(event); }, true);
+// Only a space on a button presses it: one that is typed or scrolls the page must not count as the press of a later click.
+window.addEventListener('keydown', (event) => { if (event.key === ' ' && !event.repeat && event.target.closest?.('button')) startPress(event); }, true);
 window.addEventListener('pointercancel', (event) => { const ended = press; if (ended && ended.pointerId === event.pointerId) { press = null; endPress(ended); } }, true);
 // The click follows the release. When none comes (released elsewhere), the redraw must not wait for the next press.
-function release(event) { const ended = press; if (ended && ended.pointerId === event.pointerId) { noteMissed(event); setTimeout(() => endPress(ended), 400); } }
+function release(event) {
+  const ended = press;
+  if (!ended || ended.pointerId !== event.pointerId) return;
+  noteMissed(event);
+  // The click of the space bar comes with its release, never later; a finger's click can come late, so that press is kept for it.
+  setTimeout(() => { if (press === ended && ended.pointerId === undefined) press = null; endPress(ended); }, 400);
+}
 window.addEventListener('pointerup', release, true);
 window.addEventListener('keyup', (event) => { if (event.key === ' ') release(event); }, true);
 window.addEventListener('click', checkClick, true);

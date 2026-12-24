@@ -187,3 +187,42 @@ demoTest('a touch tap and a keyboard or script click are still sent once each', 
   await ready(4);
   expect(sent).toEqual(Array(4).fill('/people/alex/pause'));
 });
+
+// A space that presses no button (typed text, scrolling), or one that ended without a click, must not hold back the next Enter.
+test('Enter in a text field sends the form once after a space was typed in it', async ({ page, integration: f }) => {
+  await signIn(page, f, 'operator');
+  await openTab(page, 'kids');
+  const sent = posts(page), name = page.getByLabel('New name');
+  await name.pressSequentially('Sam Fictional');
+  await page.waitForTimeout(500);
+  await name.press('Enter');
+  await expect.poll(() => sent.filter((path) => !path.startsWith('/step-up/'))).toEqual(['/admin/children']);
+  await expect(page.locator('#notice')).not.toContainText('did not start on this button');
+});
+
+demoTest('Enter or a click without a press counts after a space that pressed no button or gave no click', async ({ page, demo }) => {
+  await enroll(page, demo);
+  const sent = posts(page), pause = named(page, `Pause ${ALEX}`), refresh = page.locator('#refresh');
+  const ready = async (count: number) => { await expect.poll(() => sent.length).toBe(count); await expect(pause).toBeEnabled({ timeout: 20000 }); };
+  const body = () => page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await body(); await page.keyboard.press('Space');
+  await pause.press('Enter');
+  await ready(1);
+  await body(); await page.keyboard.press('Space');
+  await pause.evaluate((button) => (button as HTMLButtonElement).click());
+  await ready(2);
+  // As some assistive technology sends it: looks like a pointer click, but no press came before it.
+  await body(); await page.keyboard.press('Space');
+  await pause.evaluate((button) => button.dispatchEvent(new PointerEvent('click', { bubbles: true, cancelable: true, detail: 1, pointerType: 'mouse' })));
+  await ready(3);
+  // The space bar goes down on one button and focus leaves it, so no click follows; the release can also happen in another window.
+  for (const released of [true, false]) {
+    const count = sent.length;
+    await refresh.focus(); await page.keyboard.down('Space'); await pause.focus();
+    if (released) await page.keyboard.up('Space');
+    await page.keyboard.press('Enter');
+    await ready(count + 1);
+    if (!released) await page.keyboard.up('Space');
+  }
+  expect(sent).toEqual(Array(5).fill('/people/alex/pause'));
+});
