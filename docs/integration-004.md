@@ -224,8 +224,8 @@ reconfirms.
 **Other refusals before the write.** `rpc_scope_overlap`, `protected_mac_overlap` and
 `shared_file_drift` are recorded as `failed` under the same conditions (`PRE_WRITE_REJECTIONS`).
 `shared_file_drift` comes only from router releases with #288: a shared router file has drifted and
-the change needs the schedule sections rewritten. Nothing was saved. A parent sees the general "was
-not delivered" text. Send the change again after the file is restored and the router reconfirms.
+the change needs the schedule sections rewritten. Nothing was saved. A parent sees
+that a settings file on the router was changed outside Couvre-feu, and what to do next. Send the change again after the file is restored and the router reconfirms.
 Older router releases save the change first and then cut every managed child off, so there the
 operation ends as `unknown`, not `failed` (code reading). See the
 [drift runbook](runbooks/shared-file-drift.md#which-release-is-installed).

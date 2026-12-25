@@ -11,7 +11,7 @@ test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: 'wait' })
 const NOW = Math.floor(Date.now() / 1000);
 const FOCUS_NAME = (minutes: number) => `Start a ${minutes} minute focus window for Alex (fictional)`;
 type Mock = {
-  op: { state: 'pending' | 'confirmed' | 'failed' | 'unknown' } | null;
+  op: { state: 'pending' | 'confirmed' | 'failed' | 'unknown'; error?: string } | null;
   /** Whether GET /people marks Alex's pause as a focus window (person.pauseLabel). */
   label: boolean;
   paused: boolean;
@@ -22,9 +22,9 @@ type Mock = {
   bodies: unknown[];
   headers: Record<string, string>[];
 };
-const operation = (provenance: Record<string, unknown>, state: string) => ({
+const operation = (provenance: Record<string, unknown>, state: string, error = 'router_rejected') => ({
   source: provenance.source, integrationScope: provenance.integrationScope, id: 'op-focus-1', personId: 'alex', action: 'pause', revision: 5, state, createdAt: NOW, updatedAt: NOW,
-  error: state === 'failed' ? 'router_rejected' : null, confirmedAt: state === 'confirmed' ? NOW : null,
+  error: state === 'failed' ? error : null, confirmedAt: state === 'confirmed' ? NOW : null,
 });
 const refuse = (status: number, code: string) => (route: Route) => route.fulfill({ status, json: { error: { code, message: `raw message for ${code}` } } });
 
@@ -38,7 +38,7 @@ async function mockFocus(page: Page, init: Partial<Mock> & { post: Mock['post'] 
     alex.effectiveManualPause = mock.paused ? { until: NOW + 1800 } : null;
     alex.pauseLabel = mock.label ? 'focus' : null;
     if (mock.feature) body.focusWindow = true; else delete body.focusWindow;
-    if (mock.op) { alex.latestOperation = operation(body, mock.op.state); alex.status = mock.op.state; }
+    if (mock.op) { alex.latestOperation = operation(body, mock.op.state, mock.op.error); alex.status = mock.op.state; }
     await route.fulfill({ json: body });
   });
   await page.route((url) => url.pathname === '/people/alex/focus', async (route) => {
@@ -46,7 +46,7 @@ async function mockFocus(page: Page, init: Partial<Mock> & { post: Mock['post'] 
     await mock.post(route);
   });
   await page.route((url) => url.pathname === '/operations/op-focus-1', async (route) => {
-    await route.fulfill({ json: operation({}, mock.op?.state ?? 'pending') });
+    await route.fulfill({ json: operation({}, mock.op?.state ?? 'pending', mock.op?.error) });
   });
   return mock;
 }
@@ -180,3 +180,18 @@ test('MOCK: signing out clears the focus text and controls from the page', async
   await expect(box(page)).toHaveCount(0);
   await expect(page.locator('body')).not.toContainText(/Focus \d+ min|Starting…/);
 });
+
+for (const [error, text] of [['shared_file_drift', /The router refused this request\. Nothing changed because of it\. A settings file.*shared-file-drift\.md/], ['zz_odd_code', /the router did not confirm it/]] as const) {
+  test(`MOCK: a focus change refused with ${error} is explained without the raw code`, async ({ page, demo }) => {
+    const ref: { current?: Mock } = {};
+    ref.current = await mockFocus(page, { post: async (route) => {
+      ref.current!.op = { state: 'failed', error };
+      await route.fulfill({ status: 202, json: { operation: operation({}, 'failed', error), operationUrl: '/operations/op-focus-1' } });
+    } });
+    await enroll(page, demo, 'bryn');
+    await page.getByRole('button', { name: FOCUS_NAME(15), exact: true }).click();
+    await expect(status(page)).toContainText(text);
+    await expect(status(page)).toContainText('The focus window was not started');
+    await expect(status(page)).not.toContainText(RAW);
+  });
+}

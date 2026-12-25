@@ -14,7 +14,7 @@ export const SCHEDULE_CODES = [
     'schedule_payload_inadmissible', 'router_apply_not_delivered', 'router_outcome_unknown',
     'router_generation_changed_before_dispatch', 'router_generation_changed_after_dispatch',
     'accepted_router_runtime_unconfirmed', 'router_receipt_historical',
-    'router_base_changed_before_write', 'router_refused_before_write', 'router_operation_id_conflict',
+    'router_base_changed_before_write', 'router_refused_before_write', 'shared_file_drift', 'router_operation_id_conflict',
     'router_base_changed_before_dispatch', 'schedule_not_dispatched',
     'router_base_changed_after_dispatch', 'router_apply_unobserved_after_fence', 'receipt_missing_remote_outcome_unknown',
 ] as const;
@@ -59,12 +59,12 @@ function exact(o: RPCObservation, e: RPCEnvelope, person: string): ScheduleDecis
  * S3: our own apply answered with a full reply, no receipt for our id and exactly one error. After rpc.sh:169 the receipt field describes our
  * id, cf_rpc_response reloads state under the lock, and the only policy write (:193) adds our receipt row in the same rename: so this reply
  * proves nothing was written. policy_conflict (:176) must show a moved base; every other code must show the unchanged base. Anything else
- * on our own apply is ambiguous (S7).
+ * on our own apply is ambiguous (S7). shared_file_drift keeps its own code, because the parent is told whom to ask; the others share one.
  */
 function refusedBeforeWrite(o: RPCObservation, e: RPCEnvelope): ScheduleDecision | null {
     if (o.receipt !== null || o.currentOperationId === e.operation_id || o.errors.length !== 1) return null;
     if (o.errors[0] === 'policy_conflict') return baseMoved(o, e) ? decision('conflict', 'router_base_changed_before_write', true) : null;
-    return baseMoved(o, e) ? null : decision('failed', 'router_refused_before_write', true);
+    return baseMoved(o, e) ? null : decision('failed', o.errors[0] === 'shared_file_drift' ? 'shared_file_drift' : 'router_refused_before_write', true);
 }
 /** Our id is already recorded with another request digest (rpc.sh:173), as our own apply's refusal. */
 const operationIdConflict = (o: RPCObservation, e: RPCEnvelope): boolean =>

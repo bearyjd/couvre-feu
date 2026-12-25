@@ -128,7 +128,7 @@ test('T8 S3: every pre-write refusal of our own apply is terminal, served as its
             f.router.reject = code;
             await apply(f, id); f.router.reject = null; f.router.runtimeError = null;
             const row = op(f, id);
-            assert.deepEqual([row.state, row.error], code === 'policy_conflict' ? ['conflict', 'router_base_changed_before_write'] : ['failed', 'router_refused_before_write'], code);
+            assert.deepEqual([row.state, row.error], code === 'policy_conflict' ? ['conflict', 'router_base_changed_before_write'] : ['failed', code === 'shared_file_drift' ? code : 'router_refused_before_write'], code);
             assert.equal(active(f), null, code); assert.equal(openSteps(f, id), 0, code); assert.equal(rpcPhase(f, id), 'resolved', code);
             assert.deepEqual(committed(f), [], code); assert.equal(applies(f), 1, code);
             // The allowlist is what keeps the refusal readable: an unlisted code would be served as router_error_unrecognized.

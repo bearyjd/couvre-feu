@@ -6,6 +6,7 @@ import { createActivityPanel } from './activity.js';
 import { createTimeRequests } from './time-requests.js';
 import { createRewardTime } from './reward-time.js';
 import { createFocusWindow } from './focus-window.js';
+import { plainReason, routerRefusal } from './router-refusals.js';
 import { createAuditLog } from './audit.js';
 import { createContentFilter } from './content-filter.js';
 import { createInstallReadiness } from './install-readiness.js';
@@ -46,7 +47,7 @@ const coverage = createCoverage({ session: () => state.session, people: () => st
 const osControls = createOsControls({ session: () => state.session, people: () => state.people, offline: () => state.offline, version: () => `${state.savedAt}:${state.people?.observedAt}:${state.people?.serviceDesiredRevision}` });
 const onlineTime = createOnlineTime({ session: () => state.session, people: () => state.people, offline: () => state.offline, version: () => `${state.savedAt}:${state.people?.observedAt}:${state.people?.serviceDesiredRevision}` });
 const pushSettings = createPushSettings({ session: () => state.session, offline: () => state.offline });
-const accounts = createAccounts({ session: () => state.session, people: () => state.people?.people ?? [] });
+const accounts = createAccounts({ session: () => state.session, children: () => ({ list: state.peopleRead ? state.people.people : null, failed: !state.peopleRead && !state.refreshing }), held: (root) => held(root), pressed: () => pressed() });
 const updatePrompt = createUpdatePrompt({ banner: $('#update-banner'), reloadButton: $('#update-reload') });
 const sessionGrace = createSessionGrace({ root: $('#session-grace'), text: $('#session-grace-text'), dismiss: $('#session-grace-dismiss') });
 const bulk = createBulk({ gate: () => controlBlock({ duringRefresh: true }), snapshot: () => state.people, beginTap: (people) => beginTap(people), settleTap: (tap) => settleTap(tap), held: (root) => held(root), pressed: () => pressed(), session: () => state.session, people: () => state.people?.people ?? [], revisionToken: () => state.people?.revisionToken ?? null, refresh: () => void refresh({ quiet: true }), version: () => state.people ? `${state.people.observedAt}:${state.people.serviceDesiredRevision}` : null });
@@ -64,6 +65,7 @@ const state = {
   generation: 0, renderKey: '', logoutRequired: needsServerLogout(), durations: new Map(),
   authController: null,
   scheduleClockBasis: null,
+  peopleRead: false, // state.people came from the service in this session, not from the saved snapshot
   drawnPeople: null, tap: null, tapNote: null, // the status the Home cards were drawn from; the tap that waits for its status read; what a card says about its last tap
 };
 
@@ -148,7 +150,7 @@ function canControl() { return controlBlock() === null; }
 function resetView() {
   state.generation++;
   state.authController?.abort(); state.authController = null;
-  state.session = null; state.snapshotActor = null; state.snapshotExpiresAt = null; state.people = null; state.savedAt = null; state.scheduleClockBasis = null;
+  state.session = null; state.snapshotActor = null; state.snapshotExpiresAt = null; state.people = null; state.peopleRead = false; state.savedAt = null; state.scheduleClockBasis = null;
   state.operation = null; state.localUnknown = false; state.serviceDown = null; state.needsRefresh = true; state.renderKey = '';
   state.busy = false; state.refreshing = false; state.durations.clear();
   state.drawnPeople = null; state.tap = null; state.tapNote = null; tapRead = null;
@@ -160,7 +162,7 @@ function resetView() {
 function showCachedStatus() {
   const snapshot = readStatus();
   if (!snapshot) { alertJournal.clear(); return false; }
-  state.snapshotActor = snapshot.actor; state.people = snapshot.status; state.savedAt = snapshot.savedAt;
+  state.snapshotActor = snapshot.actor; state.people = snapshot.status; state.peopleRead = false; state.savedAt = snapshot.savedAt;
   state.scheduleClockBasis = {wall: Date.now() / 1000, started: performance.now() / 1000};
   state.snapshotExpiresAt = snapshot.sessionExpiresAt;
   state.session = null; state.needsRefresh = true;
@@ -175,7 +177,7 @@ function acceptSession(session) {
   if (previous && actorScope(previous) !== actorScope(session.actor)) {
     clearStatusCache();
     alertJournal.clear();
-    state.people = null; state.operation = null; state.localUnknown = false; state.renderKey = '';
+    state.people = null; state.peopleRead = false; state.operation = null; state.localUnknown = false; state.renderKey = '';
   }
   if (state.session && state.session.expiresAt !== session.expiresAt) alertJournal.clear();
   state.session = session;
@@ -218,7 +220,7 @@ async function readServerStatus({ quiet = false } = {}) {
     const people = await api('/people');
     if (generation !== state.generation) return false;
     if (people.source !== session.source || (people.integrationScope ?? null) !== (session.integrationScope ?? null)) throw new APIError(401, 'installation_scope_changed', 'The installation changed. Reload and sign in again.');
-    state.people = people; state.savedAt = now(); state.offline = false; state.serviceDown = null; state.needsRefresh = false;
+    state.people = people; state.peopleRead = true; state.savedAt = now(); state.offline = false; state.serviceDown = null; state.needsRefresh = false;
     state.scheduleClockBasis = {wall: Date.now() / 1000, started: performance.now() / 1000};
     const latest = state.operation && people.people.find((person) => person.id === state.operation.personId)?.latestOperation;
     if (latest?.id === state.operation?.id) state.operation = latest;
@@ -516,8 +518,8 @@ async function mutate(personId, action, presetSeconds, minutes, refuse, tap = be
       resetView();
       announce('This action is not authorized. Sign in again; local status has been cleared.', true);
     } else if (error instanceof APIError) {
-      outcome = { sent: false, unknown: error.status >= 500 && !UNSAVED_5XX.includes(error.code), reason: error.message };
-      announce(`The request failed: ${error.message} Refresh status before another action.`, true);
+      outcome = { sent: false, unknown: error.status >= 500 && !UNSAVED_5XX.includes(error.code), reason: plainReason(error) };
+      announce(`The request failed: ${plainReason(error)} Refresh status before another action.`, true);
     } else {
       outcome = { sent: false, unknown: true, reason: 'The outcome is unknown; check the pause status before trying again.' };
       state.localUnknown = true;
@@ -533,16 +535,17 @@ async function mutate(personId, action, presetSeconds, minutes, refuse, tap = be
   return outcome;
 }
 
-const COVERAGE_REFUSALS = ['incomplete_address_coverage', 'incomplete_transition_address_coverage'];
 function operationText(operation) {
   const verb = actionVerb(operation.action);
   // A bulk change says what is in force right now (its `effect`), in every mode; the generic fake-router text below never describes it.
   const effect = effectText(operation, verb);
   if (effect) return effect;
+  const refusal = isReal() ? routerRefusal(operation) : null;
+  if (refusal) return `${verb}: ${refusal}`;
   if (isReal()) return ({
     pending: operation.dispatch === 'awaiting_automatic_dispatch' ? `${verb} pending. Waiting for automatic router confirmation.` : operation.dispatch === 'consumed' ? `${verb} pending. Waiting for the router receipt.` : `${verb} pending. Waiting for an exact operator-approved router invocation.`,
     confirmed: `${verb} confirmed by a fresh router receipt and current runtime observation. Packet behavior remains unmeasured.`,
-    failed: COVERAGE_REFUSALS.includes(operation.error) ? `${verb} refused by the router: a managed device had no network address (it may be off or away). Nothing changed. An admin can see which devices to check.` : `${verb} was not delivered. Review the operation details before another deliberate action.`,
+    failed: `${verb} was not delivered. Review the operation details before another deliberate action.`,
     unknown: `${verb} outcome unknown. A historical receipt or local timeout cannot establish current enforcement. No retry is authorized.`,
     conflict: `${verb} conflict. The accepted router policy changed; review a separately approved fresh observation.`,
   })[operation.state] ?? 'Operation status unavailable.';

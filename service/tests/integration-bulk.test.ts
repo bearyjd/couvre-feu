@@ -227,6 +227,47 @@ test('a refused rpc-sync (a device without an address) fails the whole block wit
     } finally { f.cleanup(); }
 });
 
+test('shared-file drift: the router refuses the whole block, no child is paused and nothing is retried child by child; single pauses still pass', async () => {
+    const f = world();
+    try {
+        const until = f.now() + 600, allowances = [{person: 'pilot', until}];
+        f.router.policy = f.policyOf(2, {allowances});
+        const op = await f.signIn('operator'); await f.observe();
+        f.router.reject = 'shared_file_drift';
+        const r = await f.block(op, 'pause_all'), id = r.body.operation.id; await f.dispatch(id);
+        const sent = JSON.parse(f.applies()[0].stdin).policy;
+        assert.deepEqual(sent.pauses.map((p: {person: string}) => p.person), ALL); assert.equal(sent.allowances, undefined, 'the block ends the extra time');
+        const dto = f.policy.operation(f.wide, id) as {state: string; error: string; effect?: string};
+        assert.deepEqual([dto.state, dto.error, dto.effect], ['failed', 'shared_file_drift', 'not_blocking']);
+        assert.equal(f.store.integrationState().active_operation_id, null);
+        f.router.reject = null; f.advance(1); await f.observe();
+        assert.equal(f.applies().length, 1, 'no automatic retry and no fallback to single pauses');
+        assert.equal(f.router.policy.pauses.length, 0);
+        // The router accepts a pause of a child without extra time during drift; pilot's extra time is left as it was.
+        for (const [index, child] of ['kid2', 'kid3'].entries()) {
+            const single = f.policy.mutate(f.wide, child, 'pause', {until: 0}, f.token(), `single_pause_${index}_1234`);
+            await f.dispatch(single.result.operation.id);
+            assert.equal(f.policy.operation(f.wide, single.result.operation.id).state, 'confirmed');
+            f.advance(1); await f.observe();
+        }
+        assert.deepEqual(f.router.policy.pauses.map(p => p.person), ['kid2', 'kid3']); assert.deepEqual(f.router.policy.allowances, allowances);
+    } finally { f.cleanup(); }
+});
+
+test('shared-file drift: once a held expiry makes the router report an error, no pause can be sent at all', async () => {
+    const f = world();
+    try {
+        const op = await f.signIn('operator'); await f.observe(); const precondition = f.token();
+        f.router.transform = o => ({...o, errors: ['shared_file_drift'], status: {...o.status, ok: false, drift: true, errors: ['shared_file_drift']}});
+        f.advance(1); await f.observe();
+        const people = f.policy.people(f.wide);
+        assert.equal(people.revisionToken, null, 'the app locks every control without a token'); assert.ok(people.errors.includes('shared_file_drift'));
+        await assert.rejects(f.block(op, 'pause_all', {precondition}), code('router_runtime_unconfirmed'));
+        assert.throws(() => f.policy.mutate(f.wide, 'kid3', 'pause', {until: 0}, precondition, 'single_pause_1234'), code('router_runtime_unconfirmed'));
+        assert.equal(f.applies().length, 0);
+    } finally { f.cleanup(); }
+});
+
 test('accepted but not healthy is unconfirmed: a block is NOT in force, a resume MAY STILL BE blocked; no retry; a fresh healthy observation settles it', async () => {
     const f = world();
     try {
