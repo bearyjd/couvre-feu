@@ -29,7 +29,7 @@ Startup prints `private LAN proxy HTTP https://cf.example.invalid via 1 trusted 
 
 - A connection whose TCP source address is not in `trustedProxies` is destroyed before any request byte is parsed. Nothing about it is logged, and no response is sent. Every request is checked again as well. IPv4-mapped `::ffff:` sources are normalized before the exact match.
 - `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host` and `Forwarded` are never read. The only trust signal is the TCP source address.
-- All existing checks still apply. `Host` must equal the `publicOrigin` host exactly, so `http://<APP_IP>:4273` gets 403 `host_rejected` even from NPM. `Origin` must match and is mandatory on POST. `Sec-Fetch-Site: cross-site` and identity headers are refused. The CSRF token is checked against the session.
+- All existing checks still apply. `Host` must equal the `publicOrigin` host exactly, so `http://<APP_IP>:4273` gets 403 `host_rejected` even from NPM. `Origin` must match and is mandatory on POST. `Sec-Fetch-Site: cross-site` and identity headers are refused. The CSRF token is checked against the session. A link from another site may open the HTML pages (a `GET` navigation); every other request marked `Sec-Fetch-Site: cross-site` gets 403 `cross_site_rejected`.
 - Cookies are `HttpOnly; SameSite=Strict; Secure`, and `Strict-Transport-Security` is sent. Browsers see only the NPM HTTPS hop, where both take effect. This change also adds HSTS to the loopback `origin` proxy mode.
 
 ## NPM proxy-host recipe

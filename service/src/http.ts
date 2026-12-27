@@ -198,7 +198,10 @@ export function appServer(auth: Auth, policy: PolicyAPI, config: DemoConfig, ale
             if (request.headers.origin && request.headers.origin !== config.origin) {
                 throw new AppError(403, 'origin_rejected');
             }
-            if (request.headers['sec-fetch-site'] === 'cross-site') {
+            // A link from mail or chat marks the page load cross-site. Only the public HTML pages may be opened that way; data routes stay refused.
+            const openingPage = request.method === 'GET' && request.headers['sec-fetch-mode'] === 'navigate'
+                && ['document', 'empty'].includes(String(request.headers['sec-fetch-dest'])) && STATIC[request.url ?? '']?.[1].startsWith('text/html');
+            if (request.headers['sec-fetch-site'] === 'cross-site' && !openingPage) {
                 throw new AppError(403, 'cross_site_rejected');
             }
             if (request.headers['x-cf-actor'] || request.headers['x-user-id'] || request.headers['x-role'] || request.headers['x-test-identity'] || request.headers['x-forwarded-user']) {
