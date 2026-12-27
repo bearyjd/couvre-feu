@@ -259,7 +259,8 @@ npm run integration:rebind -- "<OLD_MANIFEST>" "<NEW_MANIFEST>" "<OLD_SHA256>" "
 
 Stop the service first. The digests are `sha256sum` of each manifest file. It refuses
 unless dispatch is stopped (no automatic owner), no operation is pending/unknown, no RPC
-claim or dispatch step is live or uncertain, and no time request owes a restore. It refuses
+claim is live or uncertain, no dispatch step is live, no router change (`apply` or `scope` step) is
+uncertain, and no time request owes a restore. Uncertain read steps do not block it and are settled. It refuses
 a changed origin (the passkey RP ID), person id or `dataDir`. It also refuses a new manifest whose
 `protectedMacs` contain a stored device (`rebind_device_protected`) or whose router scope
 (`routerScope`, or the seed device alone when absent) leaves one out
