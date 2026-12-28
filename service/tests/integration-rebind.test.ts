@@ -50,6 +50,32 @@ test('rebind refuses while any dispatch, operation, claim or time-request obliga
     } finally { f.cleanup(); }
 });
 
+test('rebind settles uncertain read steps, and refuses a read still running or an uncertain router change', async () => {
+    const f = integrationFixture();
+    try {
+        await f.observe();
+        f.store.stopDispatch(f.now());
+        const target = next(f.config), run = () => rebindIntegration(f.store, target, f.config.manifestDigest, target.manifestDigest, f.now());
+        const step = (kind: string, state: string) => f.store.run('UPDATE dispatch_steps SET kind=?,state=?', kind, state);
+        for (const [kind, state] of [['observe', 'consumed'], ['apply', 'uncertain'], ['scope', 'uncertain']]) {
+            step(kind, state);
+            assert.throws(run, /rebind_uncertain_claim/, `${kind} ${state}`);
+            assert.equal(f.store.get<{state: string}>('SELECT state FROM dispatch_steps')!.state, state);
+        }
+        for (const kind of ['receipt', 'activity', 'inventory']) {
+            step(kind, 'uncertain');
+            // Rolled back together with a later refusal.
+            f.store.run('UPDATE integration_state SET dispatch_stopped=0');
+            assert.throws(run, /rebind_requires_dispatch_stopped/);
+            f.store.run('UPDATE integration_state SET dispatch_stopped=1');
+            assert.equal(f.store.get<{state: string}>('SELECT state FROM dispatch_steps')!.state, 'uncertain');
+        }
+        step('observe', 'uncertain');
+        run();
+        assert.equal(f.store.get<{state: string}>('SELECT state FROM dispatch_steps')!.state, 'resolved');
+    } finally { f.cleanup(); }
+});
+
 test('rebind keeps accounts, passkeys and links, resets router observation, fences dispatch, and stale processes fail closed', async () => {
     const f = integrationFixture();
     let closed = false;

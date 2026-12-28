@@ -27,8 +27,10 @@ export function rebindIntegration(store: IntegrationStore, next: IntegrationConf
         const state = store.integrationState();
         if (state.dispatch_stopped !== 1 || store.get("SELECT enabled FROM automatic_dispatch WHERE singleton=1 AND enabled=1")) refuse('rebind_requires_dispatch_stopped');
         if (state.active_operation_id !== null || store.get("SELECT id FROM operations WHERE state IN ('pending','unknown') LIMIT 1")) refuse('rebind_operation_in_progress');
-        if (store.get("SELECT operation_id FROM operation_rpc WHERE phase IN ('queued','claimed','uncertain') LIMIT 1") || store.get("SELECT batch_id FROM dispatch_steps WHERE state IN ('consumed','uncertain') LIMIT 1")) refuse('rebind_uncertain_claim');
+        if (store.get("SELECT operation_id FROM operation_rpc WHERE phase IN ('queued','claimed','uncertain') LIMIT 1") || store.get("SELECT batch_id FROM dispatch_steps WHERE state='consumed' OR (state='uncertain' AND kind IN ('apply','scope')) LIMIT 1")) refuse('rebind_uncertain_claim');
         if (hasObligation(store)) refuse('rebind_time_request_obligation');
+        // An uncertain READ (a lost or late reply) has no remote effect, so it never blocks; it is settled below, once nothing else refuses.
+        // A step still `consumed` may be running, and an uncertain apply or scope step may have changed the router: both refuse above.
         // A stored device the new router installation protects or does not allow would invalidate every observation and
         // block every change, including its own removal. Remove the device first, or list it in the new routerScope.
         const macs = store.all<{identifier: string}>("SELECT identifier FROM devices WHERE identifier_kind='mac'").map(d => d.identifier), scope = routerScopeOf(next);
@@ -46,6 +48,7 @@ export function rebindIntegration(store: IntegrationStore, next: IntegrationConf
         if (was && !will && store.get("SELECT 1 FROM schedule_windows WHERE kind='focus' LIMIT 1")) refuse('rebind_focus_schedules_present');
         if (was && !will && canonicalSchedules(scheduleWindows(store)) !== canonicalSchedules(normalizePolicy(next.enrollment).schedules)) refuse('rebind_schedules_diverge');
         if (!was && will) { store.run('DELETE FROM schedule_windows'); store.run('DELETE FROM schedule_seed'); }
+        store.run("UPDATE dispatch_steps SET state='resolved' WHERE state='uncertain' AND kind IN ('observe','receipt','activity','inventory')");
         // Scope observed under the old generation says nothing about the new router: forget it, so the next observation re-baselines on the new floor.
         store.run('DELETE FROM router_scope_observed');
         // A request made against the old router can never be observed by the new one.
