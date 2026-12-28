@@ -176,6 +176,15 @@ test('lan-proxy HTTP from the trusted proxy keeps Host, Origin, cookie and HSTS 
         assert.equal((await get('/', {Host: `127.0.0.1:${s.port}`, 'X-Forwarded-Host': NAME, 'X-Forwarded-Proto': 'https', 'X-Forwarded-For': '10.0.0.30', Forwarded: `host=${NAME};proto=https`})).status, 403);
         assert.equal((await get('/people', {Origin: 'https://evil.example.invalid'})).status, 403);
         assert.equal((await get('/people', {'Sec-Fetch-Site': 'cross-site'})).status, 403);
+        // Following a link from another site opens the page, and nothing else.
+        const link = {'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document'};
+        assert.equal((await get('/', link)).status, 200);
+        assert.equal((await get('/', {...link, 'Sec-Fetch-Dest': 'empty'})).status, 200, 'a service worker re-fetching the navigation');
+        for (const path of ['/people', '/auth/session', '/app.js', '/health']) assert.equal((await get(path, link)).status, 403, path);
+        for (const Dest of ['iframe', 'object']) assert.equal((await get('/', {...link, 'Sec-Fetch-Dest': Dest})).status, 403, Dest);
+        assert.equal((await get('/', {...link, 'Sec-Fetch-Mode': 'cors'})).status, 403);
+        assert.equal((await get('/', {...link, Origin: 'https://evil.example.invalid'})).status, 403);
+        assert.equal((await call(s.port, '/', {Host: s.host, Origin: s.origin, ...link}, '{}')).status, 403, 'a cross-site form post');
         assert.equal((await get('/people', {'X-Forwarded-User': 'operator'})).status, 400);
         const token = randomBytes(32).toString('base64url');
         s.f.store.run('INSERT INTO bootstrap_tokens(hash,account_id,expires_at,first_enrollment) VALUES(?,?,?,1)', digest(token), 'parent', s.f.now() + 600);
